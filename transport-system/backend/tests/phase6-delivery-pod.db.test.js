@@ -28,6 +28,18 @@ const assert = require('node:assert/strict');
 const { prisma } = require('../config/prisma');
 const TripDeliveryService = require('../services/TripDeliveryService');
 
+// Import test data helpers for valid mobile/vehicle numbers
+const {
+  generateMobile,
+  generateVehicleNumber,
+  generateUserData,
+  generateVehicleOwnerData,
+  generateDriverData,
+  generateVehicleData,
+  generateTripData,
+  uniqueSuffix,
+} = require('./helpers/testDataHelpers');
+
 const ADMIN = { user_id: 1, role: 'admin' };
 const service = new TripDeliveryService();
 
@@ -54,42 +66,43 @@ async function createInTransitTrip() {
   const uniq = `${process.pid}${Date.now() % 100000}${(runSeq += 1)}`;
 
   const owner = await prisma.vehicleOwner.create({
-    data: { owner_name: `PH6 Vendor ${uniq}`, mobile: `98${uniq}`.slice(0, 12) },
+    data: generateVehicleOwnerData({
+      owner_name: `PH6 Vendor ${uniq}`,
+      mobile: generateMobile(),
+    }),
   });
   const vehicle = await prisma.transportVehicle.create({
-    data: {
-      vehicle_number: `PH6${uniq}`.slice(0, 12),
+    data: generateVehicleData({
+      vehicle_number: generateVehicleNumber(),
       vehicle_type: 'TRUCK',
       owner_id: owner.owner_id,
       is_available: true,
       current_status: 'available',
-    },
+    }),
   });
   const customer = await prisma.user.create({
-    data: {
+    data: generateUserData({
       first_name: 'PH6', last_name: 'Customer',
       email: `ph6.customer.${uniq}@example.test`,
-      phone: `87${uniq}`.slice(0, 12),
-      password_hash: 'not-used',
-    },
+      phone: generateMobile(),
+    }),
   });
   const driverUser = await prisma.user.create({
-    data: {
+    data: generateUserData({
       first_name: 'PH6', last_name: 'Driver',
       email: `ph6.driver.${uniq}@example.test`,
-      phone: `76${uniq}`.slice(0, 12),
-      password_hash: 'not-used',
-    },
+      phone: generateMobile(),
+    }),
   });
   const driver = await prisma.driver.create({
-    data: {
-      user_id: driverUser.user_id,
+    data: generateDriverData({
       driver_name: `PH6 Driver ${uniq}`,
-      mobile: `75${uniq}`.slice(0, 12),
+      mobile: generateMobile(),
       transport_owner_id: owner.owner_id,
+      user_id: driverUser.user_id,
       is_available: true,
       status: 'available',
-    },
+    }),
   });
   ownedChains.push({
     ownerId: owner.owner_id, vehicleId: vehicle.vehicle_id,
@@ -97,8 +110,9 @@ async function createInTransitTrip() {
   });
 
   return prisma.trip.create({
-    data: {
+    data: generateTripData({
       trip_number: `PH6-TEST-${tag()}`,
+      source_type: 'DIRECT',
       transport_owner_id: owner.owner_id,
       vehicle_id: vehicle.vehicle_id,
       driver_id: driver.driver_id,
@@ -108,10 +122,11 @@ async function createInTransitTrip() {
       drop_location: 'Mandi Yard',
       drop_city: 'Patna',
       freight_amount: 60000,
+      driver_payment: 0,
       status: 'IN_TRANSIT',
       dispatched_at: new Date(),
       loading_completed_at: new Date(),
-    },
+    }),
   });
 }
 

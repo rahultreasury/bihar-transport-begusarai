@@ -29,23 +29,19 @@ const documentPolicy = require('../config/tripDocumentPolicy');
 const tripStateMachine = require('../utils/TripStateMachine');
 const { ValidationError } = require('../utils/AppError');
 
-const ADMIN = { user_id: null, role: 'admin' };
-const TAG = `P4T${process.pid}`;
-let testCounter = 0;
-function uniqueSuffix(base) {
-  testCounter += 1;
-  return `${base}-${process.pid}-${testCounter}-${Date.now().toString(36)}`;
-}
+// Import test data helpers for valid mobile/vehicle numbers
+const {
+  generateMobile,
+  generateVehicleNumber,
+  generateUserData,
+  generateVehicleOwnerData,
+  generateDriverData,
+  generateVehicleData,
+  generateTripData,
+  uniqueSuffix,
+} = require('./helpers/testDataHelpers');
 
-/**
- * Generate a collision-resistant vehicle number.
- * Uses a large random component to avoid collisions in parallel test runs.
- * Format: P4 + uniqueSuffix (up to 20 chars for vehicle_number column)
- */
-function generateVehicleNumber(suffix) {
-  const uniq = uniqueSuffix(suffix);
-  return `P4${uniq}`.slice(0, 20);
-}
+const ADMIN = { user_id: null, role: 'admin' };
 
 const created = { users: [], drivers: [], vehicleOwners: [], transportVehicles: [], trips: [] };
 let ready = false;
@@ -101,42 +97,47 @@ const guard = async (t) => {
 async function seedTrip({ freight = 60000, suffix }) {
   const uniq = uniqueSuffix(suffix);
   const owner = await prisma.vehicleOwner.create({
-    data: { owner_name: `P4 ${uniq}`, mobile: `97${process.pid}0${uniq}`.slice(0, 10) },
+    data: generateVehicleOwnerData({
+      owner_name: `P4 ${uniq}`,
+      mobile: generateMobile(),
+    }),
   });
   created.vehicleOwners.push(owner.owner_id);
 
   const vehicle = await prisma.transportVehicle.create({
-    data: {
-      vehicle_number: generateVehicleNumber(suffix),
+    data: generateVehicleData({
+      vehicle_number: generateVehicleNumber(),
       vehicle_type: 'TRUCK',
       owner_id: owner.owner_id,
       is_available: true,
       current_status: 'available',
-    },
+    }),
   });
   created.transportVehicles.push(vehicle.vehicle_id);
 
   const user = await prisma.user.create({
-    data: {
+    data: generateUserData({
       first_name: 'P4', last_name: 'Driver',
       email: `p4.driver.${uniq}@example.test`,
-      phone: `76${process.pid}${uniq}`.slice(0, 10),
-      password_hash: 'not-used',
-    },
+      phone: generateMobile(),
+    }),
   });
   created.users.push(user.user_id);
 
   const driver = await prisma.driver.create({
-    data: {
-      user_id: user.user_id, driver_name: `P4 Driver ${uniq}`,
-      mobile: `75${process.pid}${uniq}`.slice(0, 10),
-      transport_owner_id: owner.owner_id, is_available: true, status: 'available',
-    },
+    data: generateDriverData({
+      driver_name: `P4 Driver ${uniq}`,
+      mobile: generateMobile(),
+      transport_owner_id: owner.owner_id,
+      user_id: user.user_id,
+      is_available: true,
+      status: 'available',
+    }),
   });
   created.drivers.push(driver.driver_id);
 
   const trip = await prisma.trip.create({
-    data: {
+    data: generateTripData({
       trip_number: `BTBT-P4-${uniq}`,
       source_type: 'DIRECT',
       transport_owner_id: owner.owner_id,
@@ -150,7 +151,7 @@ async function seedTrip({ freight = 60000, suffix }) {
       driver_payment: 0,
       status: 'ASSIGNED',
       trip_date: new Date('2026-09-01T00:00:00.000Z'),
-    },
+    }),
   });
   created.trips.push(trip.trip_id);
 
@@ -363,20 +364,20 @@ test('DB · planned figures survive; actual figures land in their own columns', 
   if (await guard(t)) return;
 
   // A booking carrying the customer's PLANNED material / quantity / weight.
+  const uniq = uniqueSuffix('PLANNED');
   const customer = await prisma.user.create({
-    data: {
+    data: generateUserData({
       first_name: 'P4', last_name: 'Customer',
-      email: `p4.customer.${TAG}@example.test`,
-      phone: `74${process.pid}00`.slice(0, 10),
-      password_hash: 'not-used',
-    },
+      email: `p4.customer.${uniq}@example.test`,
+      phone: generateMobile(),
+    }),
   });
   created.users.push(customer.user_id);
 
   const booking = await prisma.booking.create({
     data: {
-      booking_number: `BK-P4-${TAG}`,
-      booking_reference: `P4REF${process.pid}`,
+      booking_number: `BK-P4-${uniq}`,
+      booking_reference: `P4REF${uniq}`,
       user_id: customer.user_id,
       pickup_location: 'Kosi Farm Gate', pickup_city: 'Begusarai',
       drop_location: 'Mandi Yard', drop_city: 'Patna',
