@@ -43,6 +43,18 @@ const VendorLedgerService = require('../services/VendorLedgerService');
 const TripAdvanceService = require('../services/TripAdvanceService');
 const TripSettlementService = require('../services/TripSettlementService');
 
+// Import test data helpers for valid mobile/vehicle numbers
+const {
+  generateMobile,
+  generateVehicleNumber,
+  generateUserData,
+  generateVehicleOwnerData,
+  generateDriverData,
+  generateVehicleData,
+  generateTripData,
+  uniqueSuffix,
+} = require('./helpers/testDataHelpers');
+
 const ADMIN = { user_id: null, role: 'admin' };
 
 const created = {
@@ -53,12 +65,6 @@ const created = {
 
 let ready = false;
 let skipReason = 'live PostgreSQL not probed yet';
-
-let counter = 0;
-function uniq(base) {
-  counter += 1;
-  return `${base}${process.pid}${counter}${Date.now().toString(36)}`;
-}
 
 before(async () => {
   if (!process.env.DATABASE_URL) {
@@ -96,34 +102,45 @@ after(async () => {
  * fail these assertions rather than pass by coincidence.
  */
 async function seedTrip({ freight = 50000, commissionType = null, commissionPct = null, suffix }) {
-  const u = uniq(suffix || 'B2BV');
+  const u = uniqueSuffix(suffix || 'B2BV');
   const owner = await prisma.vehicleOwner.create({
-    data: { owner_name: `B2B Owner ${u}`, mobile: `999${u}`.slice(0, 10), owner_type: 'TRANSPORT_COMPANY' },
+    data: generateVehicleOwnerData({
+      owner_name: `B2B Owner ${u}`,
+      mobile: generateMobile(),
+    }),
   });
   created.vehicleOwners.push(owner.owner_id);
 
   const vehicle = await prisma.transportVehicle.create({
-    data: { vehicle_number: `P2B${u}`.slice(0, 20), vehicle_type: 'TRUCK', owner_id: owner.owner_id },
+    data: generateVehicleData({
+      vehicle_number: generateVehicleNumber(),
+      vehicle_type: 'TRUCK',
+      owner_id: owner.owner_id,
+    }),
   });
   created.transportVehicles.push(vehicle.vehicle_id);
 
   const user = await prisma.user.create({
-    data: {
+    data: generateUserData({
       first_name: 'B2B', last_name: 'Driver',
       email: `b2b.driver.${u}@example.test`,
-      phone: `88${u}`.slice(0, 10),
-      password_hash: 'not-used',
-    },
+      phone: generateMobile(),
+    }),
   });
   created.users.push(user.user_id);
 
   const driver = await prisma.driver.create({
-    data: { user_id: user.user_id, driver_name: `B2B Driver ${u}`, mobile: `77${u}`.slice(0, 10), transport_owner_id: owner.owner_id },
+    data: generateDriverData({
+      driver_name: `B2B Driver ${u}`,
+      mobile: generateMobile(),
+      transport_owner_id: owner.owner_id,
+      user_id: user.user_id,
+    }),
   });
   created.drivers.push(driver.driver_id);
 
   const trip = await prisma.trip.create({
-    data: {
+    data: generateTripData({
       trip_number: `BTBT-B2B-${u}`,
       source_type: 'DIRECT',
       transport_owner_id: owner.owner_id,
@@ -139,7 +156,7 @@ async function seedTrip({ freight = 50000, commissionType = null, commissionPct 
       commission_percentage: commissionPct,
       trip_date: new Date('2026-09-25T00:00:00.000Z'),
       status: 'IN_TRANSIT',
-    },
+    }),
   });
   created.trips.push(trip.trip_id);
 

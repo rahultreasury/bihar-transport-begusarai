@@ -891,6 +891,7 @@ router.get('/vehicles', protect, async (req, res) => {
 router.get('/bookings', protect, bookingController.listBookings);
 router.get('/bookings/lifecycle-counts', protect, bookingController.getLifecycleCounts);
 router.get('/bookings/lifecycle-summary', protect, bookingController.getLifecycleSummary);
+router.get('/bookings/stats', protect, bookingController.getLifecycleCounts);
 
 // @route   POST /api/admin/bookings/:id/send-quote
 // @desc    Send a final quote to the customer (Final Transport Charge).
@@ -1825,7 +1826,13 @@ router.get('/bookings/:id', protect, async (req, res) => {
       });
     }
 
-    const bookingId = parseInt(req.params.id);
+    const bookingId = parseInt(req.params.id, 10);
+    if (!Number.isFinite(bookingId) || bookingId <= 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Booking not found'
+      });
+    }
 
 const booking = await prisma.booking.findUnique({
       where: { booking_id: bookingId },
