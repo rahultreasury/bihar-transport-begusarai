@@ -42,6 +42,7 @@ import AdminShell from '../components/admin-premium/layout/AdminShell';
 import { DEFAULT_NAV_ITEMS } from '../components/admin-premium/layout/AdminSidebar';
 import PremiumKpiCard from '../components/admin-premium/booking/PremiumKpiCard';
 import TotalOrdersKpiCard from '../components/admin-premium/orders/TotalOrdersKpiCard';
+import ManualOrderForm from '../components/admin-premium/orders/ManualOrderForm';
 import { resolveOrder, ORDER_STAGE_FILTERS, summariseOrders } from '../utils/orderStatus';
 import { customerName, formatDate, inr, inrCompact, na } from '../utils/orderFormat';
 
@@ -169,6 +170,7 @@ export default function AdminOrders() {
   const [error, setError] = useState(null);
   const [actionMenu, setActionMenu] = useState(null);
   const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [manualOrderModalOpen, setManualOrderModalOpen] = useState(false);
 
   const requestId = useRef(0);
   const selectAllRef = useRef(null);
@@ -249,13 +251,26 @@ export default function AdminOrders() {
     loadCounts();
   }, [load, loadCounts]);
 
-  // Open the Manual Order page. It renders the same booking form as the public
-  // website and submitting creates an enquiry (source MANUAL, authenticated
-  // admin as creator) that enters the SAME lifecycle as an online booking:
-  // enquiry → quote → accept → Booking → Trip. Never a separate manual order.
+  // Open the Manual Order modal. On success the created order appears in
+  // Order / Trip Master and Vehicle Hire automatically.
   const handleCreateOrder = useCallback(() => {
-    navigate('/admin/orders/create');
-  }, [navigate]);
+    setManualOrderModalOpen(true);
+  }, []);
+
+  const handleManualOrderCreated = useCallback(
+    (created) => {
+      setManualOrderModalOpen(false);
+      const bookingNumber = created.booking?.booking_number || created.booking_number || '—';
+      // Refresh the list and counts
+      load();
+      loadCounts();
+      // Navigate to vehicle hire if a trip was created
+      if (created.trip?.trip_id) {
+        navigate(`/admin/trips/${encodeURIComponent(created.trip.trip_id)}/vehicle-hire`);
+      }
+    },
+    [load, loadCounts, navigate]
+  );
 
   // Stage tab counts, all sourced from the lifecycle API.
   const stageCounts = useMemo(() => {
@@ -1044,6 +1059,12 @@ export default function AdminOrders() {
             </div>
           </>
         ) : null}
+        {/* Manual Order Creation Modal */}
+        <ManualOrderForm
+          open={manualOrderModalOpen}
+          onClose={() => setManualOrderModalOpen(false)}
+          onSuccess={handleManualOrderCreated}
+        />
       </div>
     </AdminShell>
   );

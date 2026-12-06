@@ -568,27 +568,16 @@ app.use(errorHandler);
 const PORT = process.env.PORT || 3000;
 
 // Database readiness state — shared across requests.
-// Starts as false until the background warm-up succeeds.
+// Starts as false until the initial warm-up succeeds.
 let dbReady = false;
 let dbReadyChecked = false;
 
-// Start server immediately so HTTP is available even if PostgreSQL is cold.
-const httpServer = app.listen(PORT, '0.0.0.0', () => {
-  // eslint-disable-next-line no-console
-  console.log(`✅ Server running on port ${PORT}`);
-  // eslint-disable-next-line no-console
-  console.log(`🌍 Environment: ${process.env.NODE_ENV || 'development'}`);
-});
-
-// Socket.IO for live enquiry updates. Realtime is an ENHANCEMENT, not a
-// dependency: if it cannot attach, every consumer falls back to HTTP polling
-// and the enquiry feature keeps working.
-realtime.initRealtime(httpServer);
-
-// Background database warm-up — does not block server startup.
-// Sets dbReady = true once Prisma connectivity is confirmed.
-// Retries periodically if the database is temporarily unavailable.
-const warmupDatabase = async () => {
+// Perform initial database connection check BEFORE starting the HTTP server.
+// This prevents the race condition where requests arrive during warm-up
+// and receive 503 "Database is initializing" responses.
+// Bounded by INITIAL_DB_TIMEOUT_MS (default 30000ms) so a cold Neon compute
+// cannot stall startup past the hosting platform's health-check window.
+async function initialDatabaseWarmup() {
   const attempt = async () => {
     try {
       const dbResult = await testPrismaConnection();
@@ -613,7 +602,50 @@ const warmupDatabase = async () => {
     }
   };
 
-  await attempt();
+  const timeoutMs = Number.parseInt(process.env.INITIAL_DB_TIMEOUT_MS, 10) || 30000;
+  await Promise.race([
+    attempt(),
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('Initial DB warmup timeout')), timeoutMs)
+    ),
+  ]).catch((err) => {
+    if (err.message === 'Initial DB warmup timeout') {
+      console.warn(`[db] Initial database warmup timed out after ${timeoutMs}ms. Server will start; background warmup will retry.`);
+    } else {
+      console.warn('[db] Initial database warmup error:', err.message);
+    }
+  });
+
+  if (!dbReady) {
+    console.warn('[db] Initial database connection failed. Server will start but /api endpoints may return 503 until connection recovers.');
+  }
+}
+
+// Background database warm-up — retries periodically if the database is temporarily unavailable.
+function startBackgroundWarmup() {
+  const attempt = async () => {
+    try {
+      const dbResult = await testPrismaConnection();
+      if (dbResult.success) {
+        if (!dbReady) {
+          dbReady = true;
+          console.log('[db] Prisma client connected to PostgreSQL successfully');
+        }
+      } else {
+        if (dbReady) {
+          dbReady = false;
+          console.warn('[db] Prisma client connection lost:', dbResult.message);
+        }
+      }
+    } catch (err) {
+      if (dbReady) {
+        dbReady = false;
+        console.warn('[db] Prisma client connection error:', err.message);
+      }
+    } finally {
+      dbReadyChecked = true;
+    }
+  };
 
   // Retry every 30 seconds if the database is not ready.
   // This allows recovery from transient failures without restarting the server.
@@ -627,8 +659,25 @@ const warmupDatabase = async () => {
 
   // Clean up interval when the process exits.
   process.on('exit', () => clearInterval(interval));
-};
-warmupDatabase();
+}
+
+// Run initial warmup, then start server, then start background retry loop.
+initialDatabaseWarmup().then(() => {
+  const httpServer = app.listen(PORT, '0.0.0.0', () => {
+    // eslint-disable-next-line no-console
+    console.log(`✅ Server running on port ${PORT}`);
+    // eslint-disable-next-line no-console
+    console.log(`🌍 Environment: ${process.env.NODE_ENV || 'development'}`);
+  });
+
+  // Socket.IO for live enquiry updates. Realtime is an ENHANCEMENT, not a
+  // dependency: if it cannot attach, every consumer falls back to HTTP polling
+  // and the enquiry feature keeps working.
+  realtime.initRealtime(httpServer);
+
+  // Start background retry loop for database connection recovery.
+  startBackgroundWarmup();
+});
 
 // Background SMTP verification — never blocks server startup
 // eslint-disable-next-line no-async-promise-executor
