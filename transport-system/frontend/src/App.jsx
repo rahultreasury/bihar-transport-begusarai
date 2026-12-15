@@ -78,10 +78,13 @@ const Appointment = lazy(() => import('./pages/Appointment'));
 
 // Enquiry module — customer confirmation + admin workspace
 const EnquiryConfirmation = lazy(() => import('./pages/EnquiryConfirmation'));
+// The post-acceptance cockpit. Same lifecycle ID as the enquiry, different job:
+// live allocation, commercial record, documents and delivery.
+const BookingConfirmed = lazy(() => import('./pages/BookingConfirmed'));
 const AdminEnquiryQueue = lazy(() => import('./pages/AdminEnquiryQueue'));
-const AdminEnquiryDetail = lazy(() => import('./pages/AdminEnquiryDetail'));
 const AdminEnquiries = lazy(() => import('./pages/AdminEnquiries'));
-const AdminEnquiryWorkspace = lazy(() => import('./pages/AdminEnquiryWorkspace'));
+const AdminCreateEnquiry = lazy(() => import('./pages/AdminCreateEnquiry'));
+const AdminGiveRate = lazy(() => import('./pages/AdminGiveRate'));
 
 /**
  * Old bookmark compatibility: /admin/intake-enquiries/:id → /admin/enquiries/:id.
@@ -90,6 +93,17 @@ const AdminEnquiryWorkspace = lazy(() => import('./pages/AdminEnquiryWorkspace')
 function LegacyEnquiryRedirect() {
   const { id } = useParams();
   return <Navigate to={`/admin/enquiries/${id}`} replace />;
+}
+
+/**
+ * The old Enquiry Details page (/admin/enquiries/:id) is permanently retired.
+ * Any visit — bookmark, stale link, browser back — is forwarded straight to the
+ * Give Rate quotation builder with `replace`, so the retired URL never renders
+ * and never gets stuck in browser back-button history.
+ */
+function EnquiryDetailRedirect() {
+  const { id } = useParams();
+  return <Navigate to={`/admin/enquiries/${id}/give-rate`} replace />;
 }
 
 /**
@@ -277,6 +291,26 @@ function AppContent() {
           }
         />
 
+        {/* Confirmed booking cockpit — entered the instant a quote is accepted
+            and linked from /track for every post-confirmation lifecycle status.
+            It is public: the Request ID is the lookup token, and the scoped
+            enquiry token (when this browser has one) enriches the payload with
+            the customer's own details. */}
+        <Route
+          path="/booking/confirmed/:idOrNumber"
+          element={
+            <ErrorBoundary
+              fallback={({ retry, canRetry }) => (
+                <EnquiryRouteErrorState canRetry={canRetry} onRetry={retry} />
+              )}
+            >
+              <Suspense fallback={<PageLoader label="Opening your confirmed booking..." />}>
+                <BookingConfirmed />
+              </Suspense>
+            </ErrorBoundary>
+          }
+        />
+
         {/* Customer Routes */}
         <Route
           path="/dashboard"
@@ -323,11 +357,36 @@ function AppContent() {
           }
         />
         <Route
+          path="/admin/enquiries/new"
+          element={
+            <ProtectedRoute>
+              <Suspense fallback={<PageLoader label="Creating new enquiry..." />}>
+                <AdminCreateEnquiry />
+              </Suspense>
+            </ProtectedRoute>
+          }
+        />
+        <Route
           path="/admin/enquiries/:id"
           element={
             <ProtectedRoute>
-              <Suspense fallback={<PageLoader label="Loading enquiry..." />}>
-                <AdminEnquiryWorkspace />
+              <EnquiryDetailRedirect />
+            </ProtectedRoute>
+          }
+        />
+        {/* GIVE RATE — the enquiry's one quotation builder.
+
+            Reached immediately after a new enquiry is saved, and from the
+            enquiry workspace. It persists through /api/enquiries/:id/quotation
+            and /api/enquiries/:id/confirm, keeps the enquiry reference_code as
+            the single Request / Enquiry / Booking id, and never creates a
+            Booking except through Confirm order. */}
+        <Route
+          path="/admin/enquiries/:id/give-rate"
+          element={
+            <ProtectedRoute>
+              <Suspense fallback={<PageLoader label="Loading quotation..." />}>
+                <AdminGiveRate />
               </Suspense>
             </ProtectedRoute>
           }

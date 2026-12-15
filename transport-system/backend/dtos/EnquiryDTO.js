@@ -169,6 +169,18 @@ const customerRelationSelect = onlyKnownRelations('Enquiry', {
   assignedOwner: { select: ownerSelect },
   assignedPartner: { select: partnerSelect },
   requestedVehicle: { select: vehicleSelect },
+  // The customer-facing Booking block. Without this relation the DTO's
+  // `booking` object is always null, and the confirmation page cannot show the
+  // Booking ID that is supposed to equal the Request ID. Only the identifiers
+  // and the lifecycle status are selected — never a driver/finance field.
+  booking: {
+    select: {
+      booking_id: true,
+      booking_number: true,
+      reference_code: true,
+      status: true,
+    },
+  },
 });
 
 /**
@@ -202,7 +214,14 @@ const adminRelationSelect = onlyKnownRelations('Enquiry', {
   assignedPartner: { select: partnerSelect },
   requestedVehicle: { select: vehicleSelect },
   quotedByAdmin: { select: { admin_id: true, full_name: true, email: true } },
-  booking: { select: { booking_id: true, booking_number: true, status: true } },
+  booking: {
+    select: {
+      booking_id: true,
+      booking_number: true,
+      reference_code: true,
+      status: true,
+    },
+  },
 });
 
 /** @param {*} v @returns {number|null} */
@@ -236,6 +255,10 @@ function buildCore(e, opts = {}) {
   return {
     enquiry_id: e.enquiry_id,
     enquiry_number: e.enquiry_number,
+    // The SINGLE customer-facing identifier. It is copied verbatim onto the
+    // Booking as reference_code at confirmation, so Request / Enquiry /
+    // Booking all resolve to the same value.
+    reference_code: e.reference_code || e.enquiry_number,
     status: e.status,
     price_status: e.price_status,
     progress_stage: toProgressStage(e.status),
@@ -389,6 +412,7 @@ function toCustomerEnquiry(e, events = []) {
       ? {
           booking_id: e.booking.booking_id,
           booking_number: e.booking.booking_number,
+          reference_code: e.booking.reference_code || e.reference_code || e.enquiry_number,
           status: e.booking.status,
         }
       : null,
@@ -557,6 +581,9 @@ function toAdminEnquiry(e, events = []) {
       ? {
           booking_id: e.booking.booking_id,
           booking_number: e.booking.booking_number,
+          // The unified customer-facing ID inherited from this enquiry.
+          reference_code:
+            e.booking.reference_code || e.reference_code || e.enquiry_number,
           status: e.booking.status,
         }
       : null,
@@ -584,6 +611,7 @@ function toAdminEnquiryRow(e) {
   return {
     enquiry_id: e.enquiry_id,
     enquiry_number: e.enquiry_number,
+    reference_code: e.reference_code || e.enquiry_number,
     customer_name: e.customer_name,
     customer_mobile: e.customer_mobile,
     pickup_location: e.pickup_location,

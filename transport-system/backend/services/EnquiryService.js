@@ -32,7 +32,9 @@ const {
   AppError, ValidationError, NotFoundError, ForbiddenError, ConflictError,
 } = require('../utils/AppError');
 const { logger } = require('../utils/logger');
-const { buildEnquiryNumber } = require('./EnquiryNumberService');
+const { buildSerialReferenceCode } = require('./ReferenceCodeService');
+const { normalizeEnquiryIdentifier } = require('./EnquiryNumberService');
+const { ensureBookingConfirmedLedger } = require('./BookingLedgerService');
 const { issueEnquiryAccessToken, verifyEnquiryAccessToken } = require('../utils/EnquiryAccessToken');
 const {
   assertTransition, canTransition, canCancel, isTerminal, isCustomerCommitted, shortestPath,
@@ -44,6 +46,7 @@ const realtime = require('../realtime/enquiryRealtime');
 const { adminRelationSelect, customerRelationSelect } = require('../dtos/EnquiryDTO');
 
 const BookingService = require('./BookingService');
+const ClientService = require('./ClientService');
 const TripVehicleAssignmentService = require('./TripVehicleAssignmentService');
 const TripProvisioningService = require('./TripProvisioningService');
 const ResourceAvailabilityService = require('./ResourceAvailabilityService');
@@ -196,6 +199,7 @@ class EnquiryService {
    * @param {Object=} deps
    * @param {import('@prisma/client').PrismaClient=} deps.prisma
    * @param {BookingService=} deps.bookingService
+   * @param {ClientService=} deps.clientService
    */
   constructor(deps = {}) {
     this.prisma = deps.prisma || prisma;
@@ -204,6 +208,7 @@ class EnquiryService {
     this.tripAssignment = deps.tripAssignment || new TripVehicleAssignmentService({ prisma: this.prisma });
     this.tripProvisioning = deps.tripProvisioning || new TripProvisioningService({ prisma: this.prisma });
     this.bookingService = deps.bookingService || new BookingService();
+    this.clientService = deps.clientService || new ClientService();
     this.events = deps.events || eventService;
     this.assignments = deps.assignments || assignmentService;
     // The availability / conflict rules (rules 1-8). Reused, never restated, so
@@ -454,13 +459,16 @@ class EnquiryService {
     // change required).
 
     // ── Persist ──────────────────────────────────────────────────────────
-    // The enquiry_number is derived from the DB-assigned primary key and written
-    // inside the SAME transaction, exactly like BookingNumberService does.
+    // The enquiry_number is the single customer-facing id: BTB-{enquiry_id}.
+    // It is derived from the DB-assigned serial and written inside the SAME
+    // transaction. `reference_code` mirrors it at birth and never changes; the
+    // Booking adopts that exact string on conversion.
     const created = await this.prisma.$transaction(async (tx) => {
       const row = await tx.enquiry.create({
         data: {
-          // Placeholder first; replaced with the canonical value below once the
-          // sequence has handed us an id. The unique index is the guarantee.
+          // Placeholder first; replaced with BTB-{enquiry_id} below once the
+          // sequence has handed us an id. The unique index is the final
+          // guarantee.
           enquiry_number: `PENDING-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
           customer_id: customerId,
           customer_name: finalName,
@@ -500,10 +508,15 @@ class EnquiryService {
         },
       });
 
-      const enquiryNumber = buildEnquiryNumber(row.enquiry_id, row.created_at);
+      // The serial is the database primary key: no date, no padding, no
+      // collision probe and no second identifier.
+      const enquiryNumber = buildSerialReferenceCode(row.enquiry_id);
       const finalRow = await tx.enquiry.update({
         where: { enquiry_id: row.enquiry_id },
-        data: { enquiry_number: enquiryNumber },
+        // reference_code mirrors enquiry_number at birth and never changes —
+        // it is the single ID carried into bookings.reference_code on
+        // conversion (Request ID = Enquiry ID = Booking ID).
+        data: { enquiry_number: enquiryNumber, reference_code: enquiryNumber },
       });
 
       await this.events.addEvent(
@@ -533,6 +546,41 @@ class EnquiryService {
 
       return finalRow;
     });
+
+    // ── Auto-link Client for online portal enquiries ─────────────────────
+    // For enquiries from online portal (non-admin), find or create the Client
+    // record by normalized mobile so all portal activity appears in the
+    // client's unified history.
+    if (finalMobile) {
+      const normalizedMobile = this.clientService.normalizeMobile(finalMobile);
+      if (normalizedMobile) {
+        const clientData = {
+          company_name: finalName || 'Online Customer',
+          contact_person: finalName || null,
+          email: finalEmail || null,
+        };
+        const linkSource = source === 'manual' || actorType === 'ADMIN' ? 'OFFLINE_MANUAL' : 'ENQUIRY';
+        try {
+          const client = await this.clientService.findOrCreateByPhone(
+            normalizedMobile,
+            clientData,
+            linkSource
+          );
+          // Direct canonical link plus the normalised contact number.
+          await this.prisma.enquiry.update({
+            where: { enquiry_id: created.enquiry_id },
+            data: { customer_mobile: normalizedMobile, client_id: client.client_id },
+          });
+          created.client_id = client.client_id;
+        } catch (err) {
+          // Log but don't fail the enquiry creation
+          logger.warn(
+            { err: err.message, enquiryId: created.enquiry_id },
+            'enquiry.client_link_failed'
+          );
+        }
+      }
+    }
 
     // If we got an existing enquiry without a booking (from pre-check), use it for booking creation
     const enquiryForBooking = created.enquiryExistsWithoutBooking
@@ -571,6 +619,12 @@ class EnquiryService {
 
         bookingResult = await this.bookingService.createBooking({
           user_id: customerUser.user_id,
+          // SAME single-ID rule as the customer-accept path: copy the
+          // enquiry's reference_code verbatim, link via enquiry_id.
+          reference_code:
+            enquiryForBooking.reference_code || created.reference_code || created.enquiry_number,
+          enquiry_id: enquiryForBooking.enquiry_id,
+          client_id: enquiryForBooking.client_id || created.client_id || null,
           driver_id: enquiryForBooking.assigned_driver_id || null,
           vehicle_id: enquiryForBooking.assigned_vehicle_id || null,
           partner_id: enquiryForBooking.assigned_partner_id || null,
@@ -830,11 +884,17 @@ class EnquiryService {
    * @returns {Promise<object>}
    */
   async loadByNumber(enquiryNumber) {
-    const number = String(enquiryNumber || '').trim().toUpperCase();
+    // Accepts BTB-2507, btb-2507, #BTB-2507 and the bare serial 2507.
+    const number = normalizeEnquiryIdentifier(enquiryNumber);
     if (!number) throw new ValidationError({ message: 'Enquiry number is required' });
 
-    const enquiry = await this.prisma.enquiry.findUnique({
-      where: { enquiry_number: number },
+    // The serial id is mirrored in both columns. Historical rows may carry a
+    // different reference_code, and v1-originated rows store their BTB-XXXXXX
+    // code in reference_code only — so resolve either one.
+    const enquiry = await this.prisma.enquiry.findFirst({
+      where: {
+        OR: [{ enquiry_number: number }, { reference_code: number }],
+      },
       include: customerRelationSelect,
     });
     if (!enquiry) throw new NotFoundError({ message: 'Enquiry not found' });
@@ -1430,6 +1490,33 @@ class EnquiryService {
   // =========================================================================
 
   /**
+   * Ensure the confirmed booking has its ONE idempotent ledger entry.
+   *
+   * The booking has already committed by the time this runs, so a ledger
+   * failure must never turn a successful confirmation into an error for the
+   * customer. The write is keyed by `booking-confirmed:<booking_id>`, which
+   * means a later retry (or the operator's Confirm Order action) repairs a
+   * missing entry without ever posting a duplicate.
+   *
+   * @private
+   */
+  async _ensureBookingLedger(booking, amount) {
+    try {
+      return await ensureBookingConfirmedLedger({
+        prisma: this.prisma,
+        booking,
+        amount,
+      });
+    } catch (err) {
+      logger.error(
+        { err: err.message, bookingId: booking?.booking_id },
+        'enquiry.confirmed_ledger_failed'
+      );
+      return null;
+    }
+  }
+
+  /**
    * Customer accepts the final quote.
    *
    * SERVER-AUTHORITATIVE, and deliberately ordered for safety:
@@ -1458,9 +1545,15 @@ class EnquiryService {
       const booking = enquiry.booking_id
         ? await this.prisma.booking.findUnique({
             where: { booking_id: enquiry.booking_id },
-            select: { booking_id: true, booking_number: true, status: true },
+            select: {
+              booking_id: true,
+              booking_number: true,
+              reference_code: true,
+              status: true,
+            },
           })
         : null;
+      await this._ensureBookingLedger(booking, enquiry.final_quoted_price);
       return { enquiry, booking, alreadyAccepted: true };
     }
 
@@ -1624,7 +1717,10 @@ class EnquiryService {
       return row;
     });
 
-    // ── Step 7: notify + emit ────────────────────────────────────────────
+    // ── Step 7: ensure exactly one idempotent ledger entry for the confirmed booking ──
+    await this._ensureBookingLedger(booking, finalPrice);
+
+    // ── Step 8: notify + emit ────────────────────────────────────────────
     this.realtime.emitEnquiryToAdmins(enquiry.enquiry_id, 'customer:accepted');
     await this._broadcastAfterChange(enquiry.enquiry_id, 'booking:confirmed');
 
@@ -1878,9 +1974,15 @@ class EnquiryService {
       const booking = enquiry.booking_id
         ? await this.prisma.booking.findUnique({
             where: { booking_id: enquiry.booking_id },
-            select: { booking_id: true, booking_number: true, status: true },
+            select: {
+              booking_id: true,
+              booking_number: true,
+              reference_code: true,
+              status: true,
+            },
           })
         : null;
+      await this._ensureBookingLedger(booking, enquiry.final_quoted_price);
       return { enquiry, booking, alreadyAccepted: true };
     }
 
@@ -2032,6 +2134,11 @@ class EnquiryService {
       'enquiry.accepted'
     );
 
+    // The confirmation is committed. ONE idempotent receivable memo is written
+    // for the booking, keyed by the unified reference code / booking id, so the
+    // customer-accept and operator-confirm channels never diverge.
+    await this._ensureBookingLedger(booking, finalPrice);
+
     return { enquiry: updated, booking, alreadyAccepted: false };
   }
 
@@ -2047,6 +2154,10 @@ class EnquiryService {
 
     const created = await this.bookingService.createBooking({
       user_id: user.user_id,
+      // SINGLE-ID: the booking adopts this enquiry's exact reference_code
+      // and links back via enquiry_id — confirmation never mints a new ID.
+      reference_code: enquiry.reference_code || enquiry.enquiry_number,
+      enquiry_id: enquiry.enquiry_id,
       driver_id: enquiry.assigned_driver_id || null,
       vehicle_id: enquiry.assigned_vehicle_id || null,
       partner_id: enquiry.assigned_partner_id || null,
@@ -2642,6 +2753,7 @@ class EnquiryService {
       // form the server generates.
       where.OR = [
         { enquiry_number: { contains: search.toUpperCase(), mode: 'insensitive' } },
+        { reference_code: { contains: search.toUpperCase(), mode: 'insensitive' } },
         { customer_name: { contains: search, mode: 'insensitive' } },
         { customer_mobile: { contains: search.replace(/\D/g, ''), mode: 'insensitive' } },
         { pickup_location: { contains: search, mode: 'insensitive' } },

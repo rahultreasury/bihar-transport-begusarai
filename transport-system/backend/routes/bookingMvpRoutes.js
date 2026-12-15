@@ -7,11 +7,11 @@ const BookingService = require('../services/BookingService');
 
 const router = express.Router();
 
-// Canonical booking-creation path. Booking numbers (BTB-YYYY-NNNNN) are
-// generated ONCE by BookingService.createBooking → BookingNumberService, which
-// derives the number from the DB primary key. All booking-creation endpoints
-// share this single service so no two parts of the system can produce
-// different identifiers.
+// Canonical booking-creation path. Booking numbers (BTB-{serial}, e.g.
+// BTB-2507) are generated ONCE by BookingService.createBooking →
+// BookingNumberService, which derives the number from the DB primary key. All
+// booking-creation endpoints share this single service so no two parts of the
+// system can produce different identifiers.
 const bookingService = new BookingService();
 
 
@@ -112,7 +112,7 @@ const estimated_distance_km = Number(req.body.distance);
     const estimated_price = Number(req.body.price);
 
     // Delegate to the single canonical creation service. BookingService
-    // derives the booking_number (BTB-YYYY-NNNNN) from the DB primary key,
+    // derives the booking_number (BTB-{serial}) from the DB primary key,
     // persists it atomically, and creates the delivery record + timeline
     // event. No UUID / Math.random() / inline Prisma transaction here.
     const created = await bookingService.createBooking({
@@ -157,12 +157,20 @@ const estimated_distance_km = Number(req.body.distance);
     // enquiry → quote → accept flow). Sending it from here as well would produce
     // TWO owner emails for one booking on this route.
 
+    const unifiedId = created.reference_code || created.booking_number || booking_reference;
     return res.status(201).json({
       success: true,
       message: 'Booking submitted successfully.',
       data: {
         booking_id,
+        bookingId: unifiedId,
+        booking_number: created.booking_number || unifiedId,
         booking_reference,
+        reference_code: unifiedId,
+        requestId: unifiedId,
+        request_id: unifiedId,
+        enquiryNumber: unifiedId,
+        enquiry_number: unifiedId,
         status: 'pending',
         quote_status: 'PENDING',
       },

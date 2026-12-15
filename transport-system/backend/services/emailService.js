@@ -638,12 +638,130 @@ function escapeHtml(str) {
     .replace(/'/g, '&#039;');
 }
 
+/**
+ * sendCustomerInvoiceEmail — the customer's Bill of Supply envelope.
+ *
+ * The PDF is attached as the durable copy; the button links back to the
+ * document vault on the confirmation page. Delivery still goes through
+ * `emailDelivery.sendEmail`, so a development machine only simulates the send
+ * and reports that mode back to the caller — the invoice row stores the truth.
+ *
+ * @param {Object} params
+ * @param {string} params.to
+ * @param {Object} params.invoice
+ * @param {Object} [params.customer]
+ * @param {Buffer} params.pdfBuffer
+ * @param {string|null} [params.deliveryLink]
+ * @returns {Promise<{success:boolean, mode:string, messageId?:string, message?:string}>}
+ */
+async function sendCustomerInvoiceEmail({
+  to,
+  invoice,
+  customer = {},
+  pdfBuffer,
+  deliveryLink = null,
+}) {
+  const fromEmail = process.env.FROM_EMAIL;
+  const mode = resolveEmailMode();
+
+  if (!fromEmail) {
+    return { success: false, mode, message: 'FROM_EMAIL is not configured' };
+  }
+  if (!to) {
+    return { success: false, mode, message: 'Recipient email is required' };
+  }
+
+  const invoiceNumber = invoice?.invoice_number || 'Bill of Supply';
+  const customerName = customer?.name || invoice?.customer_name || 'Customer';
+  const total = Number(invoice?.grand_total ?? invoice?.final_price ?? 0).toLocaleString('en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  const invoiceDate = invoice?.invoice_date || invoice?.issued_at || new Date();
+  const dateLabel = invoiceDate.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+
+  const html = `
+    <div style="font-family: Arial, sans-serif; max-width: 620px; margin: 20px auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px; overflow: hidden;">
+      <div style="background: #0F2942; padding: 22px 24px;">
+        <p style="margin: 0; color: #D97706; font-size: 11px; letter-spacing: 2px; font-weight: 700;">BIHAR TRANSPORT</p>
+        <h1 style="margin: 6px 0 0; color: #ffffff; font-size: 20px;">Your Bill of Supply is ready</h1>
+      </div>
+      <div style="padding: 22px 24px;">
+        <p style="margin: 0 0 14px; color: #334155; font-size: 14px;">Dear ${escapeHtml(customerName)},</p>
+        <p style="margin: 0 0 16px; color: #475569; font-size: 13.5px; line-height: 1.6;">
+          Please find your Bill of Supply attached. The document is generated from the confirmed
+          Bihar Transport commercial record for your consignment.
+        </p>
+        <table style="width: 100%; border-collapse: collapse; margin: 0 0 18px;">
+          <tr>
+            <td style="padding: 8px 0; color: #64748b; font-size: 12px;">Bill Number</td>
+            <td style="padding: 8px 0; color: #0f172a; font-size: 12.5px; font-weight: 700; text-align: right;">${escapeHtml(invoiceNumber)}</td>
+          </tr>
+          <tr>
+            <td style="padding: 8px 0; color: #64748b; font-size: 12px;">Bill Date</td>
+            <td style="padding: 8px 0; color: #0f172a; font-size: 12.5px; text-align: right;">${escapeHtml(dateLabel)}</td>
+          </tr>
+          <tr>
+            <td style="padding: 8px 0; border-top: 1px solid #e2e8f0; color: #64748b; font-size: 12px;">Grand Total</td>
+            <td style="padding: 8px 0; border-top: 1px solid #e2e8f0; color: #b45309; font-size: 15px; font-weight: 800; text-align: right;">Rs ${escapeHtml(total)}</td>
+          </tr>
+        </table>
+        ${deliveryLink ? `
+        <a href="${escapeHtml(deliveryLink)}" style="display: inline-block; background: #D97706; color: #ffffff; padding: 10px 18px; border-radius: 8px; font-size: 13px; font-weight: 700; text-decoration: none;">
+          View in your document vault
+        </a>` : ''}
+        <p style="margin: 18px 0 0; color: #94a3b8; font-size: 11px; line-height: 1.6;">
+          The attached PDF is the authoritative copy. If you have a question about this bill,
+          reply to this email or call the Bihar Transport accounts desk.
+        </p>
+      </div>
+      <div style="background: #f8fafc; border-top: 1px solid #e2e8f0; padding: 12px 24px; text-align: center; color: #94a3b8; font-size: 10.5px;">
+        Bihar Transport · Harpur, Begusarai, Bihar - 851101 · info@bihartransport.in
+      </div>
+    </div>
+  `;
+
+  try {
+    const info = await sendEmail({
+      from: `"Bihar Transport" <${fromEmail}>`,
+      to,
+      subject: `Bill of Supply ${invoiceNumber} — Bihar Transport`,
+      html,
+      text: `Bill of Supply ${invoiceNumber} dated ${dateLabel}. Grand total Rs ${total}.`,
+      attachments: pdfBuffer
+        ? [
+            {
+              filename: `${String(invoiceNumber).replace(/[\\/]/g, '-')}.pdf`,
+              content: pdfBuffer,
+              contentType: 'application/pdf',
+            },
+          ]
+        : [],
+      template: 'customer_bill_of_supply',
+      description: `Bill of Supply ${invoiceNumber}`,
+    });
+
+    return { success: true, mode, messageId: info?.messageId || null, message: 'Bill emailed' };
+  } catch (error) {
+    return {
+      success: false,
+      mode,
+      message: String(error?.message || error).slice(0, 500),
+    };
+  }
+}
+
 module.exports = {
   verifyConnection,
   sendTestEmail,
   sendBookingNotification,
   sendNewInquiryNotificationEmail,
   sendPasswordResetEmail,
+  sendCustomerInvoiceEmail,
   // exported for tests
   buildNewInquiryEmail,
   newInquiryRows,

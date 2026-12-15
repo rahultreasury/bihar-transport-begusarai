@@ -22,6 +22,7 @@
 
 const { prisma: defaultPrisma } = require('../config/prisma');
 const money = require('./finance/money');
+const commissionPolicy = require('../config/commissionPolicy');
 const CommissionCalculator = require('./CommissionCalculator');
 const TripInvoiceService = require('./TripInvoiceService');
 const { ValidationError, NotFoundError } = require('../utils/AppError');
@@ -1848,6 +1849,836 @@ class CanonicalFinancialService {
       minimumFractionDigits: 0,
       maximumFractionDigits: 0,
     }).format(amount || 0);
+  }
+
+  // ============================================================
+  // BOOKINGS & VEHICLE HIRING FINANCIAL OPERATIONS
+  // ============================================================
+
+  /**
+   * Get unified Bookings + Vehicle Hiring financial operations feed.
+   * This is the live operational view for admins to record receipts, pay vendors, etc.
+   *
+   * @param {Object} params - Query parameters
+   * @param {string} [params.search] - Search across booking/trip numbers, client, vehicle
+   * @param {string} [params.scope] - 'all' | 'pending_collection' | 'pending_hire' | 'vendor_payable'
+   * @param {string} [params.from] - Start date (YYYY-MM-DD)
+   * @param {string} [params.to] - End date (YYYY-MM-DD)
+   * @param {number} [params.page=1] - Page number
+   * @param {number} [params.limit=50] - Page size
+   * @returns {Promise<Object>} Paginated operations feed with real financial figures
+   */
+  async getOperationsFeed(params = {}) {
+    const { search, scope = 'all', from, to, page = 1, limit = 50 } = params;
+
+    // Build base where clause for active bookings/trips
+    const baseWhere = {
+      archived_at: null,
+      NOT: { status: { in: ['cancelled'] } },
+    };
+
+    if (from || to) {
+      const dateFilters = [];
+      if (from) {
+        dateFilters.push({ created_at: { gte: new Date(from) } });
+        dateFilters.push({ pickup_date: { gte: new Date(from) } });
+      }
+      if (to) {
+        const toDate = new Date(to);
+        toDate.setHours(23, 59, 59, 999);
+        dateFilters.push({ created_at: { lte: toDate } });
+        dateFilters.push({ pickup_date: { lte: toDate } });
+      }
+      baseWhere.OR = dateFilters;
+    }
+
+    // Fetch bookings with all related data
+    const bookings = await this.prisma.booking.findMany({
+      where: {
+        ...baseWhere,
+        OR: search ? [
+          { booking_number: { contains: search, mode: 'insensitive' } },
+          { booking_reference: { contains: search, mode: 'insensitive' } },
+          { trips: { some: { trip_number: { contains: search, mode: 'insensitive' } } } },
+          { pickup_city: { contains: search, mode: 'insensitive' } },
+          { drop_city: { contains: search, mode: 'insensitive' } },
+          { goods_description: { contains: search, mode: 'insensitive' } },
+          { customer_first_name: { contains: search, mode: 'insensitive' } },
+          { customer_last_name: { contains: search, mode: 'insensitive' } },
+          { mobile_snapshot: { contains: search, mode: 'insensitive' } },
+        ] : undefined,
+      },
+      include: {
+        trips: {
+          include: {
+            vehicleHire: {
+              include: {
+                vehicle: { select: { vehicle_number: true, vehicle_type: true } },
+                vendor: { select: { owner_id: true, owner_name: true, company_name: true } },
+                driver: { select: { driver_id: true, driver_name: true } },
+              },
+            },
+            client: { select: { client_id: true, company_name: true, contact_person: true, phone: true } },
+            vehicle: { select: { vehicle_number: true, vehicle_type: true } },
+            transportOwner: { select: { owner_id: true, owner_name: true, company_name: true } },
+            driver: { select: { driver_id: true, driver_name: true } },
+            financialTransactions: {
+              orderBy: { transaction_date: 'desc' },
+              take: 10,
+            },
+            payments: {
+              orderBy: { payment_date: 'desc' },
+              take: 10,
+            },
+            tripAdvances: {
+              orderBy: { created_at: 'desc' },
+              take: 5,
+            },
+            tripSettlements: {
+              orderBy: { created_at: 'desc' },
+              take: 5,
+            },
+          },
+        },
+        client: { select: { client_id: true, company_name: true, contact_person: true, phone: true } },
+        user: { select: { first_name: true, last_name: true, phone: true } },
+      },
+      orderBy: { created_at: 'desc' },
+      take: 500, // Fetch more for in-memory filtering and pagination
+    });
+
+    // Process each booking to compute real financial figures
+    const operations = [];
+
+    for (const booking of bookings) {
+      const trip = booking.trips?.[0];
+      if (!trip) continue; // Only show bookings with trips (operational orders)
+
+      // Get vehicle hire info
+      const vehicleHire = trip.vehicleHire;
+      const vehicle = trip.vehicle || vehicleHire?.vehicle;
+      const vendor = trip.transportOwner || vehicleHire?.vendor;
+      const driver = trip.driver || vehicleHire?.driver;
+
+      // Client info
+      const client = booking.client || trip.client || booking.user;
+
+      // Compute customer side financials
+      const freightAmount = Number(booking.final_price || booking.estimated_price || trip.freight_amount || 0);
+
+      // Get customer payments from FinancialTransaction
+      const customerPayments = trip.financialTransactions?.filter(tx =>
+        (tx.transaction_type === 'CUSTOMER_PAYMENT' || tx.transaction_type === 'CLIENT_PAYMENT') &&
+        tx.direction === 'CREDIT' &&
+        tx.status !== 'cancelled' && tx.status !== 'refunded'
+      ) || [];
+
+      const clientReceived = customerPayments.reduce((sum, tx) => money.add(sum, Number(tx.amount || 0)), 0);
+      const clientBalanceDue = money.max(0, money.sub(freightAmount, clientReceived));
+      const clientPaymentStatus = clientReceived >= freightAmount && freightAmount > 0 ? 'Paid'
+        : clientReceived > 0 ? 'Partial' : 'Pending';
+
+      // Get TripPayments (client payments)
+      const tripClientPayments = trip.payments?.filter(p =>
+        p.payment_category === 'CLIENT_PAYMENT' && p.amount
+      ) || [];
+      const tripClientReceived = tripClientPayments.reduce((sum, p) => money.add(sum, Number(p.amount || 0)), 0);
+
+      // Combine both sources (avoid double-counting by using the larger)
+      const totalClientReceived = money.max(clientReceived, tripClientReceived);
+
+      // Vehicle Hire / Vendor Side
+      let grossVehicleHire = 0;
+      let vendorPaid = 0;
+      let vendorBalancePayable = 0;
+      let vendorPaymentStatus = 'No Hire';
+
+      if (vehicleHire) {
+        grossVehicleHire = Number(vehicleHire.gross_hire || 0);
+
+        // Vendor advances
+        const vendorAdvances = trip.financialTransactions?.filter(tx =>
+          tx.transaction_type === 'OWNER_ADVANCE' && tx.direction === 'DEBIT' &&
+          tx.status !== 'cancelled' && tx.status !== 'refunded'
+        ) || [];
+        const ownerAdvancesSum = vendorAdvances.reduce((sum, tx) => money.add(sum, Number(tx.amount || 0)), 0);
+
+        // Vendor settlements
+        const vendorSettlements = trip.financialTransactions?.filter(tx =>
+          tx.transaction_type === 'OWNER_SETTLEMENT' && tx.direction === 'DEBIT' &&
+          tx.status !== 'cancelled' && tx.status !== 'refunded'
+        ) || [];
+        const ownerSettlementsSum = vendorSettlements.reduce((sum, tx) => money.add(sum, Number(tx.amount || 0)), 0);
+
+        // Driver advances (part of vendor payable if driver is paid by vendor)
+        const driverAdvances = trip.financialTransactions?.filter(tx =>
+          tx.transaction_type === 'DRIVER_ADVANCE' && tx.direction === 'DEBIT' &&
+          tx.status !== 'cancelled' && tx.status !== 'refunded'
+        ) || [];
+        const driverAdvancesSum = driverAdvances.reduce((sum, tx) => money.add(sum, Number(tx.amount || 0)), 0);
+
+        // Driver settlements
+        const driverSettlements = trip.financialTransactions?.filter(tx =>
+          tx.transaction_type === 'DRIVER_SETTLEMENT' && tx.direction === 'DEBIT' &&
+          tx.status !== 'cancelled' && tx.status !== 'refunded'
+        ) || [];
+        const driverSettlementsSum = driverSettlements.reduce((sum, tx) => money.add(sum, Number(tx.amount || 0)), 0);
+
+        // Also check TripAdvance and TripSettlement records
+        const tripOwnerAdvances = trip.tripAdvances?.filter(a =>
+          a.advance_type === 'OWNER_ADVANCE' && a.amount
+        ) || [];
+        const tripOwnerAdvancesSum = tripOwnerAdvances.reduce((sum, a) => money.add(sum, Number(a.amount || 0)), 0);
+
+        const tripDriverAdvances = trip.tripAdvances?.filter(a =>
+          a.advance_type === 'DRIVER_ADVANCE' && a.amount
+        ) || [];
+        const tripDriverAdvancesSum = tripDriverAdvances.reduce((sum, a) => money.add(sum, Number(a.amount || 0)), 0);
+
+        const tripOwnerSettlements = trip.tripSettlements?.filter(s =>
+          s.settlement_type === 'OWNER_SETTLEMENT' && s.amount
+        ) || [];
+        const tripOwnerSettlementsSum = tripOwnerSettlements.reduce((sum, s) => money.add(sum, Number(s.amount || 0)), 0);
+
+        const tripDriverSettlements = trip.tripSettlements?.filter(s =>
+          s.settlement_type === 'DRIVER_SETTLEMENT' && s.amount
+        ) || [];
+        const tripDriverSettlementsSum = tripDriverSettlements.reduce((sum, s) => money.add(sum, Number(s.amount || 0)), 0);
+
+        // Use the larger of FinancialTransaction vs TripAdvance/Settlement
+        const totalOwnerAdvances = money.max(ownerAdvancesSum, tripOwnerAdvancesSum);
+        const totalDriverAdvances = money.max(driverAdvancesSum, tripDriverAdvancesSum);
+        const totalOwnerSettlements = money.max(ownerSettlementsSum, tripOwnerSettlementsSum);
+        const totalDriverSettlements = money.max(driverSettlementsSum, tripDriverSettlementsSum);
+
+        vendorPaid = money.add(
+          money.add(totalOwnerAdvances, totalDriverAdvances),
+          money.add(totalOwnerSettlements, totalDriverSettlements)
+        );
+        vendorBalancePayable = money.max(0, money.sub(grossVehicleHire, vendorPaid));
+
+        vendorPaymentStatus = vendorPaid >= grossVehicleHire && grossVehicleHire > 0 ? 'Paid'
+          : vendorPaid > 0 ? 'Partial' : 'Pending';
+      }
+
+      // Commission (5% fixed policy)
+      const commissionRatePct = commissionPolicy.DEFAULT_COMMISSION_PERCENTAGE;
+      const commissionAmount = Number(vehicleHire?.commission_amount || money.percent(freightAmount, commissionPolicy.DEFAULT_COMMISSION_PERCENTAGE));
+
+      // Transaction count
+      const transactionCount = (trip.financialTransactions?.length || 0) +
+        (trip.payments?.length || 0) +
+        (trip.advances?.length || 0) +
+        (trip.settlements?.length || 0);
+
+      // Operational status
+      let operationalStatus = trip.status || 'Waiting';
+      if (vehicleHire) {
+        if (['ACTIVE', 'COMPLETED'].includes(vehicleHire.status)) {
+          operationalStatus = 'Vehicle Hired';
+          if (trip.status === 'IN_TRANSIT') operationalStatus = 'In Transit';
+          else if (trip.status === 'DELIVERED') operationalStatus = 'Delivered';
+        }
+      }
+
+      const operation = {
+        bookingId: booking.booking_id,
+        tripId: trip.trip_id,
+        vehicleHireId: vehicleHire?.hire_id || null,
+        orderNumber: booking.booking_number,
+        tripNumber: trip.trip_number,
+        tripDate: trip.trip_date,
+        operationalStatus,
+        clientId: client?.client_id || null,
+        clientName: client?.company_name || client?.contact_person || `${booking.customer_first_name || ''} ${booking.customer_last_name || ''}`.trim() || '—',
+        clientMobile: client?.phone || booking.mobile_snapshot || booking.customer_phone || '—',
+        route: `${booking.pickup_city || trip.pickup_city || '—'} → ${booking.drop_city || trip.drop_city || '—'}`,
+        goodsSummary: booking.goods_description || trip.goods_description || '—',
+        vehicleNumber: vehicle?.vehicle_number || vehicleHire?.vehicle?.vehicle_number || 'Pending Assignment',
+        vendorName: vendor?.company_name || vendor?.owner_name || driver?.driver_name || 'Unassigned',
+        vendorId: vendor?.owner_id || driver?.driver_id || null,
+
+        // Customer side
+        clientFreight: freightAmount,
+        clientReceived: totalClientReceived,
+        clientBalanceDue,
+        clientPaymentStatus,
+
+        // Vehicle Hire / Vendor side
+        grossVehicleHire,
+        vendorPaid,
+        vendorBalancePayable,
+        vendorPaymentStatus,
+
+        // Commission
+        commissionAmount,
+        commissionRatePct,
+
+        transactionCount,
+      };
+
+      // Apply scope filter
+      let include = true;
+      if (scope === 'pending_collection' && clientBalanceDue <= 0) include = false;
+      if (scope === 'pending_hire' && vehicleHire) include = false;
+      if (scope === 'vendor_payable' && (!vehicleHire || vendorBalancePayable <= 0)) include = false;
+
+      if (include) {
+        operations.push(operation);
+      }
+    }
+
+    // Sort by tripDate desc (newest first)
+    operations.sort((a, b) => new Date(b.tripDate || 0) - new Date(a.tripDate || 0));
+
+    // Pagination
+    const total = operations.length;
+    const start = (page - 1) * limit;
+    const paged = operations.slice(start, start + limit);
+
+    return {
+      data: paged,
+      pagination: {
+        page: Number(page),
+        limit: Number(limit),
+        total,
+        pages: Math.ceil(total / limit),
+      },
+    };
+  }
+
+  /**
+   * Get complete transaction ledger for a specific booking/trip.
+   *
+   * @param {Object} params - { bookingId, tripId, bookingNumber, tripNumber }
+   * @returns {Promise<Object>} Complete commercial summary + all transactions
+   */
+  async getOperationLedger({ bookingId, tripId, bookingNumber, tripNumber }) {
+    let booking, trip;
+
+    if (bookingNumber) {
+      booking = await this.prisma.booking.findUnique({
+        where: { booking_number: bookingNumber },
+        include: { trip: true },
+      });
+      if (booking) trip = booking.trip;
+    } else if (tripNumber) {
+      trip = await this.prisma.trip.findUnique({
+        where: { trip_number: tripNumber },
+        include: { booking: true },
+      });
+      if (trip) booking = trip.booking;
+    } else if (bookingId) {
+      booking = await this.prisma.booking.findUnique({
+        where: { booking_id: Number(bookingId) },
+        include: { trip: true },
+      });
+      if (booking) trip = booking.trip;
+    } else if (tripId) {
+      trip = await this.prisma.trip.findUnique({
+        where: { trip_id: Number(tripId) },
+        include: { booking: true },
+      });
+      if (trip) booking = trip.booking;
+    }
+
+    if (!trip) {
+      throw new NotFoundError('Trip not found');
+    }
+
+    // Fetch all related data
+    const [vehicleHire, financialTransactions, tripPayments, tripAdvances, tripSettlements, commissionRecord] = await Promise.all([
+      this.prisma.vehicleHire.findUnique({ where: { trip_id: trip.trip_id }, include: { vehicle: true, vendor: true, driver: true } }),
+      this.prisma.financialTransaction.findMany({
+        where: { trip_id: trip.trip_id },
+        orderBy: { transaction_date: 'asc' },
+      }),
+      this.prisma.tripPayment.findMany({
+        where: { trip_id: trip.trip_id },
+        orderBy: { payment_date: 'asc' },
+      }),
+      this.prisma.tripAdvance.findMany({
+        where: { trip_id: trip.trip_id },
+        orderBy: { created_at: 'asc' },
+      }),
+      this.prisma.tripSettlement.findMany({
+        where: { trip_id: trip.trip_id },
+        orderBy: { created_at: 'asc' },
+      }),
+      this.prisma.commissionRecord.findFirst({ where: { trip_id: trip.trip_id } }),
+    ]);
+
+    // Compute summary
+    const freightAmount = Number(booking?.final_price || booking?.estimated_price || trip.freight_amount || 0);
+    const grossHire = Number(vehicleHire?.gross_hire || 0);
+    const commissionAmount = Number(vehicleHire?.commission_amount || commissionRecord?.commission_amount || (freightAmount * 0.05));
+    const commissionRatePct = 5;
+
+    // Customer payments
+    const customerPayments = financialTransactions.filter(tx =>
+      (tx.transaction_type === 'CUSTOMER_PAYMENT' || tx.transaction_type === 'CLIENT_PAYMENT') &&
+      tx.direction === 'CREDIT' &&
+      tx.status !== 'CANCELLED' && tx.status !== 'REFUNDED'
+    );
+    const clientReceived = customerPayments.reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+    const tripClientPayments = tripPayments.filter(p => p.payment_category === 'CLIENT_PAYMENT');
+    const tripClientReceived = tripClientPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+    const totalClientReceived = Math.max(clientReceived, tripClientReceived);
+
+    // Vendor payments
+    const vendorAdvances = financialTransactions.filter(tx =>
+      tx.transaction_type === 'OWNER_ADVANCE' && tx.direction === 'DEBIT' &&
+      tx.status !== 'CANCELLED' && tx.status !== 'REFUNDED'
+    );
+    const ownerAdvancesSum = vendorAdvances.reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+
+    const vendorSettlements = financialTransactions.filter(tx =>
+      tx.transaction_type === 'OWNER_SETTLEMENT' && tx.direction === 'DEBIT' &&
+      tx.status !== 'CANCELLED' && tx.status !== 'REFUNDED'
+    );
+    const ownerSettlementsSum = vendorSettlements.reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+
+    const driverAdvances = financialTransactions.filter(tx =>
+      tx.transaction_type === 'DRIVER_ADVANCE' && tx.direction === 'DEBIT' &&
+      tx.status !== 'CANCELLED' && tx.status !== 'REFUNDED'
+    );
+    const driverAdvancesSum = driverAdvances.reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+
+    const driverSettlements = financialTransactions.filter(tx =>
+      tx.transaction_type === 'DRIVER_SETTLEMENT' && tx.direction === 'DEBIT' &&
+      tx.status !== 'CANCELLED' && tx.status !== 'REFUNDED'
+    );
+    const driverSettlementsSum = driverSettlements.reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+
+    const tripOwnerAdvances = tripAdvances.filter(a => a.advance_type === 'OWNER_ADVANCE');
+    const tripOwnerAdvancesSum = tripOwnerAdvances.reduce((sum, a) => sum + Number(a.amount || 0), 0);
+    const tripDriverAdvances = tripAdvances.filter(a => a.advance_type === 'DRIVER_ADVANCE');
+    const tripDriverAdvancesSum = tripDriverAdvances.reduce((sum, a) => sum + Number(a.amount || 0), 0);
+
+    const tripOwnerSettlements = tripSettlements.filter(s => s.settlement_type === 'OWNER_SETTLEMENT');
+    const tripOwnerSettlementsSum = tripOwnerSettlements.reduce((sum, s) => sum + Number(s.amount || 0), 0);
+    const tripDriverSettlements = tripSettlements.filter(s => s.settlement_type === 'DRIVER_SETTLEMENT');
+    const tripDriverSettlementsSum = tripDriverSettlements.reduce((sum, s) => sum + Number(s.amount || 0), 0);
+
+    const totalVendorPaid = Math.max(ownerAdvancesSum, tripOwnerAdvancesSum) +
+      Math.max(driverAdvancesSum, tripDriverAdvancesSum) +
+      Math.max(ownerSettlementsSum, tripOwnerSettlementsSum) +
+      Math.max(driverSettlementsSum, tripDriverSettlementsSum);
+
+    // Build unified transaction list
+    const unifiedTransactions = [];
+
+    // FinancialTransactions
+    for (const tx of financialTransactions) {
+      let side = 'UNKNOWN';
+      let direction = tx.direction;
+      if (['CUSTOMER_PAYMENT', 'CLIENT_PAYMENT'].includes(tx.transaction_type)) side = 'CUSTOMER';
+      else if (['OWNER_ADVANCE', 'OWNER_SETTLEMENT'].includes(tx.transaction_type)) side = 'VENDOR';
+      else if (['DRIVER_ADVANCE', 'DRIVER_SETTLEMENT'].includes(tx.transaction_type)) side = 'VENDOR';
+      else if (tx.transaction_type === 'COMMISSION') side = 'COMMISSION';
+      else if (tx.transaction_type === 'TRIP_EXPENSE') side = 'EXPENSE';
+      else if (tx.transaction_type === 'REVERSAL') side = 'REVERSAL';
+
+      unifiedTransactions.push({
+        transactionId: tx.transaction_id,
+        voucherNumber: tx.voucher_number,
+        date: tx.transaction_date,
+        side,
+        transactionType: tx.transaction_type,
+        direction,
+        amount: Number(tx.amount || 0),
+        paymentMethod: tx.payment_method,
+        referenceNumber: tx.reference_number,
+        notes: tx.notes,
+        status: tx.status,
+        source: 'FINANCIAL_TRANSACTION',
+      });
+    }
+
+    // TripPayments
+    for (const p of tripPayments) {
+      unifiedTransactions.push({
+        transactionId: p.payment_id,
+        voucherNumber: `TP-${String(p.payment_id).padStart(6, '0')}`,
+        date: p.payment_date,
+        side: p.payment_category === 'CLIENT_PAYMENT' ? 'CUSTOMER' : 'VENDOR',
+        transactionType: p.payment_category,
+        direction: 'CREDIT',
+        amount: Number(p.amount || 0),
+        paymentMethod: p.payment_method,
+        referenceNumber: p.reference,
+        notes: p.notes,
+        status: 'PAID',
+        source: 'TRIP_PAYMENT',
+      });
+    }
+
+    // TripAdvances
+    for (const a of tripAdvances) {
+      unifiedTransactions.push({
+        transactionId: a.advance_id,
+        voucherNumber: `TA-${String(a.advance_id).padStart(6, '0')}`,
+        date: a.created_at,
+        side: a.advance_type === 'OWNER_ADVANCE' ? 'VENDOR' : 'VENDOR',
+        transactionType: a.advance_type,
+        direction: 'DEBIT',
+        amount: Number(a.amount || 0),
+        paymentMethod: null,
+        referenceNumber: null,
+        notes: a.remarks,
+        status: a.status,
+        source: 'TRIP_ADVANCE',
+      });
+    }
+
+    // TripSettlements
+    for (const s of tripSettlements) {
+      unifiedTransactions.push({
+        transactionId: s.settlement_id,
+        voucherNumber: `TS-${String(s.settlement_id).padStart(6, '0')}`,
+        date: s.created_at,
+        side: s.settlement_type === 'OWNER_SETTLEMENT' ? 'VENDOR' : 'VENDOR',
+        transactionType: s.settlement_type,
+        direction: 'DEBIT',
+        amount: Number(s.amount || 0),
+        paymentMethod: null,
+        referenceNumber: s.reference_number,
+        notes: s.notes,
+        status: s.status,
+        source: 'TRIP_SETTLEMENT',
+      });
+    }
+
+    // Sort chronologically
+    unifiedTransactions.sort((a, b) => new Date(a.date) - new Date(b.date));
+
+    return {
+      summary: {
+        bookingId: booking?.booking_id || null,
+        tripId: trip.trip_id,
+        bookingNumber: booking?.booking_number || null,
+        tripNumber: trip.trip_number,
+        clientName: booking?.client?.company_name || booking?.customer_first_name || '—',
+        route: `${booking?.pickup_city || trip.pickup_city || '—'} → ${booking?.drop_city || trip.drop_city || '—'}`,
+        vehicleNumber: vehicleHire?.vehicle?.vehicle_number || 'Pending Assignment',
+        vendorName: vehicleHire?.vendor?.company_name || vehicleHire?.vendor?.owner_name || vehicleHire?.driver?.driver_name || 'Unassigned',
+        clientFreight: freightAmount,
+        clientReceived: totalClientReceived,
+        clientBalanceDue: Math.max(0, freightAmount - totalClientReceived),
+        grossVehicleHire: grossHire,
+        vendorPaid: totalVendorPaid,
+        vendorBalancePayable: Math.max(0, grossHire - totalVendorPaid),
+        commissionAmount,
+        commissionRatePct,
+      },
+      transactions: unifiedTransactions,
+    };
+  }
+
+  /**
+   * Create a new financial transaction on an operation (booking/trip).
+   *
+   * @param {Object} params
+   * @param {number} params.tripId - Trip ID
+   * @param {string} params.transactionType - 'CUSTOMER_RECEIPT' | 'VENDOR_ADVANCE' | 'VENDOR_PAYOUT' | 'DRIVER_ADVANCE' | 'HIRE_RATE_UPDATE' | 'COMMISSION_ADJUSTMENT'
+   * @param {number} params.amount
+   * @param {string} params.paymentMethod - 'CASH' | 'UPI' | 'BANK' | 'CHEQUE' | 'SETTLEMENT'
+   * @param {Date} [params.transactionDate]
+   * @param {string} [params.referenceNumber]
+   * @param {string} [params.notes]
+   * @param {Object} params.user - Admin user
+   * @returns {Promise<Object>} Created transaction
+   */
+  async createOperationTransaction({
+    tripId,
+    transactionType,
+    amount,
+    paymentMethod,
+    transactionDate,
+    referenceNumber,
+    notes,
+    user,
+  }) {
+    const trip = await this.prisma.trip.findUnique({
+      where: { trip_id: tripId },
+      include: { booking: true, vehicleHire: true },
+    });
+
+    if (!trip) throw new NotFoundError('Trip not found');
+
+    const booking = trip.booking;
+    const vehicleHire = trip.vehicleHire;
+
+    // Map transaction types to internal types
+    const typeMap = {
+      CUSTOMER_RECEIPT: { txType: 'CUSTOMER_PAYMENT', direction: 'CREDIT', fromParty: 'CUSTOMER', toParty: 'BIHAR_TRANSPORT', purpose: 'Freight Payment' },
+      VENDOR_ADVANCE: { txType: 'OWNER_ADVANCE', direction: 'DEBIT', fromParty: 'BIHAR_TRANSPORT', toParty: 'VENDOR', purpose: 'Vendor Advance' },
+      VENDOR_PAYOUT: { txType: 'OWNER_SETTLEMENT', direction: 'DEBIT', fromParty: 'BIHAR_TRANSPORT', toParty: 'VENDOR', purpose: 'Vendor Settlement' },
+      DRIVER_ADVANCE: { txType: 'DRIVER_ADVANCE', direction: 'DEBIT', fromParty: 'BIHAR_TRANSPORT', toParty: 'DRIVER', purpose: 'Driver Advance' },
+      COMMISSION_ADJUSTMENT: { txType: 'COMMISSION', direction: 'CREDIT', fromParty: 'CUSTOMER', toParty: 'BIHAR_TRANSPORT', purpose: 'Commission Adjustment' },
+      HIRE_RATE_UPDATE: { txType: 'ADJUSTMENT', direction: 'DEBIT', fromParty: 'BIHAR_TRANSPORT', toParty: 'VENDOR', purpose: 'Hire Rate Update' },
+    };
+
+    const mapping = typeMap[transactionType];
+    if (!mapping) throw new ValidationError(`Invalid transaction type: ${transactionType}`);
+
+    const { txType, direction, fromParty, toParty, purpose } = mapping;
+
+    // Get or create trip financial record
+    let tripFinancial = await this.prisma.tripFinancial.findUnique({
+      where: { booking_id: booking.booking_id },
+    });
+    if (!tripFinancial) {
+      tripFinancial = await this.prisma.tripFinancial.create({
+        data: {
+          booking_id: booking.booking_id,
+          trip_id: trip.trip_id,
+          customer_fare: Number(booking.final_price || booking.estimated_price || 0),
+          status: 'CALCULATED',
+        },
+      });
+    }
+
+    // Generate voucher number
+    const docNumService = require('./DocumentNumberService');
+    const docNum = new docNumService({ prisma: this.prisma });
+    const voucherNumber = await docNum.nextNumber('MONEY_RECEIPT');
+
+    // Create transaction inside a Prisma transaction
+    const result = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.financialTransaction.create({
+        data: {
+          trip_financial_id: tripFinancial.trip_financial_id,
+          booking_id: booking.booking_id,
+          trip_id: trip.trip_id,
+          transaction_type: txType,
+          amount,
+          direction,
+          from_party: fromParty,
+          to_party: toParty,
+          purpose,
+          payment_method: paymentMethod,
+          reference_number: referenceNumber || null,
+          transaction_date: transactionDate ? new Date(transactionDate) : new Date(),
+          status: 'PAID',
+          notes: notes || null,
+          created_by: user?.user_id || null,
+          voucher_number: voucherNumber.number,
+        },
+      });
+
+      // If HIRE_RATE_UPDATE, also update vehicleHire.gross_hire
+      if (transactionType === 'HIRE_RATE_UPDATE' && vehicleHire) {
+        await tx.vehicleHire.update({
+          where: { hire_id: vehicleHire.hire_id },
+          data: { gross_hire: amount, updated_at: new Date() },
+        });
+      }
+
+      // Audit log
+      await tx.auditLog.create({
+        data: {
+          user_id: user?.user_id || null,
+          user_role: user?.role || 'admin',
+          action: 'OPERATION_TRANSACTION_CREATED',
+          entity_type: 'FinancialTransaction',
+          entity_id: created.transaction_id,
+          new_value: {
+            transaction_type: txType,
+            amount,
+            booking_number: booking.booking_number,
+            trip_number: trip.trip_number,
+            transaction_type_param: transactionType,
+          },
+          reason: `Manual ${transactionType.toLowerCase().replace('_', ' ')} recorded on ${booking.booking_number}/${trip.trip_number}`,
+        },
+      });
+
+      return created;
+    }, { maxWait: 15000, timeout: 15000 });
+
+    return result;
+  }
+
+  /**
+   * Edit an existing financial transaction (mutable fields only).
+   * For amount changes, creates a reversal + corrected transaction.
+   *
+   * @param {Object} params
+   * @param {number} params.transactionId
+   * @param {Object} params.updates - { paymentMethod, referenceNumber, notes, transactionDate, amount }
+   * @param {Object} params.user
+   * @returns {Promise<Object>} Updated transaction
+   */
+  async editTransaction({ transactionId, updates, user }) {
+    const existing = await this.prisma.financialTransaction.findUnique({
+      where: { transaction_id: Number(transactionId) },
+      include: { trip: { include: { booking: true, vehicleHire: true } } },
+    });
+
+    if (!existing) throw new NotFoundError('Transaction not found');
+
+    // For amount changes: create reversal + new transaction
+    if (updates.amount !== undefined && Number(updates.amount) !== Number(existing.amount)) {
+      return this._reverseAndRepost({
+        originalTransaction: existing,
+        newAmount: Number(updates.amount),
+        user,
+        otherUpdates: { paymentMethod: updates.paymentMethod, referenceNumber: updates.referenceNumber, notes: updates.notes, transactionDate: updates.transactionDate },
+      });
+    }
+
+    // For mutable fields only: direct update
+    const updated = await this.prisma.financialTransaction.update({
+      where: { transaction_id: Number(transactionId) },
+      data: {
+        payment_method: updates.paymentMethod || existing.payment_method,
+        reference_number: updates.referenceNumber !== undefined ? updates.referenceNumber : existing.reference_number,
+        notes: updates.notes !== undefined ? updates.notes : existing.notes,
+        transaction_date: updates.transactionDate ? new Date(updates.transactionDate) : existing.transaction_date,
+        updated_at: new Date(),
+      },
+    });
+
+    // Audit log
+    await this.prisma.auditLog.create({
+      data: {
+        user_id: user?.user_id || null,
+        user_role: user?.role || 'admin',
+        action: 'TRANSACTION_EDITED',
+        entity_type: 'FinancialTransaction',
+        entity_id: Number(transactionId),
+        new_value: updates,
+        old_value: { ...existing },
+        reason: `Edited transaction ${existing.voucher_number} on ${existing.trip?.booking?.booking_number}/${existing.trip?.trip_number}`,
+      },
+    });
+
+    return updated;
+  }
+
+  /**
+   * Reverse a transaction atomically (creates REVERSAL row).
+   *
+   * @param {Object} params
+   * @param {number} params.transactionId
+   * @param {string} [params.reason]
+   * @param {Object} params.user
+   * @returns {Promise<Object>} Reversal transaction
+   */
+  async reverseTransaction({ transactionId, reason, user }) {
+    const existing = await this.prisma.financialTransaction.findUnique({
+      where: { transaction_id: Number(transactionId) },
+      include: { trip: { include: { booking: true, vehicleHire: true } } },
+    });
+
+    if (!existing) throw new NotFoundError('Transaction not found');
+    if (existing.status === 'CANCELLED' || existing.status === 'REFUNDED') {
+      throw new ValidationError('Transaction already reversed');
+    }
+    if (existing.transaction_type === 'REVERSAL') {
+      throw new ValidationError('Cannot reverse a reversal transaction');
+    }
+
+    return this._reverseAndRepost({
+      originalTransaction: existing,
+      newAmount: 0, // Full reversal
+      user,
+      otherUpdates: {},
+      reversalReason: reason,
+    });
+  }
+
+  /**
+   * Internal: Create reversal + corrected reposting in one atomic transaction.
+   */
+  async _reverseAndRepost({ originalTransaction, newAmount, user, otherUpdates, reversalReason }) {
+    const { prisma } = this;
+    const docNumService = require('./DocumentNumberService');
+    const docNum = new docNumService({ prisma });
+
+    return prisma.$transaction(async (tx) => {
+      // 1. Create REVERSAL row (opposite direction, same amount as original)
+      const reversalVoucher = await docNum.nextNumber('REVERSAL_VOUCHER');
+      const reversal = await tx.financialTransaction.create({
+        data: {
+          trip_financial_id: originalTransaction.trip_financial_id,
+          booking_id: originalTransaction.booking_id,
+          trip_id: originalTransaction.trip_id,
+          transaction_type: 'REVERSAL',
+          amount: Number(originalTransaction.amount || 0),
+          direction: originalTransaction.direction === 'CREDIT' ? 'DEBIT' : 'CREDIT',
+          from_party: originalTransaction.to_party,
+          to_party: originalTransaction.from_party,
+          purpose: `Reversal: ${reversalReason || originalTransaction.purpose || originalTransaction.transaction_type}`,
+          payment_method: originalTransaction.payment_method,
+          reference_number: originalTransaction.reference_number,
+          transaction_date: new Date(),
+          status: 'REFUNDED',
+          notes: `Reversal of ${originalTransaction.voucher_number}. ${reversalReason || ''}`,
+          created_by: user?.user_id || null,
+          metadata: JSON.stringify({
+            original_transaction_id: originalTransaction.transaction_id,
+            original_voucher_number: originalTransaction.voucher_number,
+          }),
+          voucher_number: reversalVoucher.number,
+        },
+      });
+
+      // 2. Mark original as REFUNDED
+      await tx.financialTransaction.update({
+        where: { transaction_id: originalTransaction.transaction_id },
+        data: { status: 'REFUNDED', updated_at: new Date() },
+      });
+
+      // 3. If newAmount > 0, create corrected replacement transaction
+      let replacement = null;
+      if (newAmount > 0) {
+        const newVoucher = await docNum.nextNumber('MONEY_RECEIPT');
+        replacement = await tx.financialTransaction.create({
+          data: {
+            trip_financial_id: originalTransaction.trip_financial_id,
+            booking_id: originalTransaction.booking_id,
+            trip_id: originalTransaction.trip_id,
+            transaction_type: originalTransaction.transaction_type,
+            amount: newAmount,
+            direction: originalTransaction.direction,
+            from_party: originalTransaction.from_party,
+            to_party: originalTransaction.to_party,
+            purpose: originalTransaction.purpose,
+            payment_method: otherUpdates.paymentMethod || originalTransaction.payment_method,
+            reference_number: otherUpdates.referenceNumber !== undefined ? otherUpdates.referenceNumber : originalTransaction.reference_number,
+            transaction_date: otherUpdates.transactionDate ? new Date(otherUpdates.transactionDate) : originalTransaction.transaction_date,
+            status: 'PAID',
+            notes: otherUpdates.notes !== undefined ? otherUpdates.notes : originalTransaction.notes,
+            created_by: user?.user_id || null,
+            voucher_number: newVoucher.number,
+          },
+        });
+      }
+
+      // 4. Audit log
+      await tx.auditLog.create({
+        data: {
+          user_id: user?.user_id || null,
+          user_role: user?.role || 'admin',
+          action: 'TRANSACTION_REVERSED',
+          entity_type: 'FinancialTransaction',
+          entity_id: originalTransaction.transaction_id,
+          new_value: {
+            reversal_id: reversal.transaction_id,
+            reversal_voucher: reversal.voucher_number,
+            replacement_id: replacement?.transaction_id,
+            replacement_voucher: replacement?.voucher_number,
+            new_amount: newAmount,
+            original_amount: Number(originalTransaction.amount || 0),
+          },
+          reason: `Reversed ${originalTransaction.voucher_number} on ${originalTransaction.trip?.booking?.booking_number}/${originalTransaction.trip?.trip_number}. ${reversalReason || ''}`,
+        },
+      });
+
+      return { reversal, replacement, original: originalTransaction };
+    }, { maxWait: 15000, timeout: 15000 });
   }
 }
 

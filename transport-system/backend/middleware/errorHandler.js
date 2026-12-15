@@ -16,6 +16,7 @@ const DB_CONNECTION_ERROR_CODES = new Set([
   'P1011', // Connection acquisition timed out
   'P1012', // Connection pool timeout
   'P1013', // Connection closed
+  'P2024', // Timed out fetching a connection from the pool (Neon wakeup/load)
   'P2034', // Too many database connections
 ]);
 

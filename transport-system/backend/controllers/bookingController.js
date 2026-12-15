@@ -81,11 +81,20 @@ function createBookingController(deps = {}) {
 
     logger.info({ userId: req.user.user_id, bookingId: result.booking_id }, 'booking.created');
 
+    const unifiedId = result.reference_code || result.booking_number;
     return res.status(201).json({
       success: true,
       message: 'Enquiry submitted successfully',
       data: {
         booking_id: result.booking_id,
+        bookingId: unifiedId,
+        booking_number: result.booking_number,
+        booking_reference: result.booking_reference || result.booking_number,
+        reference_code: unifiedId,
+        requestId: unifiedId,
+        request_id: unifiedId,
+        enquiryNumber: unifiedId,
+        enquiry_number: unifiedId,
         status: 'pending',
       },
     });

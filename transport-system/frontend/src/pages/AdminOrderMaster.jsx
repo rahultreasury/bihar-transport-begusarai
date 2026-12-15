@@ -421,7 +421,7 @@ export default function AdminOrderMaster() {
    *   including ones whose API call had succeeded. Moving the declaration above
    *   its first use is the whole fix.
    */
-  const orderNo = order?.booking_number || order?.booking_reference || bookingNumberStr || (bookingId ? String(bookingId) : '');
+  const orderNo = order?.reference_code || order?.booking_number || order?.booking_reference || bookingNumberStr || (bookingId ? String(bookingId) : '');
 
   /**
    * The canonical operational status for this order's TRIP.

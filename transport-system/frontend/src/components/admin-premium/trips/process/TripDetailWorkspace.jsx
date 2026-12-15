@@ -37,7 +37,7 @@ import TransitWorkspace from './TransitWorkspace';
 import DeliveryWorkspace from './DeliveryWorkspace';
 import PodWorkspace from './PodWorkspace';
 import CompletionWorkspace from './CompletionWorkspace';
-import TripFinanceWorkspace from './TripFinanceWorkspace';
+import TripBillingWorkspace from './TripBillingWorkspace';
 import OrderLifecycle from '../../orders/OrderLifecycle';
 const TABS = [
   { id: 'overview', label: 'Overview', icon: ClipboardList },
@@ -679,7 +679,7 @@ export default function TripDetailWorkspace() {
               onRefresh={load}
             />
           )}
-          {activeTab === 'billing' && <BillingTab tripId={tripId} />}
+          {activeTab === 'billing' && <BillingTab tripId={tripId} financials={financials} />}
           {activeTab === 'payments' && (
             <PaymentsTab
               tripId={tripId}
@@ -1249,9 +1249,9 @@ function DocumentsTab({ tripId, trip, documents, ops, onRun, busy, onRefresh }) 
   );
 }
 
-function BillingTab({ tripId }) {
+function BillingTab({ tripId, financials }) {
   return (
-    <TripFinanceWorkspace tripId={tripId} />
+    <TripBillingWorkspace tripId={tripId} financials={financials} />
   );
 }
 

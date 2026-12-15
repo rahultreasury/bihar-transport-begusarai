@@ -538,7 +538,12 @@ test('PHASE 1 · 1-2  create enquiry: persisted, canonical number, ENQUIRY_SUBMI
   const { enquiry } = await service.createEnquiry(enquiryPayload(), {});
 
   assert.equal(enquiry.status, 'ENQUIRY_SUBMITTED');
-  assert.match(enquiry.enquiry_number, /^BTB-\d{8}-\d{6}$/);
+  assert.match(enquiry.enquiry_number, /^BTB-\d+$/);
+  assert.equal(
+    enquiry.reference_code,
+    enquiry.enquiry_number,
+    'the single reference code must mirror the enquiry number at birth'
+  );
   assert.equal(enquiry.price_status, 'NOT_QUOTED');
   assert.equal(enquiry.final_quoted_price, null);
   assert.equal(db.enquiries.length, 1);

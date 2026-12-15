@@ -13,6 +13,7 @@ const DB_CONNECTION_ERROR_CODES = new Set([
   'P1011', // Connection acquisition timed out
   'P1012', // Connection pool timeout
   'P1013', // Connection closed
+  'P2024', // Timed out fetching a connection from the pool (Neon wakeup/load)
   'P2034', // Too many database connections
 ]);
 
@@ -26,6 +27,31 @@ function isDatabaseConnectionError(err) {
   if (err.name === 'PrismaClientInitializationError') return true;
   if (typeof err.message === 'string' && err.message.includes("Can't reach database server")) return true;
   return false;
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Retry a read-only auth lookup when Neon is waking up or the pool is briefly
+ * saturated. Without this, a single P2024/P1001 becomes a 500 in `protect`
+ * before the /admin/me handler ever runs.
+ */
+async function withDbRetry(operation, { attempts = 3, baseDelayMs = 300 } = {}) {
+  let lastError;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      return await operation();
+    } catch (error) {
+      lastError = error;
+      if (!isDatabaseConnectionError(error) || attempt === attempts) throw error;
+      const delay = baseDelayMs * 2 ** (attempt - 1);
+      console.warn(
+        `[AUTH] Transient DB error (${error.code || error.name || 'unknown'}); retry ${attempt + 1}/${attempts} in ${delay}ms`
+      );
+      await sleep(delay);
+    }
+  }
+  throw lastError;
 }
 
 // Protect routes - verify JWT token (for users and drivers)
@@ -46,15 +72,17 @@ const protect = async (req, res, next) => {
       if (decoded.type === 'admin') {
         console.log('[AUTH] Looking up admin by id:', decoded.id);
         // Get admin from token via Prisma
-        const admin = await prisma.admin.findUnique({
-          where: { admin_id: decoded.id },
-          select: {
-            admin_id: true,
-            full_name: true,
-            email: true,
-            role: true,
-          },
-        });
+        const admin = await withDbRetry(() =>
+          prisma.admin.findUnique({
+            where: { admin_id: decoded.id },
+            select: {
+              admin_id: true,
+              full_name: true,
+              email: true,
+              role: true,
+            },
+          })
+        );
 
         if (!admin) {
           console.log('[AUTH] Admin not found for id:', decoded.id);
@@ -78,17 +106,19 @@ const protect = async (req, res, next) => {
       } else {
         console.log('[AUTH] Looking up user by id:', decoded.id);
         // Get user from token via Prisma
-        const user = await prisma.user.findUnique({
-          where: { user_id: decoded.id },
-          select: {
-            user_id: true,
-            first_name: true,
-            last_name: true,
-            email: true,
-            phone: true,
-            role: true,
-          },
-        });
+        const user = await withDbRetry(() =>
+          prisma.user.findUnique({
+            where: { user_id: decoded.id },
+            select: {
+              user_id: true,
+              first_name: true,
+              last_name: true,
+              email: true,
+              phone: true,
+              role: true,
+            },
+          })
+        );
 
         if (!user) {
           console.log('[AUTH] User not found for id:', decoded.id);
@@ -174,4 +204,4 @@ const generateToken = (id, type = 'user') => {
   });
 };
 
-module.exports = { protect, adminOnly, generateToken, isDatabaseConnectionError };
+module.exports = { protect, adminOnly, generateToken, isDatabaseConnectionError, withDbRetry };

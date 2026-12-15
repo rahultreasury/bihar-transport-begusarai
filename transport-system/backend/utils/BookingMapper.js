@@ -26,6 +26,10 @@ function flattenBooking(b) {
     booking_id: b.booking_id,
     booking_reference: b.booking_reference,
     booking_number: b.booking_number,
+    // THE SINGLE customer-facing identifier inherited from the enquiry. For an
+    // enquiry-origin booking this equals the enquiry/reference code, not the
+    // internal BTB booking number. Standalone bookings mirror booking_number.
+    reference_code: b.reference_code || b.booking_reference || b.booking_number,
     // Canonical frontend-facing field (camelCase). booking_number /
     // booking_reference are kept for backward compatibility.
     bookingNumber: b.booking_number,

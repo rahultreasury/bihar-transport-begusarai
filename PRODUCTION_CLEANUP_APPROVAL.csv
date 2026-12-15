@@ -1,0 +1,122 @@
+table,record_id,name,mobile_masked,created_at,classification,recommended_action,reason
+enquiries,8,"A test",8877****859,2026-10-01T16:03:45Z,CONFIRMED_TEST,KEEP,1,138 enquiry_events cascade-delete on enquiry removal
+enquiries,13,"A test",7277****5020,2026-10-12T15:40:37Z,CONFIRMED_TEST,DELETE,No dependents; 1 enquiry_event (not protected category)
+enquiries,27,"Reservation Test Customer 3",8179****874,2026-11-03T14:26:13Z,CONFIRMED_TEST,DELETE,No dependents; test name pattern
+enquiries,28,"Reservation Test Customer 9",8179****610,2026-11-03T14:26:15Z,CONFIRMED_TEST,DELETE,No dependents; test name pattern
+enquiries,29,"Reservation Test Customer 16",8179****417,2026-11-03T14:26:19Z,CONFIRMED_TEST,DELETE,No dependents; test name pattern
+enquiries,30,"Reservation Test Customer 21",8179****022,2026-11-03T14:26:20Z,CONFIRMED_TEST,DELETE,No dependents; test name pattern
+enquiries,31,"Reservation Test Customer 23",8179****424,2026-11-03T14:26:20Z,CONFIRMED_TEST,DELETE,No dependents; test name pattern
+enquiries,32,"Reservation Test Customer 28",8179****829,2026-11-03T14:26:21Z,CONFIRMED_TEST,DELETE,No dependents; test name pattern
+enquiries,33,"Reservation Test Customer 30",8179****793,2026-11-03T14:26:21Z,CONFIRMED_TEST,DELETE,No dependents; test name pattern
+enquiries,34,"Reservation Test Customer 33",8179****434,2026-11-03T14:26:22Z,CONFIRMED_TEST,DELETE,No dependents; test name pattern
+enquiries,35,"Reservation Test Customer 35",8179****336,2026-11-03T14:26:22Z,CONFIRMED_TEST,DELETE,No dependents; test name pattern
+enquiries,36,"Reservation Test Customer 38",8179****239,2026-11-03T14:26:23Z,CONFIRMED_TEST,DELETE,No dependents; test name pattern
+enquiries,37,"Reservation Test Customer 40",8179****241,2026-11-03T14:26:23Z,CONFIRMED_TEST,DELETE,No dependents; test name pattern
+enquiries,38,"Reservation Test Customer 46",8179****547,2026-11-03T14:26:24Z,CONFIRMED_TEST,DELETE,No dependents; test name pattern
+enquiries,39,"Reservation Test Customer 48",8179****749,2026-11-03T14:26:25Z,CONFIRMED_TEST,DELETE,No dependents; test name pattern
+enquiries,40,"Reservation Test Customer 50",8179****151,2026-11-03T14:26:26Z,CONFIRMED_TEST,DELETE,No dependents; test name pattern
+enquiries,41,"Reservation Test Customer 53",8179****354,2026-11-03T14:26:28Z,CONFIRMED_TEST,DELETE,No dependents; test name pattern
+enquiries,42,"Reservation Test Customer 59",8179****660,2026-11-03T14:26:29Z,CONFIRMED_TEST,DELETE,No dependents; test name pattern
+enquiries,43,"Reservation Test Customer 65",8179****366,2026-11-03T14:26:31Z,CONFIRMED_TEST,DELETE,No dependents; test name pattern
+enquiries,44,"Aasan OPD",9798****3741,2026-11-03T14:27:47Z,CONFIRMED_TEST,KEEP,9 enquiry_events cascade-delete (QUOTATION_SAVED events)
+enquiries,45,"Aasan OPD",9798****3741,2026-11-03T14:27:48Z,CONFIRMED_TEST,KEEP,9 enquiry_events cascade-delete (QUOTATION_SAVED events)
+enquiries,46,"Aasan OPD",9798****3741,2026-11-03T14:27:49Z,CONFIRMED_TEST,KEEP,9 enquiry_events cascade-delete (QUOTATION_SAVED events)
+enquiries,47,"Aasan OPD",9798****3741,2026-11-03T14:27:55Z,CONFIRMED_TEST,KEEP,9 enquiry_events cascade-delete (QUOTATION_SAVED events)
+enquiries,48,"Phase B Test Party",9798****3741,2026-11-03T14:27:55Z,CONFIRMED_TEST,KEEP,9 enquiry_events cascade-delete (QUOTATION_SAVED events)
+enquiries,49,"Aasan OPD",9798****3741,2026-11-03T14:27:58Z,CONFIRMED_TEST,KEEP,9 enquiry_events cascade-delete (QUOTATION_SAVED events)
+enquiries,50,"Phase B Test Party",9798****3741,2026-11-03T14:28:00Z,CONFIRMED_TEST,KEEP,9 enquiry_events cascade-delete (QUOTATION_SAVED events)
+enquiries,51,"Aasan OPD",9798****3741,2026-11-03T14:28:02Z,CONFIRMED_TEST,KEEP,9 enquiry_events cascade-delete (QUOTATION_SAVED events)
+enquiries,52,"Aasan OPD",9798****3741,2026-11-03T14:28:02Z,CONFIRMED_TEST,KEEP,9 enquiry_events cascade-delete (QUOTATION_SAVED events)
+enquiries,53,"Phase B Test Party",9798****3741,2026-11-03T14:28:04Z,CONFIRMED_TEST,KEEP,9 enquiry_events cascade-delete (QUOTATION_SAVED events)
+enquiries,54,"Aasan OPD",9798****3741,2026-11-03T14:28:04Z,CONFIRMED_TEST,KEEP,9 enquiry_events cascade-delete (QUOTATION_SAVED events)
+drivers,10,"Test No License",9876****4215,2026-07-27T06:28:48Z,CONFIRMED_TEST,KEEP,11 driver_timeline records cascade-delete (protected audit/timeline)
+drivers,30,"Reservation Test Driver 7",9179****9968,2026-11-03T14:26:14Z,CONFIRMED_TEST,KEEP,Trip 18 references driver (RESTRICT); no financials but multi-step deletion required
+drivers,31,"Reservation Test Driver 13",9179****514,2026-11-03T14:26:16Z,CONFIRMED_TEST,KEEP,Trip 31 references driver (RESTRICT); no financials but multi-step deletion required
+drivers,35,"REV Drv 16678-mw0s6jgg",7777****7777,2026-11-03T14:26:20Z,CONFIRMED_TEST,KEEP,Trip 18 + booking 45 reference driver (RESTRICT); no financials but multi-step deletion required
+drivers,36,"Reservation Test Driver 26",9179****427,2026-11-03T14:26:21Z,CONFIRMED_TEST,KEEP,Trip 31 references driver (RESTRICT); no financials but multi-step deletion required
+drivers,38,"Reservation Test Driver 44",9179****424,2026-11-03T14:26:24Z,CONFIRMED_TEST,KEEP,Trip 38 references driver (RESTRICT); no financials but multi-step deletion required
+drivers,41,"Reservation Test Driver 57",9179****558,2026-11-03T14:26:28Z,CONFIRMED_TEST,KEEP,Trip 42 references driver (RESTRICT); no financials but multi-step deletion required
+drivers,51,"P4 Driver 101-16886-1-mw0s73h7",7516****101,2026-11-03T14:26:46Z,CONFIRMED_TEST,KEEP,Trip 31 references driver (RESTRICT); no financials but multi-step deletion required
+drivers,56,"P4 Driver 102-16886-3-mw0s7iwy",7516****102,2026-11-03T14:27:05Z,CONFIRMED_TEST,KEEP,Trip 38 references driver (RESTRICT); no financials but multi-step deletion required
+drivers,57,"HA Driver 025310",8402****5310,2026-11-03T14:27:05Z,CONFIRMED_TEST,DELETE,No trips, no transactions, no timeline; standalone test record
+drivers,60,"P7 Driver INV1",8510****17n8,2026-11-03T14:27:12Z,CONFIRMED_TEST,KEEP,Trip 42 + booking 53 reference driver (RESTRICT); no financials but multi-step deletion required
+drivers,61,"P7 Driver INV2",8510****57pz,2026-11-03T14:27:15Z,CONFIRMED_TEST,KEEP,Trip 44 + booking 54 reference driver (RESTRICT); no financials but multi-step deletion required
+drivers,64,"P7 Driver PAY1",8510****9rir-,2026-11-03T14:27:16Z,CONFIRMED_TEST,KEEP,Trip 46 has financial_transactions/trip_financials (PROTECTED); RESTRICT constraint
+drivers,65,"P4 Driver 103-16886-5-mw0s7tts",7516****103,2026-11-03T14:27:19Z,CONFIRMED_TEST,KEEP,Trip 47 references driver (RESTRICT); no financials but multi-step deletion required
+drivers,68,"P7 Driver PAY2",8510****43wmk-,2026-11-03T14:27:23Z,CONFIRMED_TEST,KEEP,Trip 50 has financial_transactions/trip_financials (PROTECTED); RESTRICT constraint
+drivers,69,"P4 Driver 104-16886-7-mw0s7y42",7516****104,2026-11-03T14:27:25Z,CONFIRMED_TEST,KEEP,Trip 51 references driver (RESTRICT); no financials but multi-step deletion required
+drivers,70,"P7 Driver PAY3",8510****47ywh-,2026-11-03T14:27:26Z,CONFIRMED_TEST,KEEP,Trip 52 references driver (RESTRICT); no financials but multi-step deletion required
+drivers,72,"P4 Driver 105-16886-9-mw0s80ry",7516****105,2026-11-03T14:27:29Z,CONFIRMED_TEST,KEEP,Trip 54 references driver (RESTRICT); no financials but multi-step deletion required
+drivers,73,"P7 Driver IDEM1",8510****58124-,2026-11-03T14:27:29Z,CONFIRMED_TEST,KEEP,Trip 55 has financial_transactions/trip_financials (PROTECTED); RESTRICT constraint
+drivers,74,"P4 Driver 106-16886-11-mw0s82bs",7516****106,2026-11-03T14:27:31Z,CONFIRMED_TEST,KEEP,Trip 56 references driver (RESTRICT); no financials but multi-step deletion required
+drivers,76,"P7 Driver IDEM2",8510****625k9-,2026-11-03T14:27:35Z,CONFIRMED_TEST,KEEP,Trip 58 has financial_transactions/trip_financials (PROTECTED); RESTRICT constraint
+drivers,78,"P7 Driver IDEM3",8510****666w1-,2026-11-03T14:27:36Z,CONFIRMED_TEST,KEEP,Trip 60 has financial_transactions/trip_financials (PROTECTED); RESTRICT constraint
+drivers,81,"P4 Driver 107-16886-13-mw0s88yz",7516****107,2026-11-03T14:27:39Z,CONFIRMED_TEST,KEEP,Trip 63 references driver (RESTRICT); no financials but multi-step deletion required
+drivers,82,"P7 Driver SEP1",8510****639xx-,2026-11-03T14:27:40Z,CONFIRMED_TEST,KEEP,Trip 65 references driver (RESTRICT); no financials but multi-step deletion required
+drivers,83,"P7 Driver SEP2",8510****67bny-,2026-11-03T14:27:43Z,CONFIRMED_TEST,KEEP,Trip 66 has financial_transactions/trip_financials (PROTECTED); RESTRICT constraint
+drivers,84,"P7 Driver SEP3",8510****71e6l-,2026-11-03T14:27:46Z,CONFIRMED_TEST,KEEP,Trip 67 has financial_transactions/trip_financials (PROTECTED); RESTRICT constraint
+drivers,86,"P7 Driver SEP4",8510****75gtw-,2026-11-03T14:27:49Z,CONFIRMED_TEST,KEEP,Trip 69 has financial_transactions/trip_financials (PROTECTED); RESTRICT constraint
+drivers,87,"P4 Driver 108-16886-15-mw0s8j32",7516****108,2026-11-03T14:27:52Z,CONFIRMED_TEST,KEEP,Trip 71 references driver (RESTRICT); no financials but multi-step deletion required
+drivers,88,"P7 Driver TS1",8510****72ixe-,2026-11-03T14:27:52Z,CONFIRMED_TEST,KEEP,Trip 70 has financial_transactions/trip_financials (PROTECTED); RESTRICT constraint
+drivers,89,"P7 Driver 073394",8407****3394,2026-11-03T14:27:53Z,CONFIRMED_TEST,KEEP,Trip 72 has financial_transactions/trip_financials (PROTECTED); booking 57 also references driver; RESTRICT constraint
+drivers,91,"P4 Driver 109-16886-17-mw0s8r6r",7516****109,2026-11-03T14:28:03Z,CONFIRMED_TEST,KEEP,Trip 74 references driver (RESTRICT); no financials but multi-step deletion required
+transport_vehicles,22,"Reservation Test Vehicle 5",,2026-11-03T14:26:14Z,CONFIRMED_TEST,DELETE,No trips; no bookings; no owner reference
+transport_vehicles,23,"Reservation Test Vehicle 11",,2026-11-03T14:26:15Z,CONFIRMED_TEST,DELETE,No trips; no bookings; no owner reference
+transport_vehicles,26,"Reservation Test Vehicle 15",,2026-11-03T14:26:18Z,CONFIRMED_TEST,DELETE,No trips; no bookings; no owner reference
+transport_vehicles,27,"Reservation Test Vehicle 18",,2026-11-03T14:26:19Z,CONFIRMED_TEST,DELETE,No trips; no bookings; no owner reference
+transport_vehicles,28,"Reservation Test Vehicle 19",,2026-11-03T14:26:19Z,CONFIRMED_TEST,DELETE,No trips; no bookings; no owner reference
+transport_vehicles,30,"REV16678-mw0s6jgg",,2026-11-03T14:26:19Z,CONFIRMED_TEST,KEEP,Trip 18 references vehicle (RESTRICT); booking 45 references vehicle; no financials but multi-step deletion required
+transport_vehicles,31,"Reservation Test Vehicle 20",,2026-11-03T14:26:20Z,CONFIRMED_TEST,KEEP,Trip 31 references vehicle (RESTRICT); no financials but multi-step deletion required
+transport_vehicles,33,"Reservation Test Vehicle 32",,2026-11-03T14:26:22Z,CONFIRMED_TEST,DELETE,No trips; no bookings; no owner reference
+transport_vehicles,34,"Reservation Test Vehicle 37",,2026-11-03T14:26:23Z,CONFIRMED_TEST,DELETE,No trips; no bookings; no owner reference
+transport_vehicles,35,"Reservation Test Vehicle 42",,2026-11-03T14:26:24Z,CONFIRMED_TEST,KEEP,Trip 38 references vehicle (RESTRICT); no financials but multi-step deletion required
+transport_vehicles,38,"Reservation Test Vehicle 52",,2026-11-03T14:26:26Z,CONFIRMED_TEST,KEEP,Trip 46 has financial_transactions/trip_financials (PROTECTED); RESTRICT constraint
+transport_vehicles,39,"Reservation Test Vehicle 55",,2026-11-03T14:26:28Z,CONFIRMED_TEST,DELETE,No trips; no bookings; no owner reference
+transport_vehicles,41,"Reservation Test Vehicle 64",,2026-11-03T14:26:30Z,CONFIRMED_TEST,KEEP,Trip 42 references vehicle (RESTRICT); no financials but multi-step deletion required
+transport_vehicles,42,"Reservation Test Vehicle 67",,2026-11-03T14:26:31Z,CONFIRMED_TEST,KEEP,Trip 44 references vehicle (RESTRICT); no financials but multi-step deletion required
+transport_vehicles,51,"P4101-16886-2-mw0s73",,2026-11-03T14:26:45Z,CONFIRMED_TEST,KEEP,Trip 31 references vehicle (RESTRICT); no financials but multi-step deletion required; owner_id=38
+transport_vehicles,56,"P4102-16886-4-mw0s7j",,2026-11-03T14:27:05Z,CONFIRMED_TEST,KEEP,Trip 38 references vehicle (RESTRICT); no financials but multi-step deletion required; owner_id=43
+transport_vehicles,59,"P710327njs-4",,2026-11-03T14:27:11Z,CONFIRMED_TEST,KEEP,Trip 42 references vehicle (RESTRICT); booking 53 references vehicle; no financials but multi-step deletion required; owner_id=46
+transport_vehicles,60,"P710367q47-8",,2026-11-03T14:27:14Z,CONFIRMED_TEST,KEEP,Trip 44 references vehicle (RESTRICT); booking 54 references vehicle; no financials but multi-step deletion required; owner_id=47
+transport_vehicles,63,"P71040rm0-12",,2026-11-03T14:27:16Z,CONFIRMED_TEST,KEEP,Trip 46 has financial_transactions/trip_financials (PROTECTED); RESTRICT constraint; owner_id=50
+transport_vehicles,64,"P4103-16886-6-mw0s7t",,2026-11-03T14:27:19Z,CONFIRMED_TEST,KEEP,Trip 47 references vehicle (RESTRICT); no financials but multi-step deletion required; owner_id=51
+transport_vehicles,66,"P71044wqf-16",,2026-11-03T14:27:23Z,CONFIRMED_TEST,KEEP,Trip 50 has financial_transactions/trip_financials (PROTECTED); RESTRICT constraint; owner_id=54
+transport_vehicles,68,"P4104-16886-8-mw0s7y",,2026-11-03T14:27:25Z,CONFIRMED_TEST,KEEP,Trip 51 references vehicle (RESTRICT); no financials but multi-step deletion required; owner_id=55
+transport_vehicles,69,"P71048z40-20",,2026-11-03T14:27:26Z,CONFIRMED_TEST,KEEP,Trip 52 references vehicle (RESTRICT); no financials but multi-step deletion required; owner_id=56
+transport_vehicles,71,"P4105-16886-10-mw0s8",,2026-11-03T14:27:28Z,CONFIRMED_TEST,KEEP,Trip 54 references vehicle (RESTRICT); no financials but multi-step deletion required; owner_id=58
+transport_vehicles,72,"P710591dn-24",,2026-11-03T14:27:29Z,CONFIRMED_TEST,KEEP,Trip 55 has financial_transactions/trip_financials (PROTECTED); RESTRICT constraint; owner_id=59
+transport_vehicles,73,"P4106-16886-12-mw0s8",,2026-11-03T14:27:30Z,CONFIRMED_TEST,KEEP,Trip 56 references vehicle (RESTRICT); no financials but multi-step deletion required; owner_id=60
+transport_vehicles,75,"P710635ob-28",,2026-11-03T14:27:34Z,CONFIRMED_TEST,KEEP,Trip 58 has financial_transactions/trip_financials (PROTECTED); RESTRICT constraint; owner_id=63
+transport_vehicles,77,"P710676zx-32",,2026-11-03T14:27:36Z,CONFIRMED_TEST,KEEP,Trip 60 has financial_transactions/trip_financials (PROTECTED); RESTRICT constraint; owner_id=64
+transport_vehicles,80,"P4107-16886-14-mw0s8",,2026-11-03T14:27:39Z,CONFIRMED_TEST,KEEP,Trip 63 references vehicle (RESTRICT); no financials but multi-step deletion required; owner_id=67
+transport_vehicles,81,"P71064a23-36",,2026-11-03T14:27:40Z,CONFIRMED_TEST,KEEP,Trip 65 references vehicle (RESTRICT); no financials but multi-step deletion required; owner_id=68
+transport_vehicles,82,"P71068bs3-40",,2026-11-03T14:27:42Z,CONFIRMED_TEST,KEEP,Trip 66 has financial_transactions/trip_financials (PROTECTED); RESTRICT constraint; owner_id=69
+transport_vehicles,83,"P71072eb9-44",,2026-11-03T14:27:45Z,CONFIRMED_TEST,KEEP,Trip 67 has financial_transactions/trip_financials (PROTECTED); RESTRICT constraint; owner_id=70
+transport_vehicles,85,"P71076gzi-48",,2026-11-03T14:27:49Z,CONFIRMED_TEST,KEEP,Trip 69 has financial_transactions/trip_financials (PROTECTED); RESTRICT constraint; owner_id=72
+transport_vehicles,86,"P71073j2d-52",,2026-11-03T14:27:52Z,CONFIRMED_TEST,KEEP,Trip 70 has financial_transactions/trip_financials (PROTECTED); RESTRICT constraint; owner_id=73
+transport_vehicles,87,"P4108-16886-16-mw0s8",,2026-11-03T14:27:52Z,CONFIRMED_TEST,KEEP,Trip 71 references vehicle (RESTRICT); no financials but multi-step deletion required; owner_id=74
+transport_vehicles,89,"P4109-16886-18-mw0s8",,2026-11-03T14:28:02Z,CONFIRMED_TEST,KEEP,Trip 72 has financial_transactions/trip_financials (PROTECTED); RESTRICT constraint; owner_id=76
+vehicle_owners,24,"REV Owner 16678-mw0s6jgg",9999****9999,2026-11-03T14:26:19Z,CONFIRMED_TEST,KEEP,23 vehicles reference owner; vehicles have trips; soft-delete supported (deleted_at column exists)
+vehicle_owners,38,"P4 101-16886-1-mw0s73h7",9716****6010,2026-11-03T14:26:45Z,CONFIRMED_TEST,KEEP,Vehicles reference owner; soft-delete supported (deleted_at column exists)
+vehicle_owners,43,"P4 102-16886-3-mw0s7iwy",9716****6010,2026-11-03T14:27:05Z,CONFIRMED_TEST,KEEP,Vehicles reference owner; soft-delete supported (deleted_at column exists)
+vehicle_owners,46,"P7 Owner INV1",9710****297n8i,2026-11-03T14:27:10Z,CONFIRMED_TEST,KEEP,Vehicles reference owner; soft-delete supported (deleted_at column exists)
+vehicle_owners,47,"P7 Owner INV2",9710****337pzz,2026-11-03T14:27:14Z,CONFIRMED_TEST,KEEP,Vehicles reference owner; soft-delete supported (deleted_at column exists)
+vehicle_owners,50,"P7 Owner PAY1",9710****377rir,2026-11-03T14:27:16Z,CONFIRMED_TEST,KEEP,Vehicles reference owner; vehicle 63 has trip 46 with financials; soft-delete supported
+vehicle_owners,51,"P4 103-16886-5-mw0s7tts",9716****6010,2026-11-03T14:27:19Z,CONFIRMED_TEST,KEEP,Vehicles reference owner; soft-delete supported (deleted_at column exists)
+vehicle_owners,54,"P7 Owner PAY2",9710****41wmk-,2026-11-03T14:27:22Z,CONFIRMED_TEST,KEEP,Vehicles reference owner; vehicle 66 has trip 50 with financials; soft-delete supported
+vehicle_owners,55,"P4 104-16886-7-mw0s7y42",9716****6010,2026-11-03T14:27:24Z,CONFIRMED_TEST,KEEP,Vehicles reference owner; soft-delete supported (deleted_at column exists)
+vehicle_owners,56,"P7 Owner PAY3",9710****45ywh-,2026-11-03T14:27:25Z,CONFIRMED_TEST,KEEP,Vehicles reference owner; soft-delete supported (deleted_at column exists)
+vehicle_owners,58,"P4 105-16886-9-mw0s80ry",9716****6010,2026-11-03T14:27:28Z,CONFIRMED_TEST,KEEP,Vehicles reference owner; soft-delete supported (deleted_at column exists)
+vehicle_owners,59,"P7 Owner IDEM1",9710****56123-,2026-11-03T14:27:28Z,CONFIRMED_TEST,KEEP,Vehicles reference owner; vehicle 72 has trip 55 with financials; soft-delete supported
+vehicle_owners,60,"P4 106-16886-11-mw0s82bs",9716****6010,2026-11-03T14:27:30Z,CONFIRMED_TEST,KEEP,Vehicles reference owner; soft-delete supported (deleted_at column exists)
+vehicle_owners,63,"P7 Owner IDEM2",9710****605k9-,2026-11-03T14:27:34Z,CONFIRMED_TEST,KEEP,Vehicles reference owner; vehicle 75 has trip 58 with financials; soft-delete supported
+vehicle_owners,64,"P7 Owner IDEM3",9710****646w1-,2026-11-03T14:27:36Z,CONFIRMED_TEST,KEEP,Vehicles reference owner; vehicle 77 has trip 60 with financials; soft-delete supported
+vehicle_owners,67,"P4 107-16886-13-mw0s88yz",9716****6010,2026-11-03T14:27:38Z,CONFIRMED_TEST,KEEP,Vehicles reference owner; soft-delete supported (deleted_at column exists)
+vehicle_owners,68,"P7 Owner SEP1",9710****619xx-,2026-11-03T14:27:40Z,CONFIRMED_TEST,KEEP,Vehicles reference owner; soft-delete supported (deleted_at column exists)
+vehicle_owners,69,"P7 Owner SEP2",9710****65bny-,2026-11-03T14:27:42Z,CONFIRMED_TEST,KEEP,Vehicles reference owner; soft-delete supported (deleted_at column exists)
+vehicle_owners,70,"P7 Owner SEP3",9710****69e6l-,2026-11-03T14:27:45Z,CONFIRMED_TEST,KEEP,Vehicles reference owner; soft-delete supported (deleted_at column exists)
+vehicle_owners,72,"P7 Owner SEP4",9710****73gtw-,2026-11-03T14:27:49Z,CONFIRMED_TEST,KEEP,Vehicles reference owner; vehicle 85 has trip 69 with financials; soft-delete supported
+vehicle_owners,73,"P7 Owner TS1",9710****70ixe-,2026-11-03T14:27:51Z,CONFIRMED_TEST,KEEP,Vehicles reference owner; vehicle 86 has trip 70 with financials; soft-delete supported
+vehicle_owners,74,"P4 108-16886-15-mw0s8j32",9716****6010,2026-11-03T14:27:52Z,CONFIRMED_TEST,KEEP,Vehicles reference owner; soft-delete supported (deleted_at column exists)
+vehicle_owners,76,"P4 109-16886-17-mw0s8r6r",9716****6010,2026-11-03T14:28:02Z,CONFIRMED_TEST,KEEP,Vehicles reference owner; vehicle 89 has trip 72 with financials; soft-delete supported
+vehicle_owners,77,"P7 Owner SEC1",9710****81t1z-,2026-11-03T14:28:05Z,CONFIRMED_TEST,DELETE,No vehicles reference this owner; soft-delete supported (deleted_at column exists)

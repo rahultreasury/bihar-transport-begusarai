@@ -1,0 +1,45 @@
+table_name,check_type,expected_count,actual_count,match,notes
+enquiries,row_count,35,35,TRUE,Pre-cleanup 54 minus 19 deleted = 35
+bookings,row_count,20,20,TRUE,No change expected
+trips,row_count,33,33,TRUE,No change expected
+drivers,row_count,35,35,TRUE,Pre-cleanup 36 minus 1 deleted = 35
+transport_vehicles,row_count,31,31,TRUE,Pre-cleanup 39 minus 8 deleted = 31
+vehicle_owners,row_count,26,26,TRUE,Pre-cleanup 27 minus 1 deleted = 26
+partners,row_count,5,5,TRUE,No change expected
+clients,row_count,1,1,TRUE,No change expected
+users,row_count,73,73,TRUE,No change expected
+admins,row_count,1,1,TRUE,No change expected
+financial_transactions,row_count,37,37,TRUE,Protected - no change expected
+trip_financials,row_count,20,20,TRUE,Protected - no change expected
+driver_transactions,row_count,38,38,TRUE,Protected - no change expected
+trip_settlements,row_count,10,10,TRUE,Protected - no change expected
+invoices,row_count,3,3,TRUE,Protected - no change expected
+audit_logs,row_count,124,124,TRUE,Protected - no change expected
+driver_timeline,row_count,58,58,TRUE,Protected - no change expected
+enquiry_events,row_count,12365,12365,TRUE,Protected - no change expected
+booking_events,row_count,33,33,TRUE,No change expected
+commission_records,row_count,6,6,TRUE,No change expected
+settlements,row_count,0,0,TRUE,No change expected
+bookings_ref_deleted_driver_57,orphan_check,0,0,TRUE,No bookings reference deleted driver
+bookings_ref_deleted_vehicles,orphan_check,0,0,TRUE,No bookings reference deleted vehicles
+trips_ref_deleted_driver_57,orphan_check,0,0,TRUE,No trips reference deleted driver
+trips_ref_deleted_vehicles,orphan_check,0,0,TRUE,No trips reference deleted vehicles
+vehicles_ref_deleted_owner_77,orphan_check,0,0,TRUE,No vehicles reference deleted owner
+driver_transactions_ref_deleted_driver_57,orphan_check,0,0,TRUE,No driver_transactions reference deleted driver
+driver_timeline_ref_deleted_driver_57,orphan_check,0,0,TRUE,No driver_timeline entries reference deleted driver
+enquiry_events_ref_deleted_enquiries,orphan_check,0,0,TRUE,No enquiry_events reference deleted enquiries
+trip_financials_ref_deleted_vehicles,orphan_check,0,0,TRUE,No trip_financials reference deleted vehicles
+financial_transactions_ref_deleted_vehicles,orphan_check,0,0,TRUE,No financial_transactions reference deleted vehicles
+trip_settlements_ref_deleted_vehicles,orphan_check,0,0,TRUE,No trip_settlements reference deleted vehicles
+driver_2_exists,preserved_record,1,1,TRUE,Genuine driver ID 2 preserved
+driver_4_exists,preserved_record,1,1,TRUE,Genuine driver ID 4 preserved
+vehicle_2_exists,preserved_record,1,1,TRUE,Genuine vehicle ID 2 preserved
+vehicle_11_exists,preserved_record,1,1,TRUE,Genuine vehicle ID 11 preserved
+owner_1_exists,preserved_record,1,1,TRUE,Genuine owner ID 1 preserved
+enquiry_1_exists,preserved_record,1,1,TRUE,Genuine enquiry ID 1 preserved
+enquiry_26_exists,preserved_record,1,1,TRUE,Genuine enquiry ID 26 preserved
+enquiry_13_exists,preserved_record,1,1,TRUE,Genuine enquiry ID 13 preserved (was KEEP candidate)
+deleted_enquiries_27_45_exist,deleted_record_check,0,0,TRUE,Enquiries 27-45 confirmed deleted
+deleted_driver_57_exists,deleted_record_check,0,0,TRUE,Driver ID 57 confirmed deleted
+deleted_vehicles_22_39_exist,deleted_record_check,0,0,TRUE,Vehicles 22,23,26,27,28,33,34,39 confirmed deleted
+deleted_owner_77_exists,deleted_record_check,0,0,TRUE,Owner ID 77 confirmed deleted

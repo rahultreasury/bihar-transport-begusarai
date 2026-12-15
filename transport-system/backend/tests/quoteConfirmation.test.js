@@ -73,6 +73,13 @@ function makeFakeRepos(overrides = {}) {
     },
   };
 
+  // Fake TripFinancialService — initializeTripFinancial() is called by
+  // confirmBooking(). The real service reaches for the real Prisma client, which
+  // this in-memory suite must never touch.
+  const tripFinancialService = {
+    initializeTripFinancial: async () => ({ trip_financial_id: 1 }),
+  };
+
   // Fake prisma transaction helper — executes the callback with a fake tx.
   const tx = {
     bookingAssignment: { create: async () => ({ booking_assignment_id: 1 }) },
@@ -96,6 +103,7 @@ function makeFakeRepos(overrides = {}) {
     reservationRepo,
     invoiceRepo,
     tripProvisioningService,
+    tripFinancialService,
     prisma,
     state,
     timelineEvents,
@@ -110,6 +118,7 @@ function makeService(fakes) {
     reservationRepo: fakes.reservationRepo,
     invoiceRepo: fakes.invoiceRepo,
     tripProvisioningService: fakes.tripProvisioningService,
+    tripFinancialService: fakes.tripFinancialService,
   });
 }
 

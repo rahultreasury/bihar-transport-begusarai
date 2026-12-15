@@ -12,8 +12,12 @@
  *   existing endpoints through the existing `adminEnquiryAPI` client:
  *     GET /api/admin/enquiries         (list + search + status filter + pagination)
  *     GET /api/admin/enquiries/stats   (per-status counts for the KPI cards and pills)
- *   Row click still navigates to /admin/enquiries/:enquiry_id — the existing
- *   AdminEnquiryWorkspace. No new component, API or query was added, and no
+  *   Row click navigates to /admin/enquiries/:enquiry_id/give-rate directly —
+ *   the Give Rate quotation builder pre-loads this enquiry's customer, route,
+ *   distance, vehicle and trip date. The enquiry workspace at
+ *   /admin/enquiries/:id is still reachable from the Give Rate header's
+ *   secondary "Enquiry Details & Vehicle" link, which is where the admin
+ *   assigns vehicles/drivers. No new component, API or query was added, and no
  *   number, id, name, route, price, vehicle or status is hardcoded.
  *
  *   The KPI cards and the filter pills are two presentations of the SAME
@@ -47,6 +51,7 @@ import {
   XCircle,
   Send,
   Clock,
+  Plus,
 } from 'lucide-react';
 
 import { adminEnquiryAPI } from '../services/enquiryAPI';
@@ -295,6 +300,14 @@ export default function AdminEnquiries() {
                 Live
               </span>
             )}
+            <button
+              type="button"
+              onClick={() => navigate('/admin/enquiries/new')}
+              className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-[#0F2942] px-4 py-2 text-[13px] font-semibold text-white shadow-[0_1px_2px_rgba(15,43,85,0.08)] transition-colors hover:bg-[#16294a] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/40"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              Create Inquiry
+            </button>
           </div>
         </header>
 
@@ -420,17 +433,17 @@ export default function AdminEnquiries() {
                   )}
 
                   {rows.map((r) => (
-                    <tr
-                      key={r.enquiry_id}
-                      onClick={() => navigate(`/admin/enquiries/${r.enquiry_id}`)}
-                      className="cursor-pointer border-b border-slate-100 transition-colors last:border-0 hover:bg-slate-50/70"
-                    >
+                  <tr
+                    key={r.enquiry_id}
+                    onClick={() => navigate(`/admin/enquiries/${r.reference_code || r.enquiry_number || r.enquiry_id}/give-rate`)}
+                    className="cursor-pointer border-b border-slate-100 transition-colors last:border-0 hover:bg-slate-50/70"
+                  >
                       <td className="whitespace-nowrap px-4 py-3">
                         <span
                           className="font-mono text-[12.5px] font-bold tracking-tight"
                           style={{ color: NAVY }}
                         >
-                          {r.enquiry_number}
+                          {r.reference_code || r.enquiry_number}
                         </span>
                       </td>
 

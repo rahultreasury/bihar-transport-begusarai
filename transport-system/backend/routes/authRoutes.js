@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
-const { generateToken, protect } = require('../middleware/auth');
+const { generateToken, protect, isDatabaseConnectionError, withDbRetry } = require('../middleware/auth');
 const { body, validationResult } = require('express-validator');
 const { prisma } = require('../config/prisma');
 const { sendPasswordResetEmail } = require('../services/emailService');
@@ -342,22 +342,24 @@ router.post('/verify-otp', [
 // @access  Private
 router.get('/me', protect, async (req, res) => {
   try {
-    const user = await prisma.user.findUnique({
-      where: { user_id: req.user.user_id },
-      select: {
-        user_id: true,
-        first_name: true,
-        last_name: true,
-        email: true,
-        phone: true,
-        address: true,
-        city: true,
-        state: true,
-        pincode: true,
-        role: true,
-        created_at: true,
-      }
-    });
+    const user = await withDbRetry(() =>
+      prisma.user.findUnique({
+        where: { user_id: req.user.user_id },
+        select: {
+          user_id: true,
+          first_name: true,
+          last_name: true,
+          email: true,
+          phone: true,
+          address: true,
+          city: true,
+          state: true,
+          pincode: true,
+          role: true,
+          created_at: true,
+        }
+      })
+    );
 
     if (!user) {
       return res.status(404).json({
@@ -369,9 +371,11 @@ router.get('/me', protect, async (req, res) => {
     // Get driver details if user is driver via Prisma
     let driverData = null;
     if (user.role === 'driver') {
-      driverData = await prisma.driver.findFirst({
-        where: { user_id: user.user_id },
-      });
+      driverData = await withDbRetry(() =>
+        prisma.driver.findFirst({
+          where: { user_id: user.user_id },
+        })
+      );
     }
 
     res.json({
@@ -383,6 +387,13 @@ router.get('/me', protect, async (req, res) => {
     });
   } catch (error) {
     console.error('Get user error:', error);
+    if (isDatabaseConnectionError(error)) {
+      return res.status(503).json({
+        success: false,
+        message: 'Database waking up, please retry in a few seconds',
+        errorCode: 'SERVICE_UNAVAILABLE',
+      });
+    }
     res.status(500).json({
       success: false,
       message: 'Server error'
@@ -739,18 +750,21 @@ router.post('/admin-login', [
     const { email, password } = req.body;
 
     // Find admin (Prisma/PostgreSQL) — email is indexed, select only required fields.
+    // Retry once on transient cold-start connection errors.
     const dbLookupStart = Date.now();
-    const admin = await prisma.admin.findUnique({
-      where: { email: email },
-      select: {
-        admin_id: true,
-        full_name: true,
-        email: true,
-        role: true,
-        is_active: true,
-        password_hash: true,
-      }
-    });
+    const admin = await withDbRetry(() =>
+      prisma.admin.findUnique({
+        where: { email: email },
+        select: {
+          admin_id: true,
+          full_name: true,
+          email: true,
+          role: true,
+          is_active: true,
+          password_hash: true,
+        }
+      })
+    );
     const dbLookupMs = Date.now() - dbLookupStart;
 
     if (!admin) {
@@ -803,6 +817,17 @@ router.post('/admin-login', [
     });
   } catch (error) {
     console.error('Admin login error:', error);
+
+    // Database connection failures are infrastructure issues, not auth failures.
+    // Return 503 Service Unavailable so clients can retry.
+    if (isDatabaseConnectionError(error)) {
+      return res.status(503).json({
+        success: false,
+        message: 'Database waking up, please retry in a few seconds',
+        errorCode: 'SERVICE_UNAVAILABLE',
+      });
+    }
+
     res.status(500).json({
       success: false,
       message: 'Server error during login'

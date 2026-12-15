@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { protect, adminOnly, isDatabaseConnectionError } = require('../middleware/auth');
 const { prisma } = require('../config/prisma');
+const money = require('../services/finance/money');
 
 const BookingService = require('../services/BookingService');
 const { ValidationError, NotFoundError } = require('../utils/AppError');
@@ -45,7 +46,6 @@ const VEHICLE_STATUS_FILTERS = {
     },
   },
   assigned: { current_status: 'assigned' },
-  maintenance: { current_status: 'maintenance' },
   inactive: {
     OR: [
       { current_status: 'inactive' },
@@ -67,6 +67,35 @@ const getVehicleStatusWhere = (status) => {
   }
   return VEHICLE_STATUS_FILTERS[status] || null;
 };
+
+/**
+ * Clean Prisma filters for the Vehicles & Fleet availability view.
+ *
+ * availableWithDriverWhere — vehicles that are active (available status with
+ * no active trip) AND have an assigned driver AND that driver is active (not
+ * on_trip / INACTIVE). Only these count as "Available / Ready for dispatch".
+ *
+ * needsDriverWhere — active vehicles with NO assigned driver (driver_id is
+ * null). Only these count as "Need Driver".
+ *
+ * Both are composable on top of the same available-status base so the two
+ * buckets are mutually exclusive: a vehicle either has an active driver
+ * (Available) or none (Need Driver); vehicles with a driver_id set but an
+ * inactive/absent driver record fall into neither bucket and appear under
+ * "All" only.
+ */
+const availableWithDriverWhere = (vehicleStatusWhere) => ({
+  AND: [
+    vehicleStatusWhere,
+    { driver_id: { not: null } },
+    { driver: { isNot: null } },
+    { driver: { status: { notIn: ['on_trip', 'INACTIVE'] } } },
+  ],
+});
+
+const needsDriverWhere = (vehicleStatusWhere) => ({
+  AND: [vehicleStatusWhere, { driver_id: null }],
+});
 
 const getDocumentStatusWhere = (documentStatus) => {
   const today = new Date();
@@ -320,44 +349,71 @@ router.get('/dashboard', protect, async (req, res) => {
       });
     }
 
-    // Get total counts
-    const totalUsers = await prisma.user.count({
-      where: { role: 'customer' }
-    });
-    const totalDrivers = await prisma.driver.count();
-    const totalVehicles = await prisma.transportVehicle.count();
-    const totalBookings = await prisma.booking.count();
+    // Execute all dashboard queries in parallel with fault tolerance.
+    // One failing query (e.g. financials) must not crash the entire /admin response.
+    const [
+      totalUsersRes,
+      totalDriversRes,
+      totalVehiclesRes,
+      totalBookingsRes,
+      pendingBookingsRes,
+      activeDeliveriesRes,
+      completedDeliveriesRes,
+      canonicalFinancialsRes,
+      recentBookingsRes,
+      availableDriversRes,
+    ] = await Promise.allSettled([
+      prisma.user.count({ where: { role: 'customer' } }),
+      prisma.driver.count(),
+      prisma.transportVehicle.count(),
+      prisma.booking.count(),
+      prisma.booking.count({ where: { archived_at: null, status: 'pending' } }),
+      prisma.booking.count({ where: { archived_at: null, status: { in: ['confirmed', 'in_transit', 'pickup_completed'] } } }),
+      prisma.booking.count({ where: { archived_at: null, status: { in: ['delivered', 'completed'] } } }),
+      new CanonicalFinancialService({ prisma }).calculateGlobalFinancials(),
+      prisma.booking.findMany({
+        take: 10,
+        orderBy: { created_at: 'desc' },
+        include: { user: { select: { first_name: true, last_name: true, phone: true } } },
+      }),
+      prisma.driver.findMany({
+        where: { is_available: true },
+        take: 10,
+        include: { user: { select: { first_name: true, last_name: true, phone: true } } },
+      }),
+    ]);
 
-    const activeBookingsWhere = { archived_at: null };
+    function getVal(result, fallback = 0) {
+      return result.status === 'fulfilled' ? Number(result.value ?? 0) : fallback;
+    }
 
-    const pendingBookings = await prisma.booking.count({
-      where: { ...activeBookingsWhere, status: 'pending' }
-    });
-    const activeDeliveries = await prisma.booking.count({
-      where: { ...activeBookingsWhere, status: { in: ['confirmed', 'in_transit', 'pickup_completed'] } }
-    });
-    const completedDeliveries = await prisma.booking.count({
-      where: { ...activeBookingsWhere, status: { in: ['delivered', 'completed'] } }
-    });
+    const totalUsers = getVal(totalUsersRes);
+    const totalDrivers = getVal(totalDriversRes);
+    const totalVehicles = getVal(totalVehiclesRes);
+    const totalBookings = getVal(totalBookingsRes);
+    const pendingBookings = getVal(pendingBookingsRes);
+    const activeDeliveries = getVal(activeDeliveriesRes);
+    const completedDeliveries = getVal(completedDeliveriesRes);
 
-    // Get canonical financial metrics from the single source of truth
-    const canonicalFinancials = await new CanonicalFinancialService({ prisma }).calculateGlobalFinancials();
+    // Financial metrics — safe coercion with 0 fallback.
+    let cf = canonicalFinancialsRes.status === 'fulfilled' ? canonicalFinancialsRes.value : {};
+    const totalFreight = Number(cf.totalFreight ?? 0);
+    const totalRevenue = Number(cf.totalReceived ?? 0);
+    const todayRevenue = Number(cf.todayCollections ?? 0);
+    const totalCommission = Number(cf.totalBtCommission ?? 0);
+    const totalBtNetProfit = Number(cf.netPosition ?? 0);
+    const outstandingPayments = Number(cf.totalReceivable ?? 0);
+    const customerDue = Number(cf.totalReceivable ?? 0);
+    const ownerOutstanding = Number(cf.totalOwnerPayable ?? 0);
+    const totalAdvances = Number(cf.totalAdvances ?? 0);
+    const totalSettlements = Number(cf.totalSettlements ?? 0);
 
-    // Get recent bookings with user info
-    const recentBookingsRaw = await prisma.booking.findMany({
-      take: 10,
-      orderBy: { created_at: 'desc' },
-      include: {
-        user: {
-          select: {
-            first_name: true,
-            last_name: true,
-            phone: true,
-          },
-        },
-      },
-    });
+    if (canonicalFinancialsRes.status === 'rejected') {
+      console.error('[AdminDashboard] canonicalFinancials failed:', canonicalFinancialsRes.reason);
+    }
 
+    // Recent bookings — safe fallback to empty array.
+    const recentBookingsRaw = recentBookingsRes.status === 'fulfilled' ? recentBookingsRes.value : [];
     const recentBookings = recentBookingsRaw.map((b) => ({
       booking_id: b.booking_id,
       booking_reference: b.booking_reference,
@@ -371,21 +427,8 @@ router.get('/dashboard', protect, async (req, res) => {
       phone: b.user?.phone ?? null,
     }));
 
-    // Get available drivers with user info
-    const availableDriversRaw = await prisma.driver.findMany({
-      where: { is_available: true },
-      take: 10,
-      include: {
-        user: {
-          select: {
-            first_name: true,
-            last_name: true,
-            phone: true,
-          },
-        },
-      },
-    });
-
+    // Available drivers — safe fallback to empty array.
+    const availableDriversRaw = availableDriversRes.status === 'fulfilled' ? availableDriversRes.value : [];
     const availableDrivers = availableDriversRaw.map((d) => ({
       driver_id: d.driver_id,
       user_id: d.user_id,
@@ -415,16 +458,16 @@ router.get('/dashboard', protect, async (req, res) => {
           activeDeliveries,
           completedDeliveries,
           // Canonical financial metrics (single source of truth)
-          totalFreight: canonicalFinancials.totalFreight || 0,
-          totalRevenue: canonicalFinancials.totalReceived || 0,
-          todayRevenue: canonicalFinancials.todayCollections || 0,
-          totalCommission: canonicalFinancials.totalBtCommission || 0,
-          totalBtNetProfit: canonicalFinancials.netPosition || 0,
-          outstandingPayments: canonicalFinancials.totalReceivable || 0,
-          customerDue: canonicalFinancials.totalReceivable || 0,
-          ownerOutstanding: canonicalFinancials.totalOwnerPayable || 0,
-          totalAdvances: canonicalFinancials.totalAdvances || 0,
-          totalSettlements: canonicalFinancials.totalSettlements || 0,
+          totalFreight,
+          totalRevenue,
+          todayRevenue,
+          totalCommission,
+          totalBtNetProfit,
+          outstandingPayments,
+          customerDue,
+          ownerOutstanding,
+          totalAdvances,
+          totalSettlements,
         },
         recentBookings,
         availableDrivers,
@@ -537,17 +580,19 @@ router.get('/vehicles/stats', protect, async (req, res) => {
     // Count by the canonical vehicle status. Backward-compat: legacy
     // "assigned" is treated as "on_trip", and nullable legacy rows are
     // classified using is_available when current_status is absent.
-    const [total, available, onTrip, maintenance, inactive] = await Promise.all([
+    const [total, available, onTrip, needDriver, inactive] = await Promise.all([
       prisma.transportVehicle.count(),
-      prisma.transportVehicle.count({ where: getVehicleStatusWhere('available') }),
+      prisma.transportVehicle.count({
+        where: availableWithDriverWhere(getVehicleStatusWhere('available')),
+      }),
       prisma.transportVehicle.count({ where: getVehicleStatusWhere('on_trip') }),
-      prisma.transportVehicle.count({ where: getVehicleStatusWhere('maintenance') }),
+      prisma.transportVehicle.count({ where: needsDriverWhere(getVehicleStatusWhere('available')) }),
       prisma.transportVehicle.count({ where: getVehicleStatusWhere('inactive') }),
     ]);
 
     res.json({
       success: true,
-      data: { total, available, onTrip, maintenance, inactive },
+      data: { total, available, onTrip, needDriver, inactive },
     });
   } catch (error) {
     console.error('Get vehicle stats error:', error.code || error.name, error.message);
@@ -717,13 +762,18 @@ router.get('/vehicles', protect, async (req, res) => {
     const skip = (page - 1) * limit;
     const take = limit;
     const search = String(req.query.search || '').trim();
-    const status = String(req.query.status || '').trim().toLowerCase();
+    // Normalize aliases so the URL query param accepts need_driver, needs_driver,
+    // or unassigned (case-insensitive) all mapping to the canonical 'need_driver'.
+    let status = String(req.query.status || '').trim().toLowerCase();
+    if (['need_driver', 'needs_driver', 'unassigned'].includes(status)) {
+      status = 'need_driver';
+    }
     const type = String(req.query.type || '').trim();
     const ownerId = parsePositiveInt(req.query.owner_id);
     const driverId = parsePositiveInt(req.query.driver_id);
     const documentStatus = String(req.query.document_status || req.query.doc_status || '').trim().toLowerCase();
 
-    const allowedStatuses = ['available', 'on_trip', 'assigned', 'maintenance', 'inactive'];
+    const allowedStatuses = ['available', 'on_trip', 'assigned', 'need_driver', 'inactive'];
     const allowedDocumentStatuses = ['valid', 'expiring', 'expired', 'missing'];
     if (status && !allowedStatuses.includes(status)) {
       return res.status(400).json({ success: false, message: `Invalid vehicle status: ${status}` });
@@ -746,7 +796,12 @@ router.get('/vehicles', protect, async (req, res) => {
       whereConditions.push({ vehicle_type: type });
     }
     const statusWhere = status ? getVehicleStatusWhere(status) : null;
-    if (statusWhere) {
+    // Apply the appropriate composable filter based on the active status.
+    if (status === 'available') {
+      whereConditions.push(availableWithDriverWhere(statusWhere));
+    } else if (status === 'need_driver') {
+      whereConditions.push(needsDriverWhere(getVehicleStatusWhere('available')));
+    } else if (statusWhere) {
       whereConditions.push(statusWhere);
     }
     if (ownerId) {
@@ -892,6 +947,121 @@ router.get('/bookings', protect, bookingController.listBookings);
 router.get('/bookings/lifecycle-counts', protect, bookingController.getLifecycleCounts);
 router.get('/bookings/lifecycle-summary', protect, bookingController.getLifecycleSummary);
 router.get('/bookings/stats', protect, bookingController.getLifecycleCounts);
+
+// @route   GET /api/admin/bookings/stats
+// @desc    Get booking statistics for admin dashboard filter chips
+// @access  Private (Admin)
+router.get('/bookings/stats', protect, async (req, res) => {
+  try {
+    if (req.user.role !== 'admin' && req.user.role !== 'super_admin') {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied'
+      });
+    }
+
+    const [total, pending, confirmed, inTransit, delivered, cancelled, completed] = await Promise.all([
+      prisma.booking.count({ where: { archived_at: null } }),
+      prisma.booking.count({ where: { archived_at: null, status: 'pending' } }),
+      prisma.booking.count({ where: { archived_at: null, status: 'confirmed' } }),
+      prisma.booking.count({ where: { archived_at: null, status: 'in_transit' } }),
+      prisma.booking.count({ where: { archived_at: null, status: 'delivered' } }),
+      prisma.booking.count({ where: { archived_at: null, status: 'cancelled' } }),
+      prisma.booking.count({ where: { archived_at: null, status: 'completed' } }),
+    ]);
+
+    res.json({
+      success: true,
+      data: {
+        total,
+        pending,
+        confirmed,
+        inTransit,
+        delivered,
+        cancelled,
+        completed,
+      },
+    });
+  } catch (error) {
+    console.error('Get booking stats error:', error.code || error.name, error.message);
+    if (isDatabaseConnectionError(error)) {
+      return res.status(503).json({
+        success: false,
+        message: 'Database temporarily unavailable. Please try again shortly.',
+        errorCode: 'SERVICE_UNAVAILABLE',
+      });
+    }
+    res.status(500).json({
+      success: false,
+      message: 'Server error',
+    });
+  }
+});
+
+// @route   GET /api/admin/bookings/kpis
+// @desc    Get KPI metrics for admin bookings dashboard (8 KPI cards)
+// @access  Private (Admin)
+router.get('/bookings/kpis', protect, async (req, res) => {
+  try {
+    if (req.user.role !== 'admin' && req.user.role !== 'super_admin') {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied'
+      });
+    }
+
+    const BookingQueryService = require('../services/BookingQueryService');
+
+    // Parse query params using the same validation as listBookings
+    const { parseBookingQuery } = require('../validators/bookingQuery');
+    const { data, error } = parseBookingQuery(req.query || {});
+    if (error) {
+      return res.status(400).json({
+        success: false,
+        message: error.message,
+        data: null,
+        details: error.details,
+      });
+    }
+
+    // Use the BookingRepository lifecycle counts (same source as listBookings
+    // with cardFilter) so KPI counts match the filtered table 1:1.
+    const queryService = new BookingQueryService();
+    const lifecycleResult = await queryService.getLifecycleCounts(data);
+
+    const counts = lifecycleResult.counts || {};
+
+    // Build KPI response matching the 8 cards
+    // outstandingAmount now comes from getLifecycleCounts which uses the same
+    // computePaymentSummaries logic as listBookings with cardFilter=outstanding
+    res.json({
+      success: true,
+      data: {
+        totalOrders: counts.totalOrders || 0,
+        activeTrips: counts.activeTrips || 0,
+        vehiclePending: counts.vehiclePending || 0,
+        inTransit: counts.inTransit || 0,
+        delivered: counts.delivered || 0,
+        podPending: counts.podPending || 0,
+        completed: counts.completed || 0,
+        outstandingAmount: counts.outstandingAmount || 0,
+      },
+    });
+  } catch (error) {
+    console.error('Get booking KPIs error:', error.code || error.name, error.message);
+    if (isDatabaseConnectionError(error)) {
+      return res.status(503).json({
+        success: false,
+        message: 'Database temporarily unavailable. Please try again shortly.',
+        errorCode: 'SERVICE_UNAVAILABLE',
+      });
+    }
+    res.status(500).json({
+      success: false,
+      message: 'Server error',
+    });
+  }
+});
 
 // @route   POST /api/admin/bookings/:id/send-quote
 // @desc    Send a final quote to the customer (Final Transport Charge).
@@ -1972,6 +2142,231 @@ router.get('/bookings/by-number/:bookingNumber', protect, async (req, res) => {
       return res.status(404).json({ success: false, message: 'Booking not found' });
     }
     return res.status(500).json({ success: false, message: 'Server error' });
+  }
+});
+
+// @route   GET /api/admin/bookings/by-number/:bookingNumber
+// @desc    Get a booking by its CANONICAL booking_number (BTB-YYYY-NNNNN)
+//          or legacy booking_reference alias. Used by the read-only booking
+//          detail page, the dedicated Assign Driver page, and the dedicated
+//          Assign Vehicle page — all navigated by booking number.
+// @access  Private (Admin)
+router.get('/bookings/by-number/:bookingNumber', protect, async (req, res) => {
+  try {
+    if (req.user.role !== 'admin' && req.user.role !== 'super_admin') {
+      return res.status(403).json({ success: false, message: 'Access denied' });
+    }
+    const identifier = String(req.params.bookingNumber || '').trim();
+    if (!identifier) {
+      return res.status(400).json({ success: false, message: 'Booking number is required' });
+    }
+    const data = await bookingService.getBookingByIdentifier(identifier);
+    return res.json({ success: true, data });
+  } catch (err) {
+    console.error('Get booking by number error:', err);
+    if (err?.name === 'NotFoundError' || err?.code === 'NOT_FOUND') {
+      return res.status(404).json({ success: false, message: 'Booking not found' });
+    }
+    return res.status(500).json({ success: false, message: 'Server error' });
+  }
+});
+
+// @route   GET /api/admin/bookings/:id/bill-pdf
+// @desc    Download Bill of Supply (Exempt) / Tax Receipt PDF for a booking
+//          Accepts either numeric booking_id or canonical booking_number (BTB-...)
+// @access  Private (Admin)
+router.get('/bookings/:id/bill-pdf', protect, async (req, res) => {
+  try {
+    if (req.user.role !== 'admin' && req.user.role !== 'super_admin') {
+      return res.status(403).json({ success: false, message: 'Access denied' });
+    }
+
+    const identifier = String(req.params.id || '').trim();
+    if (!identifier) {
+      return res.status(400).json({ success: false, message: 'Booking ID or number is required' });
+    }
+
+    // Resolve booking by ID or booking_number
+    let booking;
+    const isNumericId = /^\d+$/.test(identifier);
+    if (isNumericId) {
+      booking = await prisma.booking.findUnique({
+        where: { booking_id: parseInt(identifier, 10) },
+        include: {
+          client: true,
+          trip: {
+            include: {
+              vehicle: { select: { vehicle_number: true, vehicle_type: true } },
+              client: true,
+            },
+          },
+          user: { select: { first_name: true, last_name: true, phone: true } },
+        },
+      });
+    } else {
+      booking = await bookingService.getBookingByIdentifier(identifier);
+      // Fetch additional relations
+      if (booking) {
+        const fullBooking = await prisma.booking.findUnique({
+          where: { booking_id: booking.booking_id },
+          include: {
+            client: true,
+            trip: {
+              include: {
+                vehicle: { select: { vehicle_number: true, vehicle_type: true } },
+                client: true,
+              },
+            },
+            user: { select: { first_name: true, last_name: true, phone: true } },
+          },
+        });
+        if (fullBooking) booking = fullBooking;
+      }
+    }
+
+    if (!booking) {
+      return res.status(404).json({ success: false, message: 'Booking not found' });
+    }
+
+    // Check if invoice exists for this booking
+    let invoice = await prisma.invoice.findUnique({
+      where: { booking_id: booking.booking_id },
+    });
+
+    // If no invoice exists, create one on-the-fly (Bill of Supply)
+    if (!invoice) {
+      const DocumentNumberService = require('../services/DocumentNumberService');
+      const docNumService = new DocumentNumberService({ prisma });
+      const billNumber = await docNumService.nextNumber('BILL_OF_SUPPLY');
+
+      const freightAmount = Number(booking.final_price || booking.estimated_price || 0);
+      const additionalCharges = Array.isArray(booking.additional_charges)
+        ? booking.additional_charges.reduce((sum, c) => sum + Number(c.amount || c.total || 0), 0)
+        : 0;
+      const taxableAmount = money.add(freightAmount, additionalCharges);
+
+      const isGstApplicable = booking.gst_type && booking.gst_type !== 'EXEMPT' && booking.gst_percentage > 0;
+      const gstPercentage = isGstApplicable ? Number(booking.gst_percentage || 5) : 0;
+      const gstType = isGstApplicable ? (booking.gst_type || 'FORWARD_CHARGE') : 'EXEMPT';
+
+      let gstAmount = 0, cgst = 0, sgst = 0, igst = 0;
+      if (isGstApplicable && gstPercentage > 0) {
+        gstAmount = money.percent(taxableAmount, gstPercentage);
+        const placeOfSupply = booking.trip?.drop_state || booking.drop_state || booking.client?.state || 'Bihar';
+        const isInterState = placeOfSupply.toLowerCase() !== 'bihar';
+        if (isInterState) {
+          igst = gstAmount;
+        } else {
+          cgst = gstAmount / 2;
+          sgst = gstAmount / 2;
+        }
+      }
+
+      const grandTotal = money.add(taxableAmount, gstAmount);
+      const advancePaid = Number(booking.advance_amount || 0);
+      const balanceDue = money.max(0, money.sub(grandTotal, advancePaid));
+
+      const billDate = new Date();
+      const dueDate = new Date(billDate.getTime() + 7 * 24 * 60 * 60 * 1000);
+
+      invoice = await prisma.invoice.create({
+        data: {
+          invoice_number: billNumber,
+          booking_id: booking.booking_id,
+          trip_id: booking.trip?.trip_id || null,
+          client_id: booking.client?.client_id || null,
+          final_price: freightAmount,
+          goods_amount: freightAmount,
+          extra_charges: additionalCharges,
+          tax_amount: gstAmount,
+          grand_total: grandTotal,
+          status: 'ISSUED',
+          invoice_date: billDate,
+          due_at: dueDate,
+          billing_to: booking.client?.company_name || booking.customer_name || '—',
+          gst_number: booking.client?.gst_number || booking.client?.gstin || null,
+          gst_type: gstType,
+          gst_percentage: gstPercentage,
+          taxable_amount: taxableAmount,
+          cgst,
+          sgst,
+          igst,
+          payment_status: balanceDue <= 0 ? 'PAID' : advancePaid > 0 ? 'PARTIALLY_PAID' : 'UNPAID',
+          document_kind: isGstApplicable ? 'TAX_INVOICE' : 'BILL_OF_SUPPLY_EXEMPT',
+          notes: 'Auto-generated Bill of Supply on PDF download',
+          pdf_generated_at: null,
+          whatsapp_status: 'PENDING',
+        },
+      });
+    }
+
+    const client = booking.client || booking.trip?.client;
+    const trip = booking.trip;
+
+    // Get payment position
+    const payments = await prisma.financialTransaction.findMany({
+      where: {
+        booking_id: booking.booking_id,
+        transaction_type: { in: ['CUSTOMER_PAYMENT', 'CLIENT_PAYMENT'] },
+        status: { notIn: ['CANCELLED', 'REFUNDED'] },
+      },
+      orderBy: { transaction_date: 'desc' },
+    });
+
+    const received = payments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+    const position = {
+      received,
+      balance: Math.max(0, Number(invoice.grand_total || 0) - received),
+      status: invoice.payment_status,
+    };
+
+    // Build additional charges
+    const additionalCharges = Array.isArray(booking.additional_charges)
+      ? booking.additional_charges.map(c => ({
+          name: c.name || c.charge_name || 'Additional Charge',
+          amount: Number(c.amount || c.total || 0),
+        }))
+      : [];
+
+    // Generate PDF
+    const { generateSingleOrderBillPdf } = require('../services/BillOfSupplyPdfService');
+    const pdfBuffer = await generateSingleOrderBillPdf({
+      booking,
+      trip,
+      client,
+      invoice: {
+        ...invoice,
+        bill_number: invoice.invoice_number,
+        bill_date: invoice.invoice_date,
+        due_date: invoice.due_at,
+        place_of_supply: trip?.drop_state || client?.state || 'Bihar',
+        gst_treatment: invoice.gst_type === 'EXEMPT' ? 'EXEMPT' : 'GST_APPLICABLE',
+        gst_percentage: invoice.gst_percentage,
+        advance_paid: Number(invoice.paid_amount || 0),
+        po_number: booking.booking_number,
+      },
+      position,
+      additionalCharges,
+    });
+
+    // Mark PDF as generated
+    await prisma.invoice.update({
+      where: { invoice_id: invoice.invoice_id },
+      data: { pdf_generated_at: new Date(), updated_at: new Date() },
+    });
+
+    const fileName = `${invoice.invoice_number.replace(/\//g, '-')}.pdf`;
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.setHeader('Content-Length', pdfBuffer.length);
+    res.send(pdfBuffer);
+
+  } catch (error) {
+    console.error('Bill of Supply PDF error:', error);
+    res.status(500).json({
+      success: false,
+      message: error.message || 'Failed to generate Bill of Supply PDF',
+    });
   }
 });
 
@@ -3470,10 +3865,18 @@ router.post('/orders/manual', protect, async (req, res) => {
   } catch (err) {
     console.error('Create manual order error:', err);
     if (err?.name === 'ValidationError' || err?.code === 'VALIDATION_ERROR') {
-      return res.status(400).json({ success: false, message: err.message });
+      return res.status(400).json({
+        success: false,
+        message: err.message,
+        details: Array.isArray(err.details) ? err.details : [],
+      });
     }
     if (err?.name === 'NotFoundError' || err?.code === 'NOT_FOUND') {
-      return res.status(404).json({ success: false, message: err.message });
+      return res.status(404).json({
+        success: false,
+        message: err.message,
+        details: Array.isArray(err.details) ? err.details : [],
+      });
     }
     // Prisma unique violation on any unique constraint (e.g. concurrent duplicate)
     if (err?.code === 'P2002') {
@@ -3675,6 +4078,102 @@ router.get('/orders/manual/lookups', protect, async (req, res) => {
     });
   } catch (err) {
     console.error('Manual order lookups error:', err.code || err.name, err.message);
+    if (isDatabaseConnectionError(err)) {
+      return res.status(503).json({
+        success: false,
+        message: 'Database temporarily unavailable. Please try again shortly.',
+        errorCode: 'SERVICE_UNAVAILABLE',
+      });
+    }
+    return res.status(500).json({ success: false, message: 'Server error' });
+  }
+});
+
+// ============================================
+// POD Upload API
+// ============================================
+
+// @route   POST /api/admin/bookings/:id/pod
+// @desc    Upload Proof of Delivery (POD) document and mark it VERIFIED
+// @access  Private (Admin)
+router.post('/bookings/:id/pod', protect, async (req, res) => {
+  try {
+    if (req.user.role !== 'admin' && req.user.role !== 'super_admin') {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied'
+      });
+    }
+
+    const bookingId = parseInt(req.params.id);
+    const { podFile } = req.body;
+
+    // Verify booking exists
+    const booking = await prisma.booking.findUnique({
+      where: { booking_id: bookingId },
+      select: { booking_id: true, booking_reference: true },
+    });
+    if (!booking) {
+      return res.status(404).json({
+        success: false,
+        message: 'Booking not found',
+      });
+    }
+
+    // Find trips linked to this booking
+    const trips = await prisma.trip.findMany({
+      where: { booking_id: bookingId },
+      select: { trip_id: true, status: true },
+    });
+
+    if (trips.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'No trips found for this booking',
+      });
+    }
+
+    // Upsert POD TripDocument for each linked trip
+    for (const trip of trips) {
+      await prisma.tripDocument.upsert({
+        where: {
+          trip_id_document_type: {
+            trip_id: trip.trip_id,
+            document_type: 'POD',
+          },
+        },
+        update: {
+          document_status: 'VERIFIED',
+          is_verified: true,
+          verified_by: req.user?.user_id || req.user?.id,
+          verified_at: new Date(),
+          updated_at: new Date(),
+          file_url: podFile || null,
+        },
+        create: {
+          trip_id: trip.trip_id,
+          document_type: 'POD',
+          document_status: 'VERIFIED',
+          is_verified: true,
+          is_uploaded: true,
+          verified_by: req.user?.user_id || req.user?.id,
+          verified_at: new Date(),
+          file_url: podFile || null,
+        },
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: 'POD uploaded and verified successfully',
+      data: {
+        booking_id: bookingId,
+        booking_reference: booking.booking_reference,
+        trip_ids: trips.map((t) => t.trip_id),
+      },
+    });
+  } catch (err) {
+    console.error('POD upload error:', err.code || err.name, err.message);
     if (isDatabaseConnectionError(err)) {
       return res.status(503).json({
         success: false,

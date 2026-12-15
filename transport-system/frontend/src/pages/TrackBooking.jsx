@@ -2,8 +2,10 @@ import { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { bookingAPI } from '../services/api';
 import { enquiryAPI } from '../services/enquiryAPI';
+import { publicTrackingAPI, classifyTrackError } from '../services/publicTrackingAPI';
 import SEO from '../components/seo/SEO';
 import { deriveQuoteState } from '../utils/bookingUtils';
+import { isConfirmedLifecycleStatus } from '../utils/confirmedBooking';
 import { FALLBACK_CUSTOMER_CARE, buildCallUrl } from '../config/customerCare';
 
 // Tracking components
@@ -18,6 +20,20 @@ import SupportCard from '../components/tracking/SupportCard';
 import LoadingSkeleton from '../components/tracking/LoadingSkeleton';
 import NotFoundCard from '../components/tracking/NotFoundCard';
 import TrackingMap from '../components/tracking/TrackingMap';
+
+/**
+ * Normalize a tracking identifier typed on /track.
+ *
+ * Accepts "BTB-2507", "btb-2507", "#BTB-2507" and the bare serial "2507";
+ * every form resolves to the one lifecycle id "BTB-2507". Legacy short /
+ * dated references are uppercased unchanged.
+ */
+function normalizeTrackingRef(ref) {
+  const raw = String(ref || '').trim().replace(/^#+/, '').trim().toUpperCase();
+  if (!raw) return '';
+  if (/^\d+$/.test(raw)) return `BTB-${raw}`;
+  return raw;
+}
 
 /**
  * TrackBooking — Main tracking page with support for:
@@ -45,124 +61,282 @@ function TrackBooking() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [notFound, setNotFound] = useState(false);
+  const [inlineError, setInlineError] = useState('');
+
+  /**
+   * Resolve a lifecycle ID through the PUBLIC tracking endpoint.
+   *
+   * The Request ID itself is the lookup token, so this works for guests even
+   * when they open `/track` in a fresh browser (no login, no enquiry token).
+   * The ownership-guarded GET /api/enquiries/:id would answer 403 there.
+   *
+   * Returns `{ id, dto, confirmed }` so the caller can send a post-confirmation
+   * request to /booking/confirmed/:id and a pre-confirmation request to the
+   * enquiry page, instead of always landing on the enquiry screen. Returns null
+   * when the ID is unknown. Rate-limit / transport failures are re-thrown so
+   * callers can tell "not found" from "could not check right now".
+   */
+  const resolvePublicLifecycleId = useCallback(async (code) => {
+    try {
+      const response = await publicTrackingAPI.get(code);
+      const dto = response?.data?.data;
+      if (response?.data?.success && dto) {
+        const id = dto.requestId || dto.enquiryId || dto.bookingId || code;
+        const confirmed =
+          dto.isConfirmedBooking === true || isConfirmedLifecycleStatus(dto.currentStage);
+        return { id, dto, confirmed };
+      }
+      return null;
+    } catch (err) {
+      if (classifyTrackError(err) === 'NOT_FOUND') return null;
+      throw err;
+    }
+  }, []);
+
+  /**
+   * The correct destination for a resolved lifecycle ID.
+   * The ID never changes; only the page that can answer the customer's next
+   * question does.
+   */
+  const lifecycleDestination = useCallback((resolved) => {
+    if (!resolved?.id) return null;
+    return resolved.confirmed
+      ? `/booking/confirmed/${encodeURIComponent(resolved.id)}`
+      : `/booking/enquiry/${encodeURIComponent(resolved.id)}`;
+  }, []);
 
   /**
    * Fetch booking details from the backend.
    * Uses the public GET /api/bookings/track/:reference endpoint.
+   * Declared BEFORE the useEffect below — the effect lists this callback
+   * in its dependency array, and a `const` cannot be referenced before
+   * its declaration line has executed (TDZ).
    */
-   const fetchBooking = useCallback(async (ref) => {
-     if (!ref || ref.trim() === '') return;
+  const fetchBooking = useCallback(async (ref) => {
+    if (!ref || ref.trim() === '') return;
 
-     const normalizedRef = ref.trim().replace(/^#/, '').toUpperCase();
+    const normalizedRef = normalizeTrackingRef(ref);
+    if (!normalizedRef) return;
 
-     setLoading(true);
-     setError('');
-     setNotFound(false);
-     setBooking(null);
+    setLoading(true);
+    setError('');
+    setNotFound(false);
+    setBooking(null);
 
-     // Save last search as convenience
-     try {
-       localStorage.setItem('bt_last_tracking_ref', normalizedRef);
-     } catch (e) {
-       // ignore
-     }
+    // Save last search as convenience
+    try {
+      localStorage.setItem('bt_last_tracking_ref', normalizedRef);
+    } catch (e) {
+      // ignore
+    }
 
-     try {
-       // First, try to treat as enquiry (Request ID)
-       try {
-         const enquiryRes = await enquiryAPI.get(normalizedRef);
-         if (enquiryRes?.data?.success && enquiryRes?.data?.data) {
-           // It's an enquiry - navigate to enquiry confirmation page
-           navigate(`/booking/enquiry/${encodeURIComponent(normalizedRef)}`);
-           return;
-         }
-       } catch (e) {
-         // Distinguish error types - only 404 means not an enquiry
-         const status = e.response?.status;
-         const hasResponse = !!e.response;
-         if (!hasResponse) {
-           // Network error - don't assume not found, surface error
-           throw e;
-         }
-         if (status !== 404) {
-           // Auth or server errors - don't assume it's a booking; throw
-           throw e;
-         }
-         // 404 means not found as enquiry, try booking
-       }
+    try {
+      // First, resolve through the public tracking endpoint. Every BTB id
+      // (in-progress enquiry or confirmed booking) lives there, and a guest
+      // gets the lifecycle page instead of an ownership error.
+      try {
+        const resolved = await resolvePublicLifecycleId(normalizedRef);
+        if (resolved?.id) {
+          navigate(lifecycleDestination(resolved), {
+            state: resolved.confirmed ? { tracking: resolved.dto } : undefined,
+          });
+          return;
+        }
+      } catch (e) {
+        // Rate-limited / unreachable — fall through to the legacy lookups
+        // below, which surface a readable error if they fail too.
+      }
 
-       // Try booking tracking
-       let response;
-       try {
-         response = await bookingAPI.trackBookingByReference(normalizedRef);
-       } catch (e) {
-         // Only fallback on network errors or 5xx, not 404
-         if (e.response?.status === 404) {
-           throw e;
-         }
-         response = await bookingAPI.trackBooking(normalizedRef);
-       }
+      // Try to treat as enquiry (Request ID) for logged-in owners / legacy rows
+      try {
+        const enquiryRes = await enquiryAPI.get(normalizedRef);
+        const enquiryDto = enquiryRes?.data?.success ? enquiryRes?.data?.data : null;
+        if (enquiryDto) {
+          const confirmed =
+            isConfirmedLifecycleStatus(enquiryDto.status) ||
+            isConfirmedLifecycleStatus(enquiryDto.booking?.status);
+          navigate(
+            confirmed
+              ? `/booking/confirmed/${encodeURIComponent(normalizedRef)}`
+              : `/booking/enquiry/${encodeURIComponent(normalizedRef)}`,
+            confirmed ? { state: { enquiry: enquiryDto } } : undefined
+          );
+          return;
+        }
+      } catch (e) {
+        // Distinguish error types - only 404 means not an enquiry
+        const status = e.response?.status;
+        const hasResponse = !!e.response;
+        if (!hasResponse) {
+          // Network error - don't assume not found, surface error
+          throw e;
+        }
+        if (status !== 404) {
+          // Auth or server errors - don't assume it's a booking; throw
+          throw e;
+        }
+        // 404 means not found as enquiry, try booking
+      }
 
-       if (response?.data?.success && response?.data?.data) {
-         setBooking(response.data.data);
-       } else if (response?.data?.success === false) {
-         setNotFound(true);
-         setBooking(null);
-       } else {
-         // Unexpected shape, treat as error
-         throw new Error('Unexpected response format');
-       }
-     } catch (err) {
-       console.error('TrackBooking error:', err);
-       const status = err.response?.status;
-       if (status === 404) {
-         setNotFound(true);
-         setBooking(null);
-       } else {
-         setError(
-           err.response?.data?.message ||
-           err.message ||
-           'Unable to fetch booking details. Please try again later.'
-         );
-         setBooking(null);
-       }
-     } finally {
-       setLoading(false);
-     }
-  }, []);
+      // Try booking tracking
+      let response;
+      try {
+        response = await bookingAPI.trackBookingByReference(normalizedRef);
+      } catch (e) {
+        // Only fallback on network errors or 5xx, not 404
+        if (e.response?.status === 404) {
+          throw e;
+        }
+        response = await bookingAPI.trackBooking(normalizedRef);
+      }
 
-  // Auto-fetch when bookingNumber is in URL
-   useEffect(() => {
-     if (bookingNumber) {
-       const normalized = bookingNumber.replace(/^#/, '').toUpperCase();
-       setSearchRef(normalized);
-       fetchBooking(normalized);
-     } else {
-       // Reset state when on /track without a number
-       setBooking(null);
-       setError('');
-       setNotFound(false);
-       setLoading(false);
-     }
-   }, [bookingNumber, fetchBooking]);
+      if (response?.data?.success && response?.data?.data) {
+        const bookingData = response.data.data;
+        const confirmed =
+          isConfirmedLifecycleStatus(bookingData.status) ||
+          isConfirmedLifecycleStatus(bookingData.booking_status) ||
+          isConfirmedLifecycleStatus(bookingData.quote_status);
+        if (confirmed) {
+          navigate(`/booking/confirmed/${encodeURIComponent(normalizedRef)}`);
+          return;
+        }
+        setBooking(bookingData);
+      } else if (response?.data?.success === false) {
+        setNotFound(true);
+        setBooking(null);
+      } else {
+        // Unexpected shape, treat as error
+        throw new Error('Unexpected response format');
+      }
+    } catch (err) {
+      console.error('TrackBooking error:', err);
+      const status = err.response?.status;
+      if (status === 404) {
+        setNotFound(true);
+        setBooking(null);
+      } else {
+        setError(
+          err.response?.data?.message ||
+          err.message ||
+          'Unable to fetch booking details. Please try again later.'
+        );
+        setBooking(null);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [navigate, resolvePublicLifecycleId, lifecycleDestination]);
 
   /**
-   * Handle track button click from search form.
+   * Track by Request ID / Booking Reference.
+   *
+   * Validates the input, verifies the record exists (matching requestId,
+   * enquiryNumber, or bookingId), and either navigates to the confirmation
+   * page or shows a clean inline error — no full-page redirect when the ID
+   * is not in the system.
+   *
+   * @param {string} ref - the raw reference typed by the user
    */
-  const handleTrack = (e) => {
-     e.preventDefault();
-     const ref = searchRef.trim();
-     if (!ref) return;
+  const handleTrack = useCallback(async (ref) => {
+    setInlineError('');
+    setError('');
+    setNotFound(false);
+    setBooking(null);
 
-     const normalizedRef = ref.replace(/^#/, '').toUpperCase();
+    const cleanId = normalizeTrackingRef(ref);
+    if (!cleanId) return;
 
-     // Navigate to /track/:ref — this triggers the useEffect above
-     navigate(`/track/${normalizedRef}`);
-   };
+    // Save last search as convenience
+    try {
+      localStorage.setItem('bt_last_tracking_ref', cleanId);
+    } catch (e) {
+      // ignore
+    }
+
+    // 1. PUBLIC lookup first. Works for guests in any browser and resolves a
+    //    booking or an enquiry under the same lifecycle ID.
+    try {
+      const resolved = await resolvePublicLifecycleId(cleanId);
+      if (resolved?.id) {
+        navigate(lifecycleDestination(resolved), {
+          state: resolved.confirmed ? { tracking: resolved.dto } : undefined,
+        });
+        return;
+      }
+    } catch (err) {
+      const kind = classifyTrackError(err);
+      if (kind === 'RATE_LIMITED') {
+        setInlineError('Too many tracking attempts. Please wait a moment and retry.');
+      } else {
+        setInlineError('Unable to reach the tracking server. Please try again.');
+      }
+      return;
+    }
+
+    // 2. Public endpoint says NOT_FOUND. Fall back to the ownership-guarded
+    //    enquiry read (covers an owner whose session can see the enquiry) and
+    //    then the legacy booking tracking endpoint.
+    try {
+      const enquiryRes = await enquiryAPI.get(cleanId);
+      const enquiryDto = enquiryRes?.data?.success ? enquiryRes?.data?.data : null;
+      if (enquiryDto) {
+        const confirmed =
+          isConfirmedLifecycleStatus(enquiryDto.status) ||
+          isConfirmedLifecycleStatus(enquiryDto.booking?.status);
+        navigate(
+          confirmed
+            ? `/booking/confirmed/${encodeURIComponent(cleanId)}`
+            : `/booking/enquiry/${encodeURIComponent(cleanId)}`,
+          confirmed ? { state: { enquiry: enquiryDto } } : undefined
+        );
+        return;
+      }
+    } catch (e) {
+      // Not an accessible enquiry — fall through to booking tracking.
+    }
+
+    try {
+      const bookingRes = await bookingAPI.trackBookingByReference(cleanId);
+      const bookingData = bookingRes?.data?.success ? bookingRes?.data?.data : null;
+      if (bookingData) {
+        const confirmed =
+          isConfirmedLifecycleStatus(bookingData.status) ||
+          isConfirmedLifecycleStatus(bookingData.booking_status) ||
+          isConfirmedLifecycleStatus(bookingData.quote_status);
+        navigate(
+          confirmed
+            ? `/booking/confirmed/${encodeURIComponent(cleanId)}`
+            : `/booking/enquiry/${encodeURIComponent(cleanId)}`
+        );
+        return;
+      }
+    } catch (e) {
+      // Booking not found (404) or inconclusive — inline error only
+    }
+
+    // Nothing matched anywhere — inline error only (no redirect to /track/:ref)
+    setInlineError('No shipment found for this ID. Please check and try again.');
+  }, [navigate, resolvePublicLifecycleId, lifecycleDestination]);
+
+  // Auto-fetch when bookingNumber is in URL (direct /track/:ref access)
+  useEffect(() => {
+    if (bookingNumber) {
+      const normalized = normalizeTrackingRef(bookingNumber);
+      setSearchRef(normalized);
+      fetchBooking(normalized);
+    } else {
+      // Reset state when on /track without a number
+      setBooking(null);
+      setError('');
+      setNotFound(false);
+      setLoading(false);
+      setInlineError('');
+    }
+  }, [bookingNumber, fetchBooking]);
 
 /**
-   * Handle retry on error.
-   */
+ * Handle retry on error.
+ */
   const handleRetry = () => {
     if (bookingNumber) {
       fetchBooking(bookingNumber);
@@ -316,7 +490,7 @@ function TrackBooking() {
                     </div>
                   </div>
 
-                  <form onSubmit={handleTrack} className="space-y-4">
+                  <form onSubmit={(e) => { e.preventDefault(); handleTrack(searchRef); }} className="space-y-4">
                     <div>
                       <label htmlFor="bookingRef" className="block text-sm font-semibold text-slate-700 mb-1.5">
                         Request ID or Booking Reference
@@ -330,7 +504,7 @@ function TrackBooking() {
                           type="text"
                           value={searchRef}
                           onChange={(e) => setSearchRef(e.target.value.toUpperCase())}
-                          placeholder="e.g. BTB-2026-00001 or BTB-20261016-015551"
+                          placeholder="e.g. BTB-2507"
                           className="w-full pl-10 pr-10 py-3 border border-slate-300 rounded-xl focus:ring-2 focus:ring-[#FF9500] focus:border-transparent outline-none transition-all bg-white text-slate-900 text-base font-mono"
                           autoFocus
                           autoComplete="off"
@@ -352,6 +526,12 @@ function TrackBooking() {
                         Enter the booking reference you received after booking.
                       </p>
                     </div>
+
+                    {inlineError && (
+                      <p className="text-xs text-red-600 mt-1.5" role="alert">
+                        {inlineError}
+                      </p>
+                    )}
 
                     <button
                       type="submit"

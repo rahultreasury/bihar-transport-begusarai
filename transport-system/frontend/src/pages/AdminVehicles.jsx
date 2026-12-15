@@ -65,7 +65,7 @@ const STATUS_OPTIONS = [
   { value: 'available', label: 'Available' },
   { value: 'on_trip', label: 'On Trip' },
   { value: 'assigned', label: 'On Trip (legacy)' },
-  { value: 'maintenance', label: 'Maintenance' },
+  { value: 'need_driver', label: 'Need Driver' },
   { value: 'inactive', label: 'Inactive' },
 ];
 
@@ -363,8 +363,25 @@ export default function AdminVehicles() {
             </button>
           );
         }
+        // Vehicle has no assigned driver (driverId == null). Highlight the
+        // amber "Needs Driver" badge so admins can spot unassigned units in
+        // the All view and the Need Driver view; the badge also opens the
+        // vehicle profile where a driver can be assigned.
+        const rawStatus = v.current_status || (v.is_available ? 'available' : 'inactive');
+        const isAvailable = rawStatus === 'available' || rawStatus === 'assigned';
         return (
-          <span className="text-sm text-slate-400">Unassigned</span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="text-sm text-slate-400">Unassigned</span>
+            {isAvailable && (
+              <button
+                onClick={() => navigate(`/admin/vehicles/${v.vehicle_id}`)}
+                className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-400 border border-amber-200 dark:border-amber-500/20 hover:bg-amber-100 dark:hover:bg-amber-500/20 transition-colors"
+                title="Assign a driver"
+              >
+                Needs Driver
+              </button>
+            )}
+          </span>
         );
       }
     },
@@ -387,12 +404,19 @@ export default function AdminVehicles() {
         const styles = {
           available: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 border-emerald-200 dark:border-emerald-500/20',
           on_trip: 'bg-blue-50 text-blue-700 dark:bg-blue-500/10 dark:text-blue-400 border-blue-200 dark:border-blue-500/20',
-          maintenance: 'bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-400 border-amber-200 dark:border-amber-500/20',
+          need_driver: 'bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-400 border-amber-200 dark:border-amber-500/20',
           inactive: 'bg-slate-100 text-slate-600 dark:bg-slate-500/10 dark:text-slate-400 border-slate-200 dark:border-slate-500/20',
         };
-        const label = status === 'on_trip' ? 'On Trip' : status?.charAt(0).toUpperCase() + status?.slice(1) || 'Unknown';
+        // Available vehicles with no assigned driver surface as Needs Driver here too,
+        // mirroring the Driver column badge when the Need Driver filter is active.
+        const needsDriver = status === 'available' && !v.driver_id &&
+          (!v.driver_name || v.driver_name === 'Unassigned');
+        const effectiveStatus = needsDriver ? 'need_driver' : status;
+        const label = needsDriver
+          ? 'Needs Driver'
+          : status === 'on_trip' ? 'On Trip' : status?.charAt(0).toUpperCase() + status?.slice(1) || 'Unknown';
         return (
-          <span className={`inline-flex items-center px-2.5 py-1 rounded-md text-xs font-medium border ${styles[status] || styles.inactive}`}>
+          <span className={`inline-flex items-center px-2.5 py-1 rounded-md text-xs font-medium border ${styles[effectiveStatus] || styles.inactive}`}>
             {label}
           </span>
         );
@@ -445,6 +469,20 @@ export default function AdminVehicles() {
   ], [navigate, owners, drivers]);
 
   const hasActiveFilters = statusFilter || typeFilter || ownerFilter || driverFilter || docFilter || search;
+
+  // Defensive client-side guards mirroring the backend filters:
+  // - "Available": keep only vehicles that have an assigned driver.
+  // - "Need Driver": keep only vehicles that have NO assigned driver
+  //   (!row.driver && !row.driverId && row.driverName is unset/'Unassigned').
+  const displayedVehicles = useMemo(() => {
+    if (statusFilter === 'available') {
+      return vehicles.filter(v => Boolean(v.driver_id) || (v.driver_name && v.driver_name !== 'Unassigned'));
+    }
+    if (statusFilter === 'need_driver') {
+      return vehicles.filter(v => !v.driver_id && !v.driver && (!v.driver_name || v.driver_name === 'Unassigned'));
+    }
+    return vehicles;
+  }, [vehicles, statusFilter]);
 
   return (
     <AdminShell navItems={NAV_ITEMS} activeKey="vehicles">
@@ -524,13 +562,13 @@ export default function AdminVehicles() {
               ariaLabel="Show vehicles on trip"
             />
             <KpiCard
-              title="Maintenance"
-              value={stats.maintenance ?? 0}
-              sub="In service"
-              accent="amber"
-              onClick={() => handleKpiClick('maintenance')}
-              active={statusFilter === 'maintenance'}
-              ariaLabel="Show vehicles in maintenance"
+              title="Need Driver"
+              value={stats.needDriver ?? 0}
+              sub="No driver assigned"
+              accent="warning"
+              onClick={() => handleKpiClick('need_driver')}
+              active={statusFilter === 'need_driver'}
+              ariaLabel="Show vehicles that need a driver"
             />
             <KpiCard
               title="Inactive"
@@ -674,14 +712,36 @@ export default function AdminVehicles() {
         )}
 
         {/* Empty State */}
-        {!loading && !error && vehicles.length === 0 && (
+        {!loading && !error && displayedVehicles.length === 0 && (
           <div className="rounded-2xl border border-border/60 bg-card/40 p-10 text-center">
             <div className="w-16 h-16 rounded-2xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center mx-auto mb-4">
               <svg className="w-8 h-8 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 17a2 2 0 11-4 0 2 2 0 014 0zM19 17a2 2 0 11-4 0 2 2 0 014 0zM13 16V6a1 1 0 00-1-1H4a1 1 0 00-1 1v10a1 1 0 001 1h1m8-1a1 1 0 01-1 1H9m4-1V8a1 1 0 011-1h2.586a1 1 0 01.707.293l3.414 3.414a1 1 0 01.293.707V16a1 1 0 01-1 1h-1m-6-1a1 1 0 001 1h1M5 17a2 2 0 104 0m-4 0a2 2 0 114 0m6 0a2 2 0 104 0m-4 0a2 2 0 114 0" />
               </svg>
             </div>
-            {debouncedSearchValue || hasActiveFilters ? (
+            {statusFilter === 'available' ? (
+              <>
+                <h3 className="text-base font-semibold text-text mb-1">No vehicles ready for dispatch</h3>
+                <p className="text-sm text-muted max-w-md mx-auto mb-4">No available vehicles with an assigned driver found. Vehicles shown under “All” that have no driver are marked “Needs Driver”.</p>
+                <button
+                  onClick={handleClearFilters}
+                  className="px-5 py-2.5 rounded-xl bg-amber-500 text-white text-sm font-semibold hover:bg-amber-600 transition"
+                >
+                  View all vehicles
+                </button>
+              </>
+            ) : statusFilter === 'need_driver' ? (
+              <>
+                <h3 className="text-base font-semibold text-text mb-1">No vehicles need a driver</h3>
+                <p className="text-sm text-muted max-w-md mx-auto mb-4">Every active vehicle already has an assigned driver.</p>
+                <button
+                  onClick={handleClearFilters}
+                  className="px-5 py-2.5 rounded-xl bg-amber-500 text-white text-sm font-semibold hover:bg-amber-600 transition"
+                >
+                  View all vehicles
+                </button>
+              </>
+            ) : debouncedSearchValue || hasActiveFilters ? (
               <>
                 <h3 className="text-base font-semibold text-text mb-1">No vehicles found</h3>
                 <p className="text-sm text-muted max-w-md mx-auto mb-4">Try adjusting your search or filters.</p>
@@ -713,11 +773,11 @@ export default function AdminVehicles() {
         )}
 
         {/* Table */}
-        {!loading && !error && vehicles.length > 0 && (
+        {!loading && !error && displayedVehicles.length > 0 && (
           <div className="rounded-2xl border border-border/60 bg-card/40 overflow-hidden">
             <PremiumTable
               columns={columns}
-              rows={vehicles.map(v => ({ ...v, id: v.vehicle_id }))}
+              rows={displayedVehicles.map(v => ({ ...v, id: v.vehicle_id }))}
               loading={false}
             />
           </div>

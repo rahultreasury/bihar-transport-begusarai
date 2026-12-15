@@ -18,9 +18,11 @@ const TripFinancialService = require('./TripFinancialService');
 const TripProvisioningService = require('./TripProvisioningService');
 const ResourceAvailabilityService = require('./ResourceAvailabilityService');
 const BookingNotificationService = require('./BookingNotificationService');
+const ClientService = require('./ClientService');
 const { prisma } = require('../config/prisma');
 const { AppError, ValidationError, NotFoundError } = require('../utils/AppError');
-const { buildBookingNumber } = require('./BookingNumberService');
+const { buildSerialReferenceCode, normalizeReferenceCode } = require('./ReferenceCodeService');
+const { ensureBookingConfirmedLedger } = require('./BookingLedgerService');
 const { validateTransition, isTerminal, canCancel, canConfirm, canSendQuote, canReject, canAssignDriver, canStartPickup, toDeliveryStatus } = require('../utils/BookingStateMachine');
 const { getCustomerCare, buildWhatsAppLink, buildCallLink } = require('../config/customerCare');
 
@@ -69,6 +71,7 @@ class BookingService {
    * @param {BookingTimelineRepository=} deps.timelineRepo
    * @param {ReservationRepository=} deps.reservationRepo
    * @param {InvoiceRepository=} deps.invoiceRepo
+   * @param {ClientService=} deps.clientService
    */
   constructor(deps = {}) {
     this.bookingRepo = deps.bookingRepo || new BookingRepository();
@@ -79,18 +82,18 @@ class BookingService {
     this.tripProvisioningService = deps.tripProvisioningService || new TripProvisioningService();
     this.resourceAvailabilityService = deps.resourceAvailabilityService || new ResourceAvailabilityService();
     this.notificationService = deps.notificationService || new BookingNotificationService();
+    this.clientService = deps.clientService || new ClientService();
   }
 
 /**
  * Create a new booking.
  *
- * Canonical booking-number logic:
- *   - booking_number (BTB-YYYY-NNNNN) is DERIVED from the DB primary key
- *     (booking_id) by BookingNumberService — the single canonical
- *     customer/admin-facing identifier. It is deterministic, sequential,
- *     unique, and safe under concurrent creation (no MAX+1 race).
- *   - booking_reference is a legacy alias that mirrors booking_number for
- *     new bookings so existing tracking/email/WhatsApp links stay uniform.
+ * Canonical reference logic:
+ *   - enquiry-originated bookings copy the enquiry's serial reference_code
+ *     (BTB-{enquiry_id}) verbatim; no second id is minted.
+ *   - standalone bookings use BTB-{booking_id} from the same namespace.
+ *   - booking_number, booking_reference and reference_code all hold that one
+ *     identical string so tracking, admin, invoices and the ledger agree.
  *
  * NOTIFICATION
  * ------------
@@ -122,15 +125,28 @@ async createBooking(input) {
 const bookingResult = await prisma.$transaction(async (tx) => {
       const booking = await this.bookingRepo.create(input, tx);
 
-      // Derive the canonical booking number from the DB-assigned PK, then
-      // persist it atomically inside the SAME transaction. booking_reference
-      // mirrors booking_number for new bookings (legacy alias).
-      const { buildBookingNumber } = require('./BookingNumberService');
-      const canonicalNumber = buildBookingNumber(booking.booking_id, new Date());
+      // Derive the canonical serial reference from the DB-assigned PK, then
+      // persist it atomically inside the SAME transaction.
+      //
+      // SINGLE-ID RULE: when this booking originates from an enquiry, the
+      // enquiry's reference_code is copied VERBATIM (input.reference_code) —
+      // no second Booking ID is ever minted, and booking_reference aliases
+      // that same code. Standalone bookings receive BTB-{booking_id} from the
+      // same namespace so every booking is trackable by /track.
+      const providedReference = input.reference_code || input.enquiry_reference_code || null;
+      const canonicalNumber = providedReference
+        ? normalizeReferenceCode(providedReference) || String(providedReference).trim().toUpperCase()
+        : buildSerialReferenceCode(booking.booking_id);
+      const singleReferenceCode = canonicalNumber;
 
       await this.bookingRepo.update(
         booking.booking_id,
-        { booking_number: canonicalNumber, booking_reference: canonicalNumber },
+        {
+          booking_number: canonicalNumber,
+          booking_reference: singleReferenceCode,
+          reference_code: singleReferenceCode,
+          ...(input.enquiry_id != null ? { enquiry_id: Number(input.enquiry_id) } : {}),
+        },
         tx
       );
 
@@ -151,6 +167,65 @@ const bookingResult = await prisma.$transaction(async (tx) => {
           status_description: 'Enquiry submitted, awaiting review and quotation',
         },
       });
+
+      // ── Auto-link Client for online portal bookings ─────────────────────
+      // For bookings from online portal (user_id is a customer), find or create
+      // the Client record by normalized mobile so all portal activity appears
+      // in the client's unified history.
+      if (input.user_id && !input.confirmation_source) {
+        // Try to get mobile from user or input
+        let customerMobile = null;
+        let customerName = null;
+        let customerEmail = null;
+
+        // Check if mobile is provided in input snapshots
+        if (input.mobile_snapshot) {
+          customerMobile = input.mobile_snapshot;
+        } else if (input.customer_mobile) {
+          customerMobile = input.customer_mobile;
+        } else {
+          // Fetch from user record. Custom transaction clients used by unit
+          // tests may not expose `user`; production Prisma always does.
+          const user =
+            tx.user && typeof tx.user.findUnique === 'function'
+              ? await tx.user.findUnique({
+                  where: { user_id: input.user_id },
+                  select: { phone: true, first_name: true, last_name: true, email: true },
+                })
+              : null;
+          if (user) {
+            customerMobile = user.phone;
+            customerName = [user.first_name, user.last_name].filter(Boolean).join(' ') || null;
+            customerEmail = user.email || null;
+          }
+        }
+
+        if (customerMobile) {
+          const normalizedMobile = this.clientService.normalizeMobile(customerMobile);
+          if (normalizedMobile) {
+            const clientData = {
+              company_name: customerName || input.company_name || 'Online Customer',
+              contact_person: customerName || null,
+              email: customerEmail || input.email || null,
+            };
+            const client = await this.clientService.findOrCreateByPhone(
+              normalizedMobile,
+              clientData,
+              'ONLINE_PORTAL',
+              tx
+            );
+            // Direct canonical link. Trips provisioned later inherit this
+            // client_id through TripProvisioningService and the backfill.
+            await tx.booking.update({
+              where: { booking_id: booking.booking_id },
+              data: {
+                client_id: client.client_id,
+                ...(input.mobile_snapshot ? {} : { mobile_snapshot: normalizedMobile }),
+              },
+            });
+          }
+        }
+      }
 
       // ── PHASE 7: the customer bill ────────────────────────────────────
       // A booking that arrives ALREADY quote-accepted has a committed
@@ -217,7 +292,9 @@ const bookingResult = await prisma.$transaction(async (tx) => {
       return {
         ...booking,
         booking_number: canonicalNumber,
-        booking_reference: canonicalNumber,
+        booking_reference: singleReferenceCode,
+        reference_code: singleReferenceCode,
+        enquiry_id: input.enquiry_id != null ? Number(input.enquiry_id) : null,
         invoice_number: invoiceNumber,
       };
     });
@@ -788,6 +865,30 @@ const bookingResult = await prisma.$transaction(async (tx) => {
     // the Vehicle Hire workflow and operational lifecycle.
     await this.tripProvisioningService.ensureTripForBooking(bookingId);
 
+    // Ensure the ONE idempotent confirmed-booking ledger entry (unique
+    // upsert keyed by booking-confirmed:<booking_id>). The transaction
+    // above has committed, so this runs on the root client — never nested
+    // inside another $transaction.
+    if (!result.alreadyAccepted) {
+      try {
+        await ensureBookingConfirmedLedger({
+          prisma,
+          booking: {
+            booking_id: bookingId,
+            booking_number: existing.booking_number || existing.booking_reference || null,
+            booking_reference: existing.booking_reference || null,
+            reference_code: existing.reference_code || existing.booking_reference || null,
+            final_price: finalPrice,
+          },
+          amount: finalPrice,
+        });
+      } catch (ledgerErr) {
+        // A ledger failure must never turn a successful acceptance into a
+        // customer-facing error; the idempotency key lets any retry repair it.
+        console.error('Booking confirmed ledger failed:', ledgerErr.message);
+      }
+    }
+
     if (result.alreadyAccepted) {
       return {
         ok: true,
@@ -1130,8 +1231,8 @@ const bookingResult = await prisma.$transaction(async (tx) => {
     if (!reference) throw new ValidationError('reference is required');
 
     // Normalize the identifier (trim + uppercase) and look it up by the
-    // CANONICAL booking_number (BTB-YYYY-NNNNN) OR the legacy booking_reference
-    // alias. This keeps tracking working for both new canonical numbers and
+    // CANONICAL booking_number (BTB-XXXXX) OR the legacy booking_reference
+    // alias. This keeps tracking working for both new short numbers and
 // pre-existing random references (backward compatibility).
     const { normalizeBookingIdentifier } = require('./BookingNumberService');
     const identifier = normalizeBookingIdentifier(reference);
@@ -1807,7 +1908,7 @@ const bookingResult = await prisma.$transaction(async (tx) => {
    * Get a booking by its CANONICAL booking_number OR legacy booking_reference
    * alias, with full relations, flattened for the admin read-only detail page.
    *
-   * @param {string} identifier - canonical booking_number (BTB-YYYY-NNNNN) or legacy reference
+   * @param {string} identifier - canonical booking_number (BTB-XXXXX) or legacy reference
    * @returns {Promise<Object>} flattened booking
    */
   async getBookingByIdentifier(identifier) {

@@ -15,9 +15,11 @@ class AuditLogService {
   /**
    * Create an audit log entry.
    * @param {Object} auditData
+   * @param {Object} [tx] - Optional Prisma transaction client, so the audit
+   *   row commits or rolls back with the change it describes.
    * @returns {Promise<Object>}
    */
-  async log(auditData) {
+  async log(auditData, tx = null) {
     const {
       user_id,
       user_role,
@@ -46,7 +48,7 @@ class AuditLogService {
       reason: reason || null,
       ip_address: ip_address || null,
       user_agent: user_agent || null,
-    });
+    }, tx);
   }
 
   /**

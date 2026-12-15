@@ -36,6 +36,9 @@ export default function GlobalSearch({
   // Global keyboard shortcut + escape.
   useEffect(() => {
     const handler = (e) => {
+      const target = e.target;
+      const tagName = target?.tagName?.toUpperCase();
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tagName)) return;
       if ((e.metaKey || e.ctrlKey) && String(e.key).toLowerCase() === 'k') {
         e.preventDefault();
         setOpen(true);

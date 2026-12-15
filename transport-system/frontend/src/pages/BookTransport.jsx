@@ -1,9 +1,16 @@
 import { useState, useContext, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { GoogleMap, Marker, DirectionsRenderer, StandaloneSearchBox } from '@react-google-maps/api';
+import { GoogleMap, Marker, DirectionsRenderer } from '@react-google-maps/api';
+import { ArrowUpDown } from 'lucide-react';
 // The Maps script is configured in exactly one module (see the file header for
 // the crash this prevents). Every page and component shares those options.
 import { useGoogleMapsApi } from '../services/googleMapsLoader';
+import LocationSearchInput from '../components/LocationSearchInput';
+import {
+  LOCATION_SEARCH_HUBS,
+  searchLocationHubs,
+  findHubByTitle,
+} from '../data/locationSearchHubs';
 import { AuthContext } from '../contexts/AuthContext';
 import { bookingAPI, mapsAPI } from '../services/api';
 // Enquiry intake: "Submit Booking" now creates a pre-booking enquiry instead
@@ -472,7 +479,8 @@ function BookTransport({
     saveDraftDebounced(formData);
   }, [formData, saveDraftDebounced]);
 
-  // Sync pickup/drop location strings from URL params into form state.
+  // Sync pickup/drop location strings from URL params into form state,
+  // and resolve them to hub coordinates if they match a known Bihar hub title.
   useEffect(() => {
     setFormData((prev) => {
       const next = { ...prev };
@@ -484,6 +492,36 @@ function BookTransport({
       }
       return next;
     });
+
+    // Resolve hub coordinates from string labels on initial mount.
+    // pickupLocation / dropLocation start as null — NEVER mutate state
+    // directly (that throws "Cannot set properties of null"). Always build a
+    // fresh location object and write it through the setter.
+    if (pickupFromUrl && !pickupLocation?.lat) {
+      const hub = findHubByTitle(pickupFromUrl);
+      if (hub?.lat != null && hub?.lng != null) {
+        setPickupLocation({
+          lat: hub.lat,
+          lng: hub.lng,
+          address: hub.title,
+          name: hub.title,
+        });
+      }
+    }
+    if (dropFromUrl && !dropLocation?.lat) {
+      const hub = findHubByTitle(dropFromUrl);
+      if (hub?.lat != null && hub?.lng != null) {
+        setDropLocation({
+          lat: hub.lat,
+          lng: hub.lng,
+          address: hub.title,
+          name: hub.title,
+        });
+      }
+    }
+    // Intentionally keyed on the URL labels only: once coordinates resolve,
+    // the state-object deps would re-run this effect on every maps update.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pickupFromUrl, dropFromUrl]);
 
   // ─── Vehicle Selector Carousel ────────────────────────────────────────
@@ -609,6 +647,9 @@ function BookTransport({
   // Falls back to client-side Google Maps Directions API when the backend
   // is unavailable but a client API key exists.
   const calculateRoute = useCallback(async () => {
+    // Guard: ensure pickup/drop strings are valid before proceeding
+    if (!formData.pickup_location?.trim() || !formData.drop_location?.trim()) return;
+
     if (!pickupLocation?.lat || !dropLocation?.lat) return;
 
     // Check for same location
@@ -633,8 +674,41 @@ function BookTransport({
       return;
     }
 
-    setRouteStatus('calculating');
-    setRouteError('');
+    // ─── Bihar Hub distance lookup FIRST ───────────────────────────────────
+    // Populates distance/fare immediately even before Google Maps finishes loading.
+    const pickupHub = findHubByTitle(formData.pickup_location);
+    const dropHub = findHubByTitle(formData.drop_location);
+    let hasHubData = false;
+    if (
+      pickupHub?.distanceFromPatnaKm != null &&
+      dropHub?.distanceFromPatnaKm != null &&
+      pickupHub.distanceFromPatnaKm !== dropHub.distanceFromPatnaKm
+    ) {
+      const hubDistKm = Math.abs(pickupHub.distanceFromPatnaKm - dropHub.distanceFromPatnaKm);
+      const vehicle = getVehicleById(formData.vehicle_type_required);
+      const rate = vehicle?.price || 50;
+      const baseCharge = vehicle?.baseCharge || 0;
+      const estPrice = Math.round(hubDistKm * rate + baseCharge);
+      const hubData = {
+        distanceKm: hubDistKm,
+        duration: '—',
+        price: estPrice,
+        rate,
+        rateMin: vehicle?.priceMin || 45,
+        rateMax: vehicle?.priceMax || 55,
+        isHubEstimate: true,
+      };
+      setRouteData(hubData);
+      setRouteStatus('success');
+      setRouteError('');
+      setCachedRoute(cacheKey, hubData);
+      hasHubData = true;
+    }
+
+    if (!hasHubData) {
+      setRouteStatus('calculating');
+      setRouteError('');
+    }
 
     try {
       // Try backend API first (keeps Google API key server-side)
@@ -668,27 +742,31 @@ function BookTransport({
         setCachedRoute(cacheKey, data);
 
         // Also try to get directions for the map (client-side, if API key available)
-        if (hasApiKey && isLoaded) {
-          const directionsService = new window.google.maps.DirectionsService();
-          directionsService.route(
-            {
-              origin: { lat: pickupLocation.lat, lng: pickupLocation.lng },
-              destination: { lat: dropLocation.lat, lng: dropLocation.lng },
-              travelMode: window.google.maps.TravelMode.DRIVING,
-            },
-            (result, status) => {
-              if (status === window.google.maps.DirectionsStatus.OK) {
-                setDirections(result);
+        if (typeof window !== 'undefined' && window.google?.maps?.DirectionsService && hasApiKey && isLoaded) {
+          try {
+            const directionsService = new window.google.maps.DirectionsService();
+            directionsService.route(
+              {
+                origin: { lat: pickupLocation.lat, lng: pickupLocation.lng },
+                destination: { lat: dropLocation.lat, lng: dropLocation.lng },
+                travelMode: window.google.maps.TravelMode.DRIVING,
+              },
+              (result, status) => {
+                if (status === window.google.maps.DirectionsStatus.OK) {
+                  setDirections(result);
+                }
               }
-            }
-          );
+            );
+          } catch (e) {
+            // Ignore — Maps may not be fully initialized
+          }
         }
       } else {
         throw new Error(response.data.message || 'Failed to calculate route');
       }
     } catch (err) {
       // Fallback: try client-side Google Maps if API key is available
-      if (hasApiKey && isLoaded) {
+      if (typeof window !== 'undefined' && window.google?.maps?.DistanceMatrixService && hasApiKey && isLoaded) {
         try {
           const service = new window.google.maps.DistanceMatrixService();
           const results = await new Promise((resolve, reject) => {
@@ -728,17 +806,20 @@ function BookTransport({
             throw new Error('Unable to calculate distance');
           }
         } catch (fallbackErr) {
-          setRouteStatus('error');
-          setRouteError('Unable to calculate route. Please verify your locations.');
-          setRouteData(null);
+          // Hub fallback already ran above — only show error if no hub data
+          if (!routeData) {
+            setRouteStatus('error');
+            setRouteError('Unable to calculate route. Please verify your locations.');
+            setRouteData(null);
+          }
         }
-      } else {
+      } else if (!routeData) {
         setRouteStatus('error');
         setRouteError('Unable to calculate route. Please verify your locations.');
         setRouteData(null);
       }
     }
-  }, [pickupLocation, dropLocation, formData.vehicle_type_required, hasApiKey, isLoaded]);
+  }, [pickupLocation, dropLocation, formData.vehicle_type_required, formData.pickup_location, formData.drop_location, hasApiKey, isLoaded]);
 
   // Auto-calculate route when both locations are selected
   useEffect(() => {
@@ -905,6 +986,37 @@ function BookTransport({
     setTouchedFields(prev => (prev[name] ? prev : { ...prev, [name]: true }));
   };
 
+  // Swap pickup and drop locations, recalculating route/distance/fare.
+  const handleSwapLocations = useCallback(() => {
+    const { pickup_location: fromPickup, drop_location: fromDrop } = formData;
+    const fromPickupLoc = pickupLocation;
+    const fromDropLoc = dropLocation;
+    const fromPickupStruct = pickupStructured;
+    const fromDropStruct = dropStructured;
+
+    // Swap structured locations
+    setPickupLocation(fromDropLoc ? { lat: fromDropLoc.lat, lng: fromDropLoc.lng, address: fromDropLoc.address, name: fromDropLoc.name } : null);
+    setDropLocation(fromPickupLoc ? { lat: fromPickupLoc.lat, lng: fromPickupLoc.lng, address: fromPickupLoc.address, name: fromPickupLoc.name } : null);
+    setPickupStructured(fromDropStruct ? { ...fromDropStruct } : null);
+    setDropStructured(fromPickupStruct ? { ...fromPickupStruct } : null);
+
+    // Swap form data fields
+    setFormData(prev => ({
+      ...prev,
+      pickup_location: fromDrop,
+      pickup_address: prev.drop_address,
+      pickup_city: prev.drop_city,
+      drop_location: fromPickup,
+      drop_address: prev.pickup_address,
+      drop_city: prev.pickup_city,
+    }));
+
+    // Reset route status to trigger recalculation
+    setRouteStatus('idle');
+    setRouteData(null);
+    setRouteError('');
+  }, [dropLocation, dropStructured, formData, pickupLocation, pickupStructured]);
+
   // ─── Voice search (browser Web Speech API) ────────────────────────────
   // The transcript is written into the real input node exactly as if the
   // customer had typed it, so the EXISTING Google Places autocomplete queries
@@ -949,7 +1061,7 @@ function BookTransport({
   // fields (pickup, drop, material, special instructions) so the listening
   // and error experience can never drift between them. `size="sm"` is used
   // inside the taller inputs/textarea.
-  const renderVoiceButton = (field, { ariaLabel, size = 'md' } = {}) => {
+  const renderVoiceButton = (field, { ariaLabel, size = 'md', absolute = true } = {}) => {
     if (!voiceSupported) return null;
     const isListening = listeningField === field;
     const isOtherFieldListening = !!listeningField && listeningField !== field;
@@ -964,7 +1076,7 @@ function BookTransport({
         aria-label={ariaLabel}
         title={isListening ? 'Stop listening' : 'Search by voice'}
         aria-pressed={isListening}
-        className={`absolute right-1 top-1/2 flex ${box} -translate-y-1/2 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-40 ${
+        className={`${absolute ? 'absolute right-1 top-1/2 -translate-y-1/2' : 'relative btb-compact-action'} flex ${box} items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-40 ${
           isListening
             ? 'bg-red-50 text-red-600'
             : 'text-slate-400 hover:bg-slate-100 hover:text-slate-700'
@@ -1784,83 +1896,82 @@ function BookTransport({
     onLoad,
     onPlacesChanged
   }) => {
-    const isListening = listeningField === field;
-    const isOtherFieldListening = !!listeningField && listeningField !== field;
-    // Only the field the user actually spoke into shows the message — the
-    // message string itself is shared by the hook.
-    const fieldMessage =
-      isListening || voiceMessageField !== field ? null : voiceMessage;
+    // Shared LocationSearchInput component: instant Bihar hub suggestions
+    // (Source B) + live Google Places (New) predictions below a "MORE
+    // LOCATIONS" divider. Voice mic button and status slot are passed through.
+    const handleLocationChange = (nextValue) => {
+      setFormData(prev => ({ ...prev, [field]: nextValue }));
+    };
 
-    const input = (
-      <input
-        id={field}
-        ref={(node) => {
-          voiceFieldRefs.current[field] = node;
-        }}
-        type="text"
-        name={field}
-        value={value}
-        onChange={handleChange}
-        onBlur={handleBlur}
-        placeholder={placeholder}
-        autoComplete="off"
-        className={`h-14 w-full rounded-xl border bg-white pl-11 ${selected || voiceSupported ? 'pr-24' : 'pr-10'} text-[15px] font-medium text-slate-900 outline-none transition placeholder:font-normal placeholder:text-slate-400 focus:ring-4 ${
-          error
-            ? 'border-red-300 focus:border-red-400 focus:ring-red-100'
-            : selected
-              ? 'border-emerald-300 focus:border-amber-400 focus:ring-amber-100'
-              : 'border-slate-200 hover:border-slate-300 focus:border-amber-400 focus:ring-amber-100'
-        }`}
-        aria-invalid={!!error}
-        aria-describedby={error ? `${field}-error` : undefined}
-        required
-      />
-    );
+    const handleLocationSelect = (selection) => {
+      if (!selection) return;
+      const locationValue = selection.label;
+      const isPickup = field === 'pickup_location';
+
+      if (isPickup) {
+        setPickupLocation(selection.lat != null ? { lat: selection.lat, lng: selection.lng, address: selection.label, name: selection.label } : null);
+        setPickupStructured(selection.lat != null ? { lat: selection.lat, lng: selection.lng, formatted_address: selection.label, name: selection.label } : null);
+        setFormData(prev => ({
+          ...prev,
+          pickup_location: locationValue,
+          pickup_address: selection.label,
+          pickup_city: selection.city || prev.pickup_city,
+          pickup_lat: selection.lat,
+          pickup_lng: selection.lng,
+        }));
+      } else {
+        setDropLocation(selection.lat != null ? { lat: selection.lat, lng: selection.lng, address: selection.label, name: selection.label } : null);
+        setDropStructured(selection.lat != null ? { lat: selection.lat, lng: selection.lng, formatted_address: selection.label, name: selection.label } : null);
+        setFormData(prev => ({
+          ...prev,
+          drop_location: locationValue,
+          drop_address: selection.label,
+          drop_city: selection.city || prev.drop_city,
+          drop_lat: selection.lat,
+          drop_lng: selection.lng,
+        }));
+      }
+      setRouteError('');
+    };
 
     return (
       <div className="relative">
-        {hasApiKey && isLoaded ? (
-          <StandaloneSearchBox onLoad={onLoad} onPlacesChanged={onPlacesChanged}>
-            {input}
-          </StandaloneSearchBox>
-        ) : (
-          input
-        )}
-        <span
-          className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
-          aria-hidden="true"
-        >
-          <svg className="h-[18px] w-[18px]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth={1.8}
-              d="M12 21s7-5.1 7-11a7 7 0 10-14 0c0 5.9 7 11 7 11z"
-            />
-            <circle cx="12" cy="10" r="2.3" fill="currentColor" stroke="none" />
-          </svg>
-        </span>
-        {selected && (
-          <span
-            className={`pointer-events-none absolute top-1/2 flex -translate-y-1/2 items-center justify-center rounded-full bg-emerald-50 text-emerald-600 ${voiceSupported ? 'right-14' : 'right-3.5'}`}
-            aria-label="Location selected"
-          >
-            <svg className="h-[18px] w-[18px]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 12l4 4L19 6" />
-            </svg>
-          </span>
-        )}
-
-        {/* Voice search. Rendered only where the Web Speech API exists, so nobody
-            is ever offered a dead button. Sits inside the field to the right of
-            the text, and is always a real <button type="button"> so it can never
-            submit the booking form. */}
-        {renderVoiceButton(field, {
-          ariaLabel: `Search ${field === 'pickup_location' ? 'pickup' : 'drop'} location by voice`
-        })}
-
-        {/* Listening preview / inline status, shared with the shipment fields. */}
-        {renderVoiceStatus(field)}
+        <LocationSearchInput
+          id={field}
+          label={field === 'pickup_location' ? 'Pickup' : 'Drop'}
+          placeholder={placeholder}
+          value={value}
+          onChange={handleLocationChange}
+          onSelect={handleLocationSelect}
+          inputRef={null}
+          hasMic={voiceSupported}
+          micSlot={
+            <>
+              {/* LocationSearchInput draws the leading map pin and owns the
+                  right-side action rail; these controls simply sit in it. */}
+              {selected && (
+                <span
+                  className="pointer-events-none flex h-5 w-5 items-center justify-center rounded-full bg-emerald-50 text-emerald-600"
+                  aria-label="Location selected"
+                >
+                  <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 12l4 4L19 6" />
+                  </svg>
+                </span>
+              )}
+              {/* Voice search button — real <button type="button"> so it never submits the form */}
+              {renderVoiceButton(field, {
+                ariaLabel: `Search ${field === 'pickup_location' ? 'pickup' : 'drop'} location by voice`,
+                size: 'sm',
+                absolute: false
+              })}
+            </>
+          }
+          statusSlot={<>{renderVoiceStatus(field)}</>}
+          disabled={false}
+          required
+          error={!!error}
+        />
       </div>
     );
   };
@@ -2432,22 +2543,16 @@ function BookTransport({
                         )}
                       </div>
 
-                      {/* Journey connector */}
-                      <div className="relative flex h-7 items-center pl-1.5" aria-hidden="true">
-                        <svg
-                          className="h-4 w-4 text-amber-400"
-                          fill="none"
-                          stroke="currentColor"
-                          viewBox="0 0 24 24"
-                        >
-                          <path
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            strokeWidth={2.5}
-                            d="M12 5v14m0 0l-5-5m5 5l5-5"
-                          />
-                        </svg>
-                      </div>
+                      {/* Journey connector with Swap button */}
+                      <button
+                        type="button"
+                        onClick={handleSwapLocations}
+                        disabled={!(pickupLocation?.lat && dropLocation?.lat)}
+                        className="w-8 h-8 rounded-full border border-slate-200 bg-white shadow-sm hover:border-amber-400 hover:text-amber-600 flex items-center justify-center transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                        aria-label="Swap pickup and drop locations"
+                      >
+                        <ArrowUpDown className="h-4 w-4 shrink-0" />
+                      </button>
 
                       <div className="relative min-w-0">
                         <div className="mb-1.5 flex items-center gap-2">
@@ -2663,6 +2768,16 @@ function BookTransport({
                             {routeResolved ? fareDisplay : '—'}
                           </span>
                         </div>
+                        {routeResolved && routeData && (
+                          <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-2.5">
+                            <p className="text-[11px] font-medium text-emerald-700 flex items-center gap-1.5">
+                              <svg className="h-3 w-3 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 12l4 4L19 6" />
+                              </svg>
+                              Route verified: {formatDistance(routeData.distanceKm)} · Est. {routeData.duration || '—'}
+                            </p>
+                          </div>
+                        )}
                       </div>
 
                       {/* CTA — subdued until the route is complete, but always

@@ -114,6 +114,9 @@ const ENQUIRY_ACCEPT_INPUT = {
   quote_status: 'ACCEPTED',
   confirmation_source: 'CUSTOMER',
   final_price: 13500,
+  // The single short id minted when the Enquiry was created.
+  reference_code: 'BTB-7K2QF',
+  enquiry_id: 8801,
 };
 
 /**
@@ -127,6 +130,11 @@ const ENQUIRY_ACCEPT_INPUT = {
 function makeFakeTx(calls) {
   return {
     delivery: { create: async () => ({}) },
+    user: {
+      // No snapshot-provided mobile, so createBooking() reads the account.
+      // Returning null keeps the optional Client-link block dormant.
+      findUnique: async () => null,
+    },
     booking: {
       findUnique: async () => ({ final_price: COMMITTED_BOOKING.final_price }),
     },
@@ -194,11 +202,12 @@ describe('Test 1: booking creation still works, unchanged', () => {
     const created = await service.createBooking(VALID_INPUT);
 
     assert.strictEqual(created.booking_id, 4242);
-    assert.strictEqual(created.booking_number, 'BTB-2026-04242');
-    assert.strictEqual(created.booking_reference, 'BTB-2026-04242');
+    assert.match(created.booking_number, /^BTB-\d+$/);
+    assert.strictEqual(created.booking_number, created.booking_reference);
+    assert.strictEqual(created.booking_number, created.reference_code);
   });
 
-  test('the enquiry → quote → accept path still creates the booking', async () => {
+  test('the enquiry → quote → accept path reuses the enquiry short id', async () => {
     const raised = [];
     prisma.$transaction = async (cb) => cb(makeFakeTx(raised));
 
@@ -206,6 +215,13 @@ describe('Test 1: booking creation still works, unchanged', () => {
     const created = await service.createBooking(ENQUIRY_ACCEPT_INPUT);
 
     assert.strictEqual(created.booking_id, 4242);
+    assert.strictEqual(
+      created.booking_number,
+      ENQUIRY_ACCEPT_INPUT.reference_code,
+      'confirmation never mints a second id'
+    );
+    assert.strictEqual(created.booking_reference, ENQUIRY_ACCEPT_INPUT.reference_code);
+    assert.strictEqual(created.reference_code, ENQUIRY_ACCEPT_INPUT.reference_code);
     assert.strictEqual(raised.length, 1, 'one invoice per accepted booking');
     assert.strictEqual(
       raised[0].invoice.final_price,

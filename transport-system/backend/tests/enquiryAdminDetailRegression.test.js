@@ -40,6 +40,7 @@ const {
   adminRelationSelect,
   customerRelationSelect,
   toAdminEnquiry,
+  toCustomerEnquiry,
 } = require('../dtos/EnquiryDTO');
 
 /* ========================================================================== */
@@ -186,6 +187,32 @@ test('an enquiry with a booking reports has_order and the booking', () => {
   const dto = toAdminEnquiry(e, []);
   assert.equal(dto.commercial.has_order, true);
   assert.equal(dto.booking.booking_number, 'BTB-2026-00055');
+});
+
+test('the CUSTOMER relation loads the booking, so Request ID and Booking ID stay unified', () => {
+  // The confirmation page renders `enquiry.booking.reference_code`. If the
+  // relation is not selected, Prisma never returns it and the page has to fall
+  // back to the enquiry id — which is exactly the drift this locks out.
+  assert.equal(customerRelationSelect.booking?.select?.reference_code, true);
+
+  const e = {
+    ...enquiryWithEveryOptionalRelationNull(),
+    enquiry_number: 'BTB-7K2QF',
+    reference_code: 'BTB-7K2QF',
+    booking_id: 55,
+    booking: {
+      booking_id: 55,
+      booking_number: 'BTB-7K2QF',
+      reference_code: 'BTB-7K2QF',
+      status: 'confirmed',
+    },
+  };
+
+  const dto = toCustomerEnquiry(e, []);
+  assert.equal(dto.reference_code, 'BTB-7K2QF');
+  assert.equal(dto.booking.reference_code, 'BTB-7K2QF');
+  assert.equal(dto.booking.booking_number, 'BTB-7K2QF');
+  assert.equal(dto.booking.status, 'confirmed');
 });
 
 /* ========================================================================== */

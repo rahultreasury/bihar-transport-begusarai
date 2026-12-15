@@ -172,3 +172,25 @@ export function buildCallUrl(profile) {
   const digits = (profile?.phoneDigits || '').replace(/\D/g, '');
   return digits ? `tel:+${digits}` : '';
 }
+
+/**
+ * The WhatsApp deep link for a CONFIRMED booking.
+ *
+ * The confirmation page has one job for support: get the customer's Booking ID
+ * in front of an agent without asking them to retype it. The message is
+ * therefore built here, from the same digits as every other support link, so
+ * the number and the prefilled text can never drift apart.
+ *
+ * @param {object} profile - server or fallback customer-care profile
+ * @param {string} bookingId - the unified lifecycle id
+ * @returns {string} an https://wa.me/… URL, or '' when no number is configured
+ */
+export function buildBookingUpdateWhatsAppUrl(profile, bookingId) {
+  const digits = (profile?.phoneDigits || '').replace(/\D/g, '');
+  if (!digits) return '';
+  const waDigits = digits.length === 10 ? `91${digits}` : digits;
+  const message = `Hi Bihar Transport, I need an update on my confirmed Booking ID: ${
+    bookingId || ''
+  }`.trim();
+  return `https://wa.me/${waDigits}?text=${encodeURIComponent(message)}`;
+}

@@ -8,6 +8,11 @@
 
 const { prisma } = require('../config/prisma');
 const { NotFoundError } = require('../utils/AppError');
+const {
+  TransactionDirection,
+  FinancialTransactionType,
+  PaymentStatus,
+} = require('../utils/prismaEnums');
 const { flattenBooking, flattenBookingAdminDetail, flattenBookingForDriver } = require('../utils/BookingMapper');
 
 /**
@@ -84,6 +89,17 @@ const ACTIONABLE_QUOTE_STATUSES = [
 /**
  * Shared Prisma `include` shape for fetching a booking with its relations.
  */
+const CARD_FILTER_STAGE_MAP = {
+  total: 'ALL',
+  active: 'ACTIVE_TRIPS',
+  vehiclePending: 'VEHICLE_HIRED',
+  inTransit: 'IN_TRANSIT',
+  delivered: 'DELIVERY',
+  podPending: 'POD',
+  completed: 'COMPLETED',
+  // outstanding, commission are handled specially in listBookings
+};
+
 const BookingInclude = {
   user: {
     select: {
@@ -181,8 +197,8 @@ class BookingRepository {
    * Create a new booking row.
    *
    * Canonical booking-number logic:
-   *   - The booking_number (BTB-YYYY-NNNNN) is DERIVED from the DB primary
-   *     key (booking_id) by BookingNumberService. It is the single canonical
+   *   - The booking_number (BTB-{serial}, e.g. BTB-2507) is DERIVED from the
+   *     DB primary key (booking_id) by BookingNumberService. It is the single canonical
    *     customer/admin-facing identifier. It is NEVER random and NEVER
    *     generated in the frontend.
    *   - booking_reference is kept as a legacy/backward-compatible alias. For
@@ -195,7 +211,7 @@ class BookingRepository {
    */
   async create(data, tx = null) {
     const client = tx || prisma;
-    // booking_number is required by the schema but the canonical BTB-YYYY-NNNNN
+    // booking_number is required by the schema but the canonical BTB-{serial}
     // is derived from the auto-increment PK after creation. Generate a temporary
     // unique placeholder here; BookingService.createBooking updates it atomically.
     const tempBookingNumber = data.booking_number || `TEMP-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -322,22 +338,29 @@ class BookingRepository {
   }
 
   /**
-   * Get a booking by its CANONICAL booking_number (BTB-YYYY-NNNNN) OR its
-   * legacy booking_reference alias. This is the single lookup used by
-   * admin read-only detail / assign pages and the public tracking page so
-   * the system never silently accepts unrelated identifier formats.
+   * Get a booking by its lifecycle reference code (BTB-{serial}), canonical
+   * booking_number, or legacy booking_reference alias. This is the single
+   * lookup used by admin read-only detail / assign pages and public tracking.
    *
-   * @param {string} identifier - canonical booking_number or legacy reference
+   * Accepts "BTB-2507", "btb-2507", "#BTB-2507" and the bare serial "2507".
+   *
+   * @param {string} identifier - lifecycle reference, canonical number or alias
    * @returns {Promise<Object|null>} booking with full relations
    */
   async findByIdentifier(identifier) {
     if (!identifier || typeof identifier !== 'string') return null;
-    const value = String(identifier).trim();
+    const raw = String(identifier).trim().replace(/^#+/, '').trim();
+    if (!raw) return null;
+    const value = /^\d+$/.test(raw) ? `BTB-${raw}` : raw.toUpperCase();
     return await prisma.booking.findFirst({
       where: {
         OR: [
           { booking_number: value },
           { booking_reference: value },
+          // Enquiry-origin bookings keep the enquiry's unified reference code.
+          // It is the ID shown on the enquiry, the quotation and the booking,
+          // so detail URLs must resolve it directly.
+          { reference_code: value },
         ],
       },
       include: BookingInclude,
@@ -386,6 +409,8 @@ class BookingRepository {
       'vehicle_id',
       'booking_reference',
       'booking_number',
+      'reference_code',
+      'enquiry_id',
       'driver_name_snapshot',
       'truck_number_snapshot',
       'partner_name_snapshot',
@@ -675,6 +700,26 @@ class BookingRepository {
       }
     }
 
+    // KPI card filter (cardFilter): maps to lifecycle stage(s) or financial
+    // predicates. cardFilter='outstanding' is resolved in two passes below
+    // (candidate fetch -> balanceDue computation -> filter), so it is NOT added
+    // to `where` here. Other card filters (commission, etc.) add their predicates
+    // directly to `where`.
+    if (filters.cardFilter) {
+      const cardStage = CARD_FILTER_STAGE_MAP[filters.cardFilter];
+      if (cardStage && cardStage !== 'ALL') {
+        const cardWhere = this.getStageWhere(cardStage);
+        if (Object.keys(cardWhere).length > 0) {
+          where.AND = where.AND ? [...where.AND, cardWhere] : [cardWhere];
+        }
+      }
+      if (filters.cardFilter === 'commission') {
+        where.AND = where.AND
+          ? [...where.AND, { commission_amount: { gt: 0 } }]
+          : [{ commission_amount: { gt: 0 } }];
+      }
+    }
+
     const sortField = filters.sort_by || 'created_at';
     const sortOrder = filters.sort_order === 'asc' ? 'asc' : 'desc';
     const allowedSortFields = ['created_at', 'pickup_date', 'final_price', 'status', 'booking_reference'];
@@ -685,26 +730,70 @@ class BookingRepository {
     const limit = Math.min(Number(filters.limit) || 20, 100);
     const skip = (page - 1) * limit;
 
+    // ── Resolve cardFilter=outstanding in two passes ────────────────────────
+    // 1. Fetch all booking ids matching `where` (archived, status, search, date,
+    //    stage etc.). 2. Compute actual balanceDue from FinancialTransaction
+    //    rows. 3. Keep ids with balanceDue > 0, then paginate over that subset.
+    let outstandingIds = null;
+    if (filters.cardFilter === 'outstanding') {
+      const candidates = await prisma.booking.findMany({
+        where,
+        select: { booking_id: true, final_price: true },
+      });
+      const ids = candidates.map((b) => b.booking_id);
+      const priceById = candidates.reduce(
+        (acc, b) => ({ ...acc, [b.booking_id]: Number(b.final_price || 0) }),
+        {}
+      );
+      const summaries = ids.length > 0 ? await this.computePaymentSummaries(ids) : new Map();
+      outstandingIds = ids.filter((id) => {
+        const totalPaid = Number(summaries.get(id)?.totalPaid || 0);
+        return Math.max(0, priceById[id] - totalPaid) > 0;
+      });
+    }
+
     const [bookings, total] = await Promise.all([
       prisma.booking.findMany({
-        where,
+        where: outstandingIds
+          ? { booking_id: { in: outstandingIds.slice(skip, skip + limit) } }
+          : where,
         include: BookingInclude,
         orderBy,
-        take: limit,
-        skip,
+        take: outstandingIds ? limit : undefined,
+        skip: outstandingIds ? 0 : skip,
       }),
-      prisma.booking.count({ where }),
+      outstandingIds ? Promise.resolve(outstandingIds.length) : prisma.booking.count({ where }),
     ]);
 
-    const data = bookings.map(flattenBooking);
+    // Enrich each booking item with paymentSummary, vehicleHire, podStatus
+    const idsToEnrich = outstandingIds ? outstandingIds : bookings.map((b) => b.booking_id);
+    const paymentSummaries = idsToEnrich.length > 0 ? await this.computePaymentSummaries(idsToEnrich) : new Map();
+    const vehicleHireSummaries = idsToEnrich.length > 0 ? await this.computeVehicleHireSummaries(idsToEnrich) : new Map();
+    const podStatusMap = idsToEnrich.length > 0 ? await this.computePodStatusMap(idsToEnrich) : new Map();
+
+    const data = bookings.map((booking) => {
+      const fp = Number(booking.final_price || 0);
+      const summary = paymentSummaries.get(booking.booking_id) || { totalPaid: 0 };
+      const vh = vehicleHireSummaries.get(booking.booking_id) || {};
+      const pod = podStatusMap.get(booking.booking_id) || false;
+
+      return {
+        ...flattenBooking(booking),
+        totalBilled: fp,
+        totalPaid: Number(summary.totalPaid || 0),
+        balanceDue: Math.max(0, fp - Number(summary.totalPaid || 0)),
+        ...(Object.keys(vh).length > 0 ? { vehicleHireSummary: vh } : {}),
+        podStatus: pod,
+      };
+    });
 
     return {
       data,
       pagination: {
         page,
         limit,
-        total,
-        pages: Math.ceil(total / limit) || 0,
+        total: outstandingIds ? outstandingIds.length : total,
+        pages: Math.ceil((outstandingIds ? outstandingIds.length : total) / limit) || 0,
       },
     };
   }
@@ -734,6 +823,7 @@ class BookingRepository {
 
     const stages = [
       'ALL',
+      'ACTIVE_TRIPS',
       'ENQUIRY',
       'QUOTATION',
       'ORDER_CONFIRMED',
@@ -762,18 +852,51 @@ class BookingRepository {
 
     const counts = {};
     results.forEach((r) => {
-      if (r.stage === 'VEHICLE_HIRED') counts.vehicleHired = r.count;
+      if (r.stage === 'VEHICLE_HIRED') counts.vehiclePending = r.count;
       else if (r.stage === 'POD') counts.podPending = r.count;
       else if (r.stage === 'DELIVERY') counts.delivered = r.count;
       else if (r.stage === 'ORDER_CONFIRMED') counts.confirmed = r.count;
-      else if (r.stage === 'ALL') counts.all = r.count;
+      else if (r.stage === 'ALL') counts.totalOrders = r.count;
       else if (r.stage === 'ENQUIRY') counts.enquiry = r.count;
       else if (r.stage === 'QUOTATION') counts.quotation = r.count;
       else if (r.stage === 'LOADING') counts.loading = r.count;
       else if (r.stage === 'DISPATCH') counts.dispatch = r.count;
-      else if (r.stage === 'TRANSIT') counts.transit = r.count;
+      else if (r.stage === 'TRANSIT') counts.inTransit = r.count;
       else if (r.stage === 'COMPLETED') counts.completed = r.count;
+      else if (r.stage === 'ACTIVE_TRIPS') counts.activeTrips = r.count;
     });
+
+    // Compute outstandingAmount using the exact same logic as listBookings
+    // when cardFilter=outstanding: balanceDue = final_price - totalPaid, where
+    // totalPaid is the sum of CUSTOMER_PAYMENT / CLIENT_PAYMENT transactions.
+    try {
+      const candidates = await prisma.booking.findMany({
+        where: baseWhere,
+        select: { booking_id: true, final_price: true },
+      });
+      const ids = candidates.map((b) => b.booking_id);
+      const priceById = candidates.reduce(
+        (acc, b) => ({ ...acc, [b.booking_id]: Number(b.final_price || 0) }),
+        {}
+      );
+      const summaries = ids.length > 0 ? await this.computePaymentSummaries(ids) : new Map();
+      let outstandingTotal = 0;
+      let outstandingCount = 0;
+      for (const id of ids) {
+        const totalPaid = Number(summaries.get(id)?.totalPaid || 0);
+        const balanceDue = Math.max(0, priceById[id] - totalPaid);
+        if (balanceDue > 0) {
+          outstandingTotal += balanceDue;
+          outstandingCount += 1;
+        }
+      }
+      counts.outstandingAmount = outstandingTotal;
+      counts.outstandingCount = outstandingCount;
+    } catch (err) {
+      console.error('Error computing outstandingAmount:', err.message);
+      counts.outstandingAmount = 0;
+      counts.outstandingCount = 0;
+    }
 
     return { counts };
   }
@@ -1261,6 +1384,132 @@ class BookingRepository {
         status: true,
       },
     });
+  }
+
+  /**
+   * Compute payment summaries for given booking ids.
+   * Returns Map<booking_id, { totalPaid: number }>.
+   */
+  async computePaymentSummaries(bookingIds) {
+    if (bookingIds.length === 0) return new Map();
+    const payments = await prisma.financialTransaction.findMany({
+      where: {
+        booking_id: { in: bookingIds },
+        transaction_type: {
+          in: [
+            FinancialTransactionType.CUSTOMER_PAYMENT,
+            FinancialTransactionType.CLIENT_PAYMENT,
+          ],
+        },
+        // Cash-in rows only. `direction` is the Prisma TransactionDirection
+        // enum (CREDIT/DEBIT); using a raw "IN" here made every admin booking
+        // list request fail with a Prisma validation error.
+        direction: TransactionDirection.CREDIT,
+        status: {
+          notIn: [PaymentStatus.CANCELLED, PaymentStatus.REFUNDED],
+        },
+      },
+      select: { booking_id: true, amount: true },
+    });
+    const map = new Map();
+    for (const p of payments) {
+      if (!map.has(p.booking_id)) map.set(p.booking_id, { totalPaid: 0 });
+      map.get(p.booking_id).totalPaid += Number(p.amount || 0);
+    }
+    for (const id of bookingIds) {
+      if (!map.has(id)) map.set(id, { totalPaid: 0 });
+    }
+    return map;
+  }
+
+  /**
+   * Compute vehicle-hire summaries for given booking ids.
+   * Returns Map<booking_id, { vehicle_number, driver_name, vendor_name,
+   * grossHireAmount, commissionAmount, netVendorPayable, hireStatus, tripNumber }>.
+   */
+  async computeVehicleHireSummaries(bookingIds) {
+    if (bookingIds.length === 0) return new Map();
+    const vehicleHires = await prisma.vehicleHire.findMany({
+      where: { booking_id: { in: bookingIds } },
+      select: {
+        hire_id: true,
+        gross_hire: true,
+        commission_amount: true,
+        net_vendor_payable: true,
+        status: true,
+        booking_id: true,
+        driver: { select: { driver_id: true, user: { select: { first_name: true, last_name: true } } } },
+        vendor: { select: { owner_id: true, owner_name: true, mobile: true } },
+        vehicle: { select: { vehicle_id: true, vehicle_number: true, vehicle_type: true } },
+        trip: { select: { trip_number: true, status: true } },
+      },
+    });
+    const map = new Map();
+    for (const vh of vehicleHires) {
+      const bid = vh.booking_id;
+      if (!bid) continue;
+      map.set(bid, {
+        vehicle_number: vh.vehicle?.vehicle_number || '—',
+        driver_name: vh.driver?.user?.first_name || vh.driver?.driver_name || '—',
+        vendor_name: vh.vendor?.owner_name || '—',
+        grossHireAmount: Number(vh.gross_hire || 0),
+        commissionAmount: Number(vh.commission_amount || 0),
+        netVendorPayable: Number(vh.net_vendor_payable || 0),
+        hireStatus: vh.status || 'ACTIVE',
+        tripNumber: vh.trip?.trip_number || '—',
+      });
+    }
+    for (const id of bookingIds) {
+      if (!map.has(id)) map.set(id, {
+        vehicle_number: '—',
+        driver_name: '—',
+        vendor_name: '—',
+        grossHireAmount: 0,
+        commissionAmount: 0,
+        netVendorPayable: 0,
+        hireStatus: 'NONE',
+        tripNumber: '—',
+      });
+    }
+    return map;
+  }
+
+  /**
+   * Compute pod status map for given booking ids.
+   * Returns Map<booking_id, boolean> - true if any linked trip has POD document.
+   */
+  async computePodStatusMap(bookingIds) {
+    if (bookingIds.length === 0) return new Map();
+    // Fetch trip IDs linked to these bookings
+    const trips = await prisma.trip.findMany({
+      where: { booking_id: { in: bookingIds } },
+      select: { trip_id: true, booking_id: true },
+    });
+    const tripIdToBooking = new Map();
+    const tripIds = trips.map((t) => {
+      tripIdToBooking.set(t.trip_id, t.booking_id);
+      return t.trip_id;
+    });
+
+    // Fetch TripDocuments with kind POD and verified status for these trips
+    const podDocs = await prisma.tripDocument.findMany({
+      where: {
+        trip_id: { in: tripIds },
+        document_type: 'POD',
+        document_status: 'VERIFIED',
+      },
+      select: { trip_id: true },
+    });
+
+    const result = new Map();
+    for (const id of bookingIds) {
+      result.set(id, false);
+    }
+    for (const doc of podDocs) {
+      const bookingId = tripIdToBooking.get(doc.trip_id);
+      if (bookingId) result.set(bookingId, true);
+    }
+    return result;
   }
 }
 

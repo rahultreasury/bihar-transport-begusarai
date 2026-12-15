@@ -33,24 +33,25 @@
  *   preview a total for UX; the server value is the one that is stored, returned
  *   and printed on the PDF.
  *
- * WHAT IS DELIBERATELY NOT INVENTED
- *   ⚠ GST / RCM ARITHMETIC IS "NOT SPECIFIED IN CLIENT DOCUMENT".
- *   The document's worked example (Freight 6000, GST 5%, Total Freight 6000,
- *   additional charge 3000, Total Billing Amount 9000) is CONSISTENT WITH GST
- *   being excluded from the billing total — 6000 + 3000 = 9000 — but the
- *   document never states the rule. We therefore:
- *     • STORE gst_type, gst_percentage and gst_amount faithfully
- *     • DISPLAY them on the quotation and the PDF
- *     • DO NOT add or subtract GST from any total
- *   Changing this requires written confirmation from the client, not a guess.
- *   See calculateTotals().
+ * GST ARITHMETIC
+ *   The Give Rate workflow has one explicit rule:
+ *     • RCM / Exempt — GST is disclosed on the quotation but is NOT added to
+ *       the amount Bihar Transport bills (the recipient pays it under RCM).
+ *     • Forward Charge (FCM) — GST is part of the total billing amount.
+ *   Additional-charge tax is always part of the total because it is billed by
+ *   the operator. Every figure is recomputed from persisted/validated inputs;
+ *   see calculateTotals().
  *
- * SEPARATION FROM OTHER FINANCIAL SYSTEMS — NON-NEGOTIABLE
- *   This service touches ONLY Enquiry + Quotation + Booking snapshot. It does
- *   not read or write TripFinancial, TripAdvance, TripSettlement, PartnerPayment,
- *   PartnerLedger or any customer-payment record. A quotation says WHAT WAS
- *   AGREED AND WHEN — it is not money received. Actual payment recording is a
- *   later phase and must never be folded in here.
+ * SEPARATION FROM OTHER FINANCIAL SYSTEMS
+ *   Save / Send / Download touch ONLY Enquiry + Quotation + Booking snapshot.
+ *   A quotation says WHAT WAS AGREED AND WHEN — it is not money received.
+ *
+ *   Confirm Order has exactly ONE narrow exception: it ensures the confirmed
+ *   booking has a single receivable memo in TripFinancial + FinancialTransaction,
+ *   keyed idempotently by booking_id. It is an ADJUSTMENT / PENDING entry, never
+ *   a CUSTOMER_PAYMENT, so it cannot inflate cash received. It does not touch
+ *   TripAdvance, TripSettlement, PartnerPayment, PartnerLedger, or any customer
+ *   payment allocation. Actual payment recording remains a later phase.
  *
  * EXISTING SECURITY IS PRESERVED, NOT WEAKENED
  *   • Save/Update/Send/Download are admin-only (protect + adminOnly at the route).
@@ -66,6 +67,8 @@ const { prisma } = require('../config/prisma');
 const { logger } = require('../utils/logger');
 const { ValidationError, NotFoundError, ConflictError } = require('../utils/AppError');
 const { assertTransition, shortestPath } = require('../utils/EnquiryStateMachine');
+const { ensureBookingConfirmedLedger } = require('./BookingLedgerService');
+const AutoBillingWhatsAppService = require('./AutoBillingWhatsAppService');
 
 /** Absolute rupee ceiling for anything the client types in. */
 const MAX_QUOTE_AMOUNT = 100_000_000;
@@ -77,8 +80,9 @@ const MAX_VALIDITY_DAYS = 3650;
 const MAX_MILESTONES = 50;
 const MAX_CHARGES = 100;
 
-const RATE_TYPES = new Set(['FIXED', 'PER_UNIT']);
+const RATE_TYPES = new Set(['FIXED', 'PER_UNIT', 'PER_KM', 'PER_TON']);
 const GST_TYPES = new Set(['RCM', 'FORWARD_CHARGE', 'EXEMPT']);
+const CHARGE_TAX_TYPES = new Set(['GST', 'NO_TAX']);
 const SCHEDULE_TYPES = new Set([
   'FULL_PAYMENT_IN_ADVANCE',
   'BOOKING_ADVANCE_BALANCE',
@@ -100,6 +104,25 @@ const SCHEDULE_LABELS = {
 function round2(n) {
   if (!Number.isFinite(n)) return 0;
   return Math.round((n + Number.EPSILON) * 100) / 100;
+}
+
+/**
+ * Convert the enquiry's persisted weight into tonnes for a PER_TON rate.
+ * Storage is unit-aware (`weight` + `weight_unit`), so the conversion belongs
+ * here rather than in the browser. Falls back to quantity when the enquiry
+ * recorded a tonnage there and left weight blank.
+ */
+function weightInTons({ weight, weight_unit, quantity, quantity_unit }) {
+  const unit = String(weight_unit || quantity_unit || 'kg').trim().toLowerCase();
+  const raw = Number(weight ?? quantity);
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+
+  if (['ton', 'tons', 'tonne', 'tonnes', 't'].includes(unit)) return round2(raw);
+  if (['kg', 'kgs', 'kilogram', 'kilograms'].includes(unit)) return round2(raw / 1000);
+  if (['quintal', 'quintals', 'qtl'].includes(unit)) return round2(raw / 10);
+  // Unknown unit: treat as tonnes only when the caller explicitly chose a
+  // ton-like label; otherwise there is no trustworthy basis for a per-ton rate.
+  return 0;
 }
 
 /** Parse a number strictly. Returns null when absent/unparseable. */
@@ -147,6 +170,7 @@ class QuotationService {
     // Injected so tests can prove Confirm Order reuses the EXISTING, already
     // secured acceptance path instead of a second order-creation mechanism.
     this.enquiryService = deps.enquiryService || null;
+    this.autoBilling = deps.autoBilling || new AutoBillingWhatsAppService({ prisma });
   }
 
   // =========================================================================
@@ -160,10 +184,10 @@ class QuotationService {
    * `total` is IGNORED from the caller — it is always rate × quantity.
    *
    * @param {Array<object>} input
-   * @returns {{charges: Array, total: number}}
+   * @returns {{charges: Array, total: number, tax: number}}
    */
   static normaliseCharges(input) {
-    if (input === null || input === undefined) return { charges: [], total: 0 };
+    if (input === null || input === undefined) return { charges: [], total: 0, tax: 0 };
     if (!Array.isArray(input)) {
       throw new ValidationError({ message: 'additional_charges must be an array' });
     }
@@ -195,18 +219,42 @@ class QuotationService {
       // string "2 Days" inside a numeric field.
       const quantity_unit = optionalString(row.quantity_unit, `additional_charges[${index}].quantity_unit`, 30);
 
+      // Per-line tax: the browser may send GST/NO_TAX and a rate. Anything
+      // unset is NO_TAX, which keeps historical callers (which only sent an
+      // aggregate tax) exactly as they were.
+      const tax_type = row.tax_type
+        ? requireEnum(row.tax_type, CHARGE_TAX_TYPES, `additional_charges[${index}].tax_type`)
+        : 'NO_TAX';
+      const tax_rate = tax_type === 'GST'
+        ? num(row.tax_rate, `additional_charges[${index}].tax_rate`, { min: 0, max: 100 })
+        : null;
+      if (tax_type === 'GST' && tax_rate === null) {
+        throw new ValidationError({
+          message: `additional_charges[${index}].tax_rate is required when tax_type is GST`,
+        });
+      }
+
+      const lineTotal = round2(rate * quantity);
+      const tax_amount = tax_type === 'GST'
+        ? Math.round((lineTotal * tax_rate) / 100)
+        : 0;
+
       return {
         charges_name,
         rate: round2(rate),
         quantity: round2(quantity),
         quantity_unit,
-        total: round2(rate * quantity), // server-authoritative
+        tax_type,
+        tax_rate,
+        tax_amount,
+        total: lineTotal, // server-authoritative, pre-tax
         sort_order: index,
       };
     });
 
     const total = round2(charges.reduce((sum, c) => sum + c.total, 0));
-    return { charges, total };
+    const tax = round2(charges.reduce((sum, c) => sum + c.tax_amount, 0));
+    return { charges, total, tax };
   }
 
   /**
@@ -420,36 +468,44 @@ class QuotationService {
   /**
    * The canonical money calculation.
    *
-   *   total_freight            = freight
-   *   total_additional_charges = Σ (rate × quantity)
-   *   total_billing_amount     = total_freight + total_additional_charges
-   *                               + additional_charges_tax
+   *   total_freight            = freight (rate × distance / weight for PER_KM
+   *                              and PER_TON; already resolved by the caller)
+   *   total_additional_charges = Σ (rate × quantity)       [pre-tax]
+   *   additional_charges_tax   = Σ line tax                 [per-line GST]
+   *   gst_amount               = round(total_freight × gst_percentage / 100)
    *
-   * GST IS DELIBERATELY EXCLUDED — see the file header. gst_amount is computed
-   * and stored for display only.
+   * GST INCLUSION RULE (client document §2):
+   *   • RCM / Exempt → GST is disclosed on the quotation but is NOT added to
+   *     the amount Bihar Transport bills (the recipient pays it under RCM).
+   *   • Forward Charge (FCM) → GST is part of the total billing amount.
+   *
+   * Additional-charge tax is always part of the billed total, because it is
+   * charged by the operator on the customer's bill.
    */
   static calculateTotals({ freight, chargesTotal, additionalChargesTax, gstPercentage, gstType }) {
     const total_freight = round2(freight);
     const total_additional_charges = round2(chargesTotal || 0);
     const tax = round2(additionalChargesTax || 0);
 
-    // GST amount is recorded for the customer's information. Under RCM the
-    // liability sits with the recipient, and the client's own example excludes
-    // it from the billing amount. The ARITHMETIC is not specified by the
-    // document, so GST never silently changes a total.
-    const gst = round2(
-      gstType && gstPercentage !== null && gstPercentage !== undefined
-        ? (total_freight * gstPercentage) / 100
-        : 0,
-    );
+    // The Give Rate formula rounds GST to the whole rupee. Keeping the same
+    // rounding on both sides means the browser preview and the persisted
+    // total can never differ by a paisa.
+    const gst =
+      gstType && gstType !== 'EXEMPT' && gstPercentage !== null && gstPercentage !== undefined
+        ? Math.round((total_freight * gstPercentage) / 100)
+        : 0;
 
-    const total_billing_amount = round2(total_freight + total_additional_charges + tax);
+    const gstAddedToTotal = gstType === 'FORWARD_CHARGE' ? gst : 0;
+    const total_billing_amount = round2(
+      total_freight + gstAddedToTotal + total_additional_charges + tax,
+    );
 
     return {
       total_freight,
       total_additional_charges,
       additional_charges_tax: tax,
       gst_amount: gst,
+      gst_added_to_total: gstAddedToTotal,
       total_billing_amount,
     };
   }
@@ -459,15 +515,24 @@ class QuotationService {
   // =========================================================================
 
   /**
-   * Server-derived, human-readable quotation reference.
-   * Derived from the row's own PK exactly like EnquiryNumberService does for
-   * enquiries — never from Math.random(), a UUID or client input.
+   * Build the quotation number from the enquiry's unified reference code.
+   *
+   * A quotation belongs 1:1 to an enquiry, so it shares the SAME
+   * `BTB-{serial}` identifier as the enquiry, the request, and the
+   * booking created on confirmation. No second ID is ever minted.
+   *
+   * @param {object} enquiry - enquiry row with reference_code/enquiry_number
+   * @returns {string} e.g. "BTB-2507"
    */
-  static buildQuotationNumber(quotationId, when = new Date()) {
-    const y = String(when.getFullYear()).slice(-2);
-    const m = String(when.getMonth() + 1).padStart(2, '0');
-    const d = String(when.getDate()).padStart(2, '0');
-    return `QT-${y}${m}${d}-${String(quotationId).padStart(6, '0')}`;
+  static buildQuotationNumber(enquiry) {
+    const code =
+      enquiry?.reference_code ||
+      enquiry?.enquiry_number ||
+      (enquiry?.enquiry_id ? `BTB-${enquiry.enquiry_id}` : null);
+    if (!code) {
+      throw new Error('enquiry reference_code is required to build a quotation number');
+    }
+    return code.trim().toUpperCase().replace(/^#+/, '');
   }
 
   /** The full relation graph the API and the PDF both read. */
@@ -489,7 +554,18 @@ class QuotationService {
   async assertQuotableEnquiry(enquiryId) {
     const enquiry = await this.prisma.enquiry.findUnique({
       where: { enquiry_id: enquiryId },
-      select: { enquiry_id: true, enquiry_number: true, status: true, booking_id: true },
+      select: {
+        enquiry_id: true,
+        enquiry_number: true,
+        reference_code: true,
+        status: true,
+        booking_id: true,
+        distance_km: true,
+        weight: true,
+        weight_unit: true,
+        quantity: true,
+        quantity_unit: true,
+      },
     });
     if (!enquiry) {
       throw new NotFoundError({ message: 'Enquiry not found' });
@@ -546,15 +622,50 @@ class QuotationService {
     // ── Validate the operator's inputs ──────────────────────────────────────
     const rate_type = requireEnum(input.rate_type || 'FIXED', RATE_TYPES, 'rate_type');
 
-    const freight = num(input.freight, 'freight', { min: 0, max: MAX_QUOTE_AMOUNT });
-    if (freight === null) {
-      throw new ValidationError({ message: 'freight is required' });
+    const rateInput = num(input.rate, 'rate', { min: 0, max: MAX_QUOTE_AMOUNT });
+
+    // Resolve the freight basis SERVER-SIDE. The browser previews this same
+    // arithmetic; the stored value is always the one computed here.
+    let freight;
+    let rate;
+    if (rate_type === 'PER_KM') {
+      if (rateInput === null || rateInput <= 0) {
+        throw new ValidationError({ message: 'rate is required for a per-km quotation' });
+      }
+      const distance = Number(enquiry.distance_km);
+      if (!Number.isFinite(distance) || distance <= 0) {
+        throw new ValidationError({
+          message: 'This enquiry has no stored distance, so a per-km rate cannot be applied.',
+        });
+      }
+      rate = rateInput;
+      freight = round2(rate * distance);
+    } else if (rate_type === 'PER_TON') {
+      if (rateInput === null || rateInput <= 0) {
+        throw new ValidationError({ message: 'rate is required for a per-ton quotation' });
+      }
+      const tons = weightInTons(enquiry);
+      if (!tons) {
+        throw new ValidationError({
+          message: 'This enquiry has no usable tonnage, so a per-ton rate cannot be applied.',
+        });
+      }
+      rate = rateInput;
+      freight = round2(rate * tons);
+    } else {
+      // FIXED / PER_UNIT keep the historical contract: a caller may send only
+      // `freight`, or send `rate` and let freight mirror it.
+      const freightInput = num(input.freight, 'freight', { min: 0, max: MAX_QUOTE_AMOUNT });
+      freight = rateInput ?? freightInput;
+      rate = rateInput ?? freightInput;
+      if (freight === null) {
+        throw new ValidationError({ message: 'freight is required' });
+      }
     }
+
     if (freight < MIN_QUOTE_AMOUNT) {
       throw new ValidationError({ message: `freight must be at least ₹${MIN_QUOTE_AMOUNT}` });
     }
-
-    const rate = num(input.rate, 'rate', { min: 0, max: MAX_QUOTE_AMOUNT });
 
     const gst_type = input.gst_type
       ? requireEnum(input.gst_type, GST_TYPES, 'gst_type')
@@ -562,20 +673,29 @@ class QuotationService {
     const gst_percentage =
       gst_type === null || gst_type === 'EXEMPT'
         ? null
-        : num(input.gst_percentage, 'gst_percentage', { min: 0, max: 100 });
-    if (gst_type && gst_type !== 'EXEMPT' && gst_percentage === null) {
-      throw new ValidationError({ message: 'gst_percentage is required when gst_type is set' });
-    }
+        : num(input.gst_percentage, 'gst_percentage', { min: 0, max: 100 }) ?? 5;
 
-    const additional_charges_tax = num(input.additional_charges_tax, 'additional_charges_tax', {
-      min: 0,
-      max: MAX_QUOTE_AMOUNT,
-    }) ?? 0;
+    const { charges, total: chargesTotal, tax: lineTaxTotal } = QuotationService.normaliseCharges(
+      input.additional_charges,
+    );
+    // A row-level tax disclosure supersedes the legacy aggregate. If the caller
+    // sent no per-line tax at all, the aggregate is preserved verbatim so the
+    // existing Phase B clients and tests keep working.
+    const hasLineTax =
+      Array.isArray(input.additional_charges) &&
+      input.additional_charges.some(
+        (row) => row && (row.tax_type !== undefined || row.tax_rate !== undefined),
+      );
+    const additional_charges_tax = hasLineTax
+      ? lineTaxTotal
+      : num(input.additional_charges_tax, 'additional_charges_tax', {
+          min: 0,
+          max: MAX_QUOTE_AMOUNT,
+        }) ?? 0;
 
-    const validity_days = num(input.validity_days, 'validity_days', { min: 1, max: MAX_VALIDITY_DAYS });
-    const valid_until = validity_days
-      ? new Date(Date.now() + validity_days * 24 * 60 * 60 * 1000)
-      : null;
+    const validity_days =
+      num(input.validity_days, 'validity_days', { min: 1, max: MAX_VALIDITY_DAYS }) ?? 15;
+    const valid_until = new Date(Date.now() + validity_days * 24 * 60 * 60 * 1000);
 
     const payment_schedule_type = requireEnum(
       input.payment_schedule_type || 'FULL_PAYMENT_IN_ADVANCE',
@@ -592,7 +712,6 @@ class QuotationService {
     const remarks = optionalString(input.remarks, 'remarks', 1000);
 
     // ── Server-authoritative money ──────────────────────────────────────────
-    const { charges, total: chargesTotal } = QuotationService.normaliseCharges(input.additional_charges);
     const totals = QuotationService.calculateTotals({
       freight,
       chargesTotal,
@@ -642,6 +761,22 @@ class QuotationService {
     // back to draft.
     const nextStatus = existing && existing.status !== 'DRAFT' ? existing.status : 'RATE_QUOTED';
 
+    // Saving a rate is also the moment the ENQUIRY becomes a prepared quote.
+    // Only a quotation that is still internal (RATE_QUOTED) advances the
+    // enquiry, and only forward: editing an already-sent quote must never pull
+    // the enquiry back out of AWAITING_CUSTOMER_ACCEPTANCE.
+    const quoteReadyPath =
+      nextStatus === 'RATE_QUOTED' && !['QUOTE_READY', 'AWAITING_CUSTOMER_ACCEPTANCE'].includes(enquiry.status)
+        ? shortestPath(enquiry.status, 'QUOTE_READY')
+        : null;
+    if (quoteReadyPath) {
+      let cursor = enquiry.status;
+      for (const next of quoteReadyPath) {
+        assertTransition(cursor, next);
+        cursor = next;
+      }
+    }
+
     const saved = await this.prisma.$transaction(async (tx) => {
       // Freeze the previous numbers before they are overwritten, so the audit
       // trail keeps every amount the customer was ever shown.
@@ -686,27 +821,23 @@ class QuotationService {
           include: QuotationService.QUOTATION_INCLUDE(),
         });
       } else {
-        // The quotation_number is DERIVED FROM THE ROW'S OWN PRIMARY KEY, so
-        // it can only be written once the insert has returned that key. A short
-        // unique-safe placeholder satisfies the NOT NULL constraint for the
-        // duration of the insert; it is immediately replaced below inside the
-        // same transaction, so no caller can ever observe it.
+        // The quotation_number IS the enquiry's canonical BTB-{serial} code
+        // (Request ID = Enquiry ID = Quotation ID = Booking ID), which is
+        // known BEFORE the insert — no placeholder and no second update are
+        // needed. The code is never derived from Math.random(), a UUID, a
+        // date or client input.
         const inserted = await tx.quotations.create({
           data: {
             ...data,
             enquiry_id: enquiry.enquiry_id,
             status: nextStatus,
-            quotation_number: `PENDING-${enquiry.enquiry_id}-${Date.now()}`,
+            quotation_number: QuotationService.buildQuotationNumber(enquiry),
             updated_at: new Date(),
           },
           select: { quotation_id: true },
         });
 
-        quotation = await tx.quotations.update({
-          where: { quotation_id: inserted.quotation_id },
-          data: { quotation_number: QuotationService.buildQuotationNumber(inserted.quotation_id) },
-          include: QuotationService.QUOTATION_INCLUDE(),
-        });
+        quotation = { quotation_id: inserted.quotation_id };
       }
 
       // Exactly one canonical quotation per enquiry, enforced by the DB.
@@ -731,6 +862,35 @@ class QuotationService {
         await tx.quotation_milestones.createMany({
           data: schedule.milestones.map((m) => ({ ...m, quotation_id: quotation.quotation_id, updated_at: new Date() })),
         });
+      }
+
+      // Saving a rate moves the enquiry to QUOTE_READY (the status the
+      // enquiries list renders as "Rate quoted"). The conditional update keeps
+      // a concurrent send/confirm from being overwritten by this save.
+      if (quoteReadyPath && quoteReadyPath.length > 0) {
+        const last = quoteReadyPath[quoteReadyPath.length - 1];
+        const claimed = await tx.enquiry.updateMany({
+          where: { enquiry_id: enquiry.enquiry_id, status: enquiry.status },
+          data: { status: last },
+        });
+        if (claimed.count > 0) {
+          let previous = enquiry.status;
+          for (const stage of quoteReadyPath) {
+            await this._recordEvent(
+              enquiry.enquiry_id,
+              'STATUS_CHANGED',
+              {
+                message:
+                  stage === 'QUOTE_READY'
+                    ? 'Final quote prepared'
+                    : `Status updated to ${stage.replace(/_/g, ' ').toLowerCase()}`,
+                metadata: { from: previous, to: stage },
+              },
+              tx,
+            );
+            previous = stage;
+          }
+        }
       }
 
       // Re-read inside the transaction so the returned object carries the
@@ -925,6 +1085,7 @@ class QuotationService {
           sent_by_admin_id: admin.adminId ?? null,
           updated_by_admin_id: admin.adminId ?? null,
           // Re-persisted from the authoritative re-derivation.
+          gst_amount: totals.gst_amount,
           total_additional_charges: totals.total_additional_charges,
           total_billing_amount: totals.total_billing_amount,
         },
@@ -1061,23 +1222,56 @@ class QuotationService {
     if (!quotation) {
       throw new NotFoundError({ message: 'There is no quotation to confirm.' });
     }
-    // Only a quotation the customer has actually been shown can become an
-    // order. A saved-but-unsent quotation is still an internal draft, even
-    // though its status already reads "RATE QUOTED".
-    if (quotation.status !== 'SENT' && quotation.status !== 'CONVERTED') {
+    // The legacy Confirm Order action is only allowed after a quotation has
+    // been published. The Give Rate screen offers "Confirm order" as a direct
+    // action for an operator taking the customer's confirmation on the call,
+    // so its dedicated endpoint passes `allowUnsent: true`.
+    if (
+      quotation.status !== 'SENT' &&
+      quotation.status !== 'CONVERTED' &&
+      !(ctx.allowUnsent && quotation.status === 'RATE_QUOTED')
+    ) {
       throw new ConflictError({
         message: 'This quotation has not been sent yet. Send it to the customer first.',
       });
     }
 
     // Already an order → the existing path's own idempotency handles it and
-    // returns the original Booking. No duplicate is possible.
+    // returns the original Booking. No duplicate is possible. The ledger
+    // assertion runs again so a confirmation whose ledger write failed can be
+    // repaired by a retry without creating a second booking.
     if (quotation.status === 'CONVERTED' && enquiry.booking_id) {
       const booking = await this.prisma.booking.findUnique({
         where: { booking_id: enquiry.booking_id },
-        select: { booking_id: true, booking_number: true, status: true },
+        select: {
+          booking_id: true,
+          booking_number: true,
+          reference_code: true,
+          status: true,
+        },
       });
-      return { enquiry, booking, quotation, alreadyConfirmed: true };
+      if (booking) await this._ensureBookingLedger(booking, quotation, ctx.admin);
+      const fresh = await this.assertQuotableEnquiry(enquiryId);
+      return { enquiry: fresh, booking, quotation, alreadyConfirmed: true };
+    }
+
+    // Direct confirmation: the operator saved a rate and the customer agreed on
+    // the call. Publish the persisted quotation first (it is now the document
+    // the customer is being confirmed against) without requiring a separate
+    // Send action.
+    if (quotation.status === 'RATE_QUOTED') {
+      const now = new Date();
+      await this.prisma.quotations.update({
+        where: { quotation_id: quotation.quotation_id },
+        data: {
+          status: 'SENT',
+          sent_at: now,
+          sent_by_admin_id: ctx.admin?.adminId ?? null,
+          updated_by_admin_id: ctx.admin?.adminId ?? null,
+        },
+      });
+      quotation.status = 'SENT';
+      quotation.sent_at = now;
     }
 
     if (!this.enquiryService) {
@@ -1229,7 +1423,24 @@ class QuotationService {
         },
         'quotation.confirmed_order',
       );
+
+      // Trigger instant Bill of Supply + WhatsApp (non-blocking, fire-and-forget)
+      // This runs AFTER the transaction commits so the invoice can be created
+      setImmediate(() => {
+        this.autoBilling.triggerInstantBillAndWhatsApp({
+          bookingId: booking.booking_id,
+          triggerSource: 'RATE_ACCEPTANCE',
+          admin: { adminId: ctx.admin?.adminId, adminName: ctx.admin?.adminName },
+        }).catch(err => {
+          logger.error({ err: err.message, bookingId: booking.booking_id }, 'auto_billing.rate_acceptance_failed');
+        });
+      });
     }
+
+    // ONE idempotent ledger entry per confirmed booking, keyed by the booking
+    // id. This records the agreed receivable; it is not a cash receipt and it
+    // never touches the payment-allocation totals.
+    await this._ensureBookingLedger(booking, quotation, ctx.admin);
 
     return {
       enquiry: result.enquiry,
@@ -1237,6 +1448,46 @@ class QuotationService {
       quotation: await this.loadQuotation(enquiryId),
       alreadyConfirmed: Boolean(result.alreadyAccepted),
     };
+  }
+
+  /**
+   * Ensure the confirmed order has exactly ONE financial ledger entry.
+   *
+   * Anchor: TripFinancial is unique by booking_id, and FinancialTransaction's
+   * idempotency_key is unique. A retry therefore reuses both the per-booking
+   * financial anchor and the single ADJUSTMENT row instead of posting again.
+   *
+   * Classification: ADJUSTMENT / DEBIT / PENDING. It is a receivable memo for
+   * the confirmed quotation amount, deliberately NOT a CUSTOMER_PAYMENT (which
+   * the finance reporting layer treats as cash received).
+   *
+   * @private
+   */
+  async _ensureBookingLedger(booking, quotation, admin = {}) {
+    if (!booking || !booking.booking_id) return null;
+
+    const amount = round2(quotation?.total_billing_amount ?? booking.final_price ?? 0);
+    if (!(amount > 0)) return null;
+
+    const reference =
+      booking.reference_code || booking.booking_number || booking.booking_reference || null;
+    const idempotencyKey = `booking-confirmed:${reference || booking.booking_id}`;
+
+    try {
+      return await ensureBookingConfirmedLedger({
+        prisma: this.prisma,
+        booking,
+        amount,
+        quotation,
+        admin,
+      });
+    } catch (err) {
+      logger.error(
+        { err: err.message, bookingId: booking.booking_id, idempotencyKey },
+        'quotation.confirmed_ledger_failed',
+      );
+      throw err;
+    }
   }
 
   // =========================================================================

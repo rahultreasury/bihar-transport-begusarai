@@ -1743,11 +1743,58 @@ html.admin-dark body {
   }
 }
 
+/* The legacy mobile rules above intentionally enlarge generic form controls
+   and hero buttons. The flagship booking bar is a compact, purpose-built
+   widget, so it opts out: keep icon rails inside the 44px shell and preserve
+   the exact horizontal padding the MapPin and mic/clear rail need. */
+@media (max-width: 768px) {
+  /* Applies to every LocationSearchInput consumer (Home hero, BookTransport,
+     etc.), not just the flagship card. */
+  input[data-btb-location-input] {
+    padding-top: 0 !important;
+    padding-bottom: 0 !important;
+    padding-left: 2rem !important;
+  }
+
+  input[data-btb-location-input][data-has-value='true'][data-has-mic='true'] {
+    padding-right: 4.25rem !important;
+  }
+
+  input[data-btb-location-input][data-has-value='true'] {
+    padding-right: 2.5rem !important;
+  }
+
+  input[data-btb-location-input][data-has-mic='true'] {
+    padding-right: 2.5rem !important;
+  }
+
+  input[data-btb-location-input][data-has-value='false'][data-has-mic='false'] {
+    padding-right: 0.75rem !important;
+  }
+
+  .hero-gradient .btb-booking-card button.btb-compact-action {
+    min-height: 0 !important;
+    padding: 0 !important;
+    font-size: inherit !important;
+  }
+
+  .btb-booking-card select {
+    padding-left: 0.75rem !important;
+    padding-right: 2.25rem !important;
+  }
+}
+
 /* Touch device optimizations */
 @media (hover: none) and (pointer: coarse) {
-  /* Larger touch targets for touch devices */
+  /* Larger touch targets for touch devices. Compact in-field actions opt out
+     so the clear (×) / mic rail and the swap circle stay inside the 44px
+     booking controls instead of growing to 44px themselves. */
   a, button {
     min-height: 44px !important;
+  }
+
+  .btb-compact-action {
+    min-height: 0 !important;
   }
   
   /* Remove hover effects on touch */

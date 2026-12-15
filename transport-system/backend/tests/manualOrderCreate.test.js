@@ -63,15 +63,29 @@ function makeTx() {
         if (where.idempotency_key) return bookings.find((b) => b.idempotency_key === where.idempotency_key) || null;
         return null;
       },
-      findFirst: async ({ where }) => bookings.find((b) => {
-        if (where.confirmation_source !== undefined && b.confirmation_source !== where.confirmation_source) return false;
-        if (where.user_id !== undefined && b.user_id !== where.user_id) return false;
-        if (where.pickup_city !== undefined && b.pickup_city !== where.pickup_city) return false;
-        if (where.drop_city !== undefined && b.drop_city !== where.drop_city) return false;
-        if (where.goods_description !== undefined && b.goods_description !== where.goods_description) return false;
-        if (where.final_price !== undefined && b.final_price !== where.final_price) return false;
-        return true;
-      }) || null,
+      findFirst: async ({ where }) => {
+        // Collision probes from ReferenceCodeService use OR clauses across the
+        // three id columns. Honour them instead of treating every existing row
+        // as a match (which would make every candidate look taken).
+        if (Array.isArray(where?.OR)) {
+          return (
+            bookings.find((b) =>
+              where.OR.some((cond) =>
+                Object.entries(cond).every(([key, value]) => b[key] === value)
+              )
+            ) || null
+          );
+        }
+        return bookings.find((b) => {
+          if (where.confirmation_source !== undefined && b.confirmation_source !== where.confirmation_source) return false;
+          if (where.user_id !== undefined && b.user_id !== where.user_id) return false;
+          if (where.pickup_city !== undefined && b.pickup_city !== where.pickup_city) return false;
+          if (where.drop_city !== undefined && b.drop_city !== where.drop_city) return false;
+          if (where.goods_description !== undefined && b.goods_description !== where.goods_description) return false;
+          if (where.final_price !== undefined && b.final_price !== where.final_price) return false;
+          return true;
+        }) || null;
+      },
     },
     trip: {
       create: async ({ data }) => {
@@ -152,7 +166,7 @@ test('createManualOrder creates booking + trip with MANUAL source and PENDING st
 
   assert.equal(result.success, true);
   assert.equal(result.data.source_type, 'MANUAL');
-  assert.ok(result.data.booking.booking_number.match(/^BTB-\d{4}-\d{5}$/));
+  assert.ok(result.data.booking.booking_number.match(/^BTB-\d+$/));
   assert.ok(result.data.trip.trip_number.match(/^BTBT-\d{4}-\d{5}$/));
   assert.equal(result.data.trip.status, 'PENDING');
   assert.equal(result.data.trip.vehicle_id, null);
@@ -266,23 +280,15 @@ test('createManualOrder replays the existing order on duplicate submission', asy
   assert.equal(trips.length, 1, 'no duplicate trip created');
 });
 
-test('createManualOrder throws a clear error when MANUAL_ORDER_SYSTEM_USER_ID is unset', async (t) => {
-  const { tx } = makeTx();
+test('createManualOrder falls back to a null owner when MANUAL_ORDER_SYSTEM_USER_ID is unset', async (t) => {
+  const { tx, bookings } = makeTx();
   const original = process.env.MANUAL_ORDER_SYSTEM_USER_ID;
   delete process.env.MANUAL_ORDER_SYSTEM_USER_ID;
   try {
-    delete require.cache[absService];
-    const ManualOrderService = require('../services/ManualOrderService.js');
-    const service = new ManualOrderService();
-    let threw = false;
-    try {
-      await service.createManualOrder(baseInput, { ...actor, adminId: 1 });
-    } catch (err) {
-      threw = true;
-      assert.equal(err.name, 'ValidationError');
-      assert.ok(/MANUAL_ORDER_SYSTEM_USER_ID/.test(err.message), 'message names the missing config');
-    }
-    assert.equal(threw, true, 'expected configuration error when env var is unset');
+    const service = await loadService(tx, bookings);
+    const result = await service.createManualOrder(baseInput, actor);
+    assert.equal(result.success, true);
+    assert.equal(bookings[0].user_id, null, 'booking owner is null when no system user is configured');
   } finally {
     process.env.MANUAL_ORDER_SYSTEM_USER_ID = original;
     delete require.cache[absService];

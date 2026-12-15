@@ -83,6 +83,8 @@ const bookingQuerySchema = z.object({
   // every actionable state (e.g. ?quote_status=PENDING,PREPARING).
   quote_status: z.string().optional().default(''),
   stage: z.string().optional().default(''),
+  // KPI card filter: 'total' | 'active' | 'vehiclePending' | 'inTransit' | 'delivered' | 'podPending' | 'completed' | 'outstanding' | 'commission'
+  cardFilter: z.string().optional().default(''),
 }).refine((data) => {
   // Validate quote_status against the allowed set, if provided.
   if (data.quote_status) {
@@ -120,6 +122,13 @@ const bookingQuerySchema = z.object({
   }
   return true;
 }, { message: 'invalid stage', path: ['stage'] })
+.refine((data) => {
+  // Validate cardFilter against allowed set, if provided.
+  if (data.cardFilter && !['total', 'active', 'vehiclePending', 'inTransit', 'delivered', 'podPending', 'completed', 'outstanding', 'commission'].includes(data.cardFilter)) {
+    return false;
+  }
+  return true;
+}, { message: 'invalid cardFilter', path: ['cardFilter'] })
 .refine((data) => {
   // price_min <= price_max when both present.
   if (data.price_min !== '' && data.price_max !== '' && data.price_min > data.price_max) {

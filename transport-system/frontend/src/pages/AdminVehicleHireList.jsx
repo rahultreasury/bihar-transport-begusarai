@@ -28,6 +28,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useCrossPageSync, broadcastDataChange } from '../hooks/useCrossPageSync';
 import {
   ArrowLeft,
   CalendarDays,
@@ -429,6 +430,9 @@ export default function AdminVehicleHireList() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const urlSearch = searchParams.get('search') || '';
+  const urlStatus = searchParams.get('status') || '';
+  const urlBookingId = searchParams.get('bookingId') || '';
+  const urlTripId = searchParams.get('tripId') || '';
 
   const [rows, setRows] = useState([]);
   const [counts, setCounts] = useState({
@@ -450,7 +454,10 @@ export default function AdminVehicleHireList() {
 
   // One status state feeds BOTH the chip row and the All Status dropdown, so
   // the two controls can never disagree.
-  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState(() => {
+    const validStatuses = ['ALL', 'WAITING', 'HIRED', 'TO_LOADING', 'LOADING', 'IN_TRANSIT', 'DELIVERED', 'COMPLETED'];
+    return validStatuses.includes(urlStatus) ? urlStatus : 'ALL';
+  });
   const [search, setSearch] = useState(urlSearch);
   const [tripDate, setTripDate] = useState('');
   const [vehicleType, setVehicleType] = useState('');
@@ -471,6 +478,47 @@ export default function AdminVehicleHireList() {
   const debouncedVehicleType = useDebouncedValue(vehicleType, 250);
   const debouncedPickerSearch = useDebouncedValue(hirePickerSearch, 300);
   const requestIdRef = useRef(0);
+
+  // Sync URL status and search params
+  useEffect(() => {
+    if (urlStatus && statusFilter !== urlStatus) {
+      setStatusFilter(urlStatus);
+    }
+    if (urlSearch !== search) {
+      setSearch(urlSearch);
+      setPagination((prev) => ({ ...prev, page: 1 }));
+    }
+  }, [urlStatus, urlSearch, statusFilter, search]);
+
+  // Handle bookingId URL param - open hire picker for that booking
+  useEffect(() => {
+    if (urlBookingId) {
+      // Clear bookingId from URL
+      const params = new URLSearchParams(searchParams);
+      params.delete('bookingId');
+      setSearchParams(params, { replace: true });
+      // Open hire picker with that booking pre-selected
+      setHirePickerSearch(urlBookingId);
+      setHirePickerOpen(true);
+      setHirePickerNonce((n) => n + 1);
+    }
+  }, [urlBookingId, searchParams, setSearchParams]);
+
+  // Handle tripId URL param - open that trip
+  useEffect(() => {
+    if (urlTripId) {
+      const params = new URLSearchParams(searchParams);
+      params.delete('tripId');
+      setSearchParams(params, { replace: true });
+      navigate(`/admin/trips/${urlTripId}`);
+    }
+  }, [urlTripId, searchParams, setSearchParams, navigate]);
+
+  // Cross-page sync: refetch when bookings page changes
+  useCrossPageSync({
+    onChanged: () => load(),
+    enabled: true,
+  });
 
   // The global toolbar sends /admin/vehicle-hire?search=…; adopt that query.
   useEffect(() => {
@@ -976,6 +1024,19 @@ export default function AdminVehicleHireList() {
                     <ExternalLink className="h-3.5 w-3.5 text-[#64748B]" strokeWidth={2} aria-hidden="true" />
                     View Trip
                   </button>
+                  {row.booking_number && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        close();
+                        navigate(`/admin/bookings?search=${encodeURIComponent(row.booking_number)}`);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[12px] font-medium text-[#334155] transition-colors hover:bg-[#F8FAFD] hover:text-[#0B2B52]"
+                    >
+                      <Eye className="h-3.5 w-3.5 text-[#0B2B52]" strokeWidth={2} aria-hidden="true" />
+                      View Order ↗
+                    </button>
+                  )}
                 </div>
               )}
             </ActionMenu>

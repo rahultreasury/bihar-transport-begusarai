@@ -3,6 +3,10 @@
  * ---------------------------------------------------------------------------
  * "Which vehicles and drivers are actually free for THIS consignment?"
  *
+ * Node CommonJS module — uses module.exports instead of ESM exports
+ * so it loads reliably on all Node versions, including older deployments
+ * that do not support auto-detected ESM via require().
+ *
  * WHY A SEPARATE, PURE MODULE
  *   The Vehicle Hire screen has to show an operator what is genuinely usable for
  *   the pickup it is booking — vacant things first, and a clear reason for
@@ -35,7 +39,7 @@
  */
 
 /** The four states the Vehicle Hire selectors render. */
-export const RESOURCE_AVAILABILITY = Object.freeze({
+const RESOURCE_AVAILABILITY = Object.freeze({
   AVAILABLE: 'AVAILABLE',
   BUSY: 'BUSY',
   CONFLICT: 'CONFLICT',
@@ -69,14 +73,16 @@ const DRIVER_OFF_ROAD = ['inactive', 'suspended', 'off_duty'];
  * @param {(a:Date,b:Date)=>boolean} overlaps  the shared range test
  * @returns {boolean}
  */
-export function isHeldByOthers(commitments, kind, id, window, ownTripId, overlaps) {
+function isHeldByOthers(commitments, kind, id, window, ownTripId, overlaps) {
   const key = kind === 'vehicle' ? 'vehicleIds' : 'driverIds';
-  return commitments.some((c) => {
+  const list = Array.isArray(commitments) ? commitments : [];
+  return list.some((c) => {
     if (!c) return false;
     if (ownTripId != null && c.tripId === ownTripId) return false;
     const ids = c[key];
     if (!Array.isArray(ids) || !ids.map(Number).includes(Number(id))) return false;
     if (!c.window) return true; // committed, but with no date to compare
+    if (!window || !window.start || !window.end || typeof overlaps !== 'function') return true;
     return overlaps(window.start, window.end, c.window.start, c.window.end);
   });
 }
@@ -88,7 +94,8 @@ export function isHeldByOthers(commitments, kind, id, window, ownTripId, overlap
  * @param {object} ctx
  * @returns {{availability:string, reason:string|null}}
  */
-export function classifyVehicle(vehicle, { commitments = [], window, ownTripId = null, overlaps }) {
+function classifyVehicle(vehicle, { commitments = [], window, ownTripId = null, overlaps = () => false } = {}) {
+  const list = Array.isArray(commitments) ? commitments : [];
   if (!vehicle) {
     return { availability: RESOURCE_AVAILABILITY.UNAVAILABLE, reason: 'Not found' };
   }
@@ -103,9 +110,9 @@ export function classifyVehicle(vehicle, { commitments = [], window, ownTripId =
   }
 
   const currentlyHeld = Number.isInteger(Number(ownTripId))
-    && commitments.some((c) => c.tripId === ownTripId && (c.vehicleIds || []).map(Number).includes(Number(vehicle.vehicle_id)));
+    && list.some((c) => c.tripId === ownTripId && (c.vehicleIds || []).map(Number).includes(Number(vehicle.vehicle_id)));
 
-  if (isHeldByOthers(commitments, 'vehicle', vehicle.vehicle_id, window, ownTripId, overlaps)) {
+  if (isHeldByOthers(list, 'vehicle', vehicle.vehicle_id, window, ownTripId, overlaps)) {
     return {
       availability: RESOURCE_AVAILABILITY.BUSY,
       reason: 'Already committed to another consignment on this date',
@@ -127,7 +134,8 @@ export function classifyVehicle(vehicle, { commitments = [], window, ownTripId =
  * @param {object} ctx
  * @returns {{availability:string, reason:string|null}}
  */
-export function classifyDriver(driver, { commitments = [], window, ownTripId = null, overlaps }) {
+function classifyDriver(driver, { commitments = [], window, ownTripId = null, overlaps = () => false } = {}) {
+  const list = Array.isArray(commitments) ? commitments : [];
   if (!driver) {
     return { availability: RESOURCE_AVAILABILITY.UNAVAILABLE, reason: 'Not found' };
   }
@@ -142,9 +150,9 @@ export function classifyDriver(driver, { commitments = [], window, ownTripId = n
   }
 
   const currentlyHeld = Number.isInteger(Number(ownTripId))
-    && commitments.some((c) => c.tripId === ownTripId && (c.driverIds || []).map(Number).includes(Number(driver.driver_id)));
+    && list.some((c) => c.tripId === ownTripId && (c.driverIds || []).map(Number).includes(Number(driver.driver_id)));
 
-  if (isHeldByOthers(commitments, 'driver', driver.driver_id, window, ownTripId, overlaps)) {
+  if (isHeldByOthers(list, 'driver', driver.driver_id, window, ownTripId, overlaps)) {
     return {
       availability: RESOURCE_AVAILABILITY.BUSY,
       reason: 'Already committed to another consignment on this date',
@@ -170,7 +178,7 @@ export function classifyDriver(driver, { commitments = [], window, ownTripId = n
  *   ordered vacant-first. Input order is preserved within a band, so nothing the
  *   caller already sorted is disturbed.
  */
-export function rankResources(rows, kind, ctx, labelKey) {
+function rankResources(rows, kind, ctx, labelKey) {
   const classify = kind === 'vehicle' ? classifyVehicle : classifyDriver;
   return rows
     .map((row, index) => {
@@ -190,9 +198,19 @@ export function rankResources(rows, kind, ctx, labelKey) {
 }
 
 /** Can this resource be assigned right now? */
-export function isSelectable(row) {
-  return (
-    row?.availability === RESOURCE_AVAILABILITY.AVAILABLE ||
-    row?.availability === RESOURCE_AVAILABILITY.CONFLICT
-  );
-}
+const isSelectable = (row) => (
+  row?.availability === RESOURCE_AVAILABILITY.AVAILABLE ||
+  row?.availability === RESOURCE_AVAILABILITY.CONFLICT
+);
+
+/* ══════════════════════════════════════════════════════════════════════════
+   EXPORTS
+   ══════════════════════════════════════════════════════════════════════════ */
+module.exports = {
+  RESOURCE_AVAILABILITY,
+  isHeldByOthers,
+  classifyVehicle,
+  classifyDriver,
+  rankResources,
+  isSelectable,
+};

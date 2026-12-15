@@ -361,20 +361,20 @@ describe('Booking Number — never reused on delete', () => {
     const deleted = buildBookingNumber(32, new Date('2026-01-01'));
     const nextAfterDelete = buildBookingNumber(34, new Date('2026-01-01'));
 
-    assert.strictEqual(deleted, 'BTB-2026-00032');
+    assert.strictEqual(deleted, 'BTB-32');
     // The sequence advances monotonically via the PK; deleting 32 does not
     // cause the next booking to reuse 32.
-    assert.strictEqual(nextAfterDelete, 'BTB-2026-00034');
+    assert.strictEqual(nextAfterDelete, 'BTB-34');
     assert.notStrictEqual(nextAfterDelete, deleted);
   });
 
   test('deleting a middle booking does not reuse its number', () => {
-    const exists = ['BTB-2026-00031', 'BTB-2026-00033'];
-    const deleted = 'BTB-2026-00032';
+    const exists = ['BTB-31', 'BTB-33'];
+    const deleted = 'BTB-32';
     const nextId = 34; // sequence has moved past 33
     const nextNumber = buildBookingNumber(nextId, new Date('2026-01-01'));
 
-    assert.strictEqual(nextNumber, 'BTB-2026-00034');
+    assert.strictEqual(nextNumber, 'BTB-34');
     assert.ok(!exists.includes(deleted), 'deleted number must not be present');
     assert.notStrictEqual(nextNumber, deleted);
   });

@@ -142,7 +142,7 @@ describe('Phase B — quotation create / save / update / validation', () => {
     const q = await qService.saveQuotation(enquiry.enquiry_id, clientExamplePayload(), { adminId: admin.admin_id });
 
     assert.ok(q.quotation_id, 'quotation_id assigned');
-    assert.match(q.quotation_number, /^QT-\d{6}-\d{6}$/, 'server-derived quotation_number');
+    assert.match(q.quotation_number, /^BTB-\d+$/, 'server-derived quotation_number');
     assert.equal(q.enquiry_id, enquiry.enquiry_id);
     assert.equal(q.rate_type, 'FIXED');
     assert.equal(q.freight, 6000);
@@ -718,7 +718,7 @@ describe('Phase B — send quotation and download PDF', () => {
     // the PERSISTED quotation and no request data.
     assert.ok(pdf.includes(Buffer.from('PDF')), 'PDF structures present');
     assert.equal(quotation.total_billing_amount, 9000, 'figure rendered is the stored one');
-    assert.ok(quotation.quotation_number.startsWith('QT-'), 'stored quotation number rendered');
+    assert.ok(quotation.quotation_number.startsWith('BTB-'), 'stored quotation number rendered');
   });
 });
 
@@ -866,7 +866,7 @@ describe('Phase B — visibility, authorisation and validation', () => {
 
     assert.ok(seen, 'the customer can now read their own quotation');
     assert.equal(seen.total_billing_amount, 9000);
-    assert.equal(seen.quotation_number.startsWith('QT-'), true);
+    assert.equal(seen.quotation_number.startsWith('BTB-'), true);
   });
 
   test('30c. the customer projection exposes NO driver/owner data', async (t) => {

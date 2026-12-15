@@ -23,7 +23,9 @@ const rateLimit = require('express-rate-limit');
 const { ipKeyGenerator } = require('express-rate-limit');
 
 const { optionalAuth } = require('../middleware/optionalAuth');
+const { protect, adminOnly } = require('../middleware/auth');
 const controller = require('../controllers/enquiryController');
+const quotationController = require('../controllers/quotationController');
 
 const router = express.Router();
 
@@ -144,6 +146,37 @@ router.get('/config/customer-care', readLimiter, controller.getCustomerCareConfi
  * Create a transport enquiry. No login required.
  */
 router.post('/', createLimiter, optionalAuth, controller.createEnquiry);
+
+// ── ADMIN GIVE RATE / QUOTATION ─────────────────────────────────────────
+//
+// The Give Rate screen persists through the paths named by the workflow:
+//   POST /api/enquiries/:id/quotation
+//   POST /api/enquiries/:id/confirm
+//
+// They live on the enquiry namespace but retain the SAME protect + adminOnly
+// gate as /api/admin/enquiries — a customer cannot reach them, and no route
+// here trusts a price from the request body.
+const quoteWriteLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  limit: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+const quoteReadLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  limit: 600,
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+const adminQuoteRead = [protect, adminOnly, quoteReadLimiter];
+const adminQuoteWrite = [protect, adminOnly, quoteWriteLimiter];
+
+router.get('/:id/quotation', adminQuoteRead, quotationController.getQuotation);
+router.post('/:id/quotation', adminQuoteWrite, quotationController.saveQuotation);
+router.post('/:id/quotation/send', adminQuoteWrite, quotationController.sendQuotation);
+router.get('/:id/quotation/download', adminQuoteRead, quotationController.downloadQuotation);
+router.post('/:id/confirm', adminQuoteWrite, quotationController.confirmOrderDirect);
 
 // ── Read one ───────────────────────────────────────────────────────────
 

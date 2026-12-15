@@ -72,7 +72,7 @@ export function getSessionKey() {
  *
  * WHY THIS EXISTS
  * The enquiry is shareable. When a customer opens a link such as
- *   /booking/enquiry/BTB-20260926-000123?enquiry_token=<jwt>
+ *   /booking/enquiry/BTB-2507?enquiry_token=<jwt>
  * — from a WhatsApp message, an email, or a support agent — the token must be
  * adopted into storage and the query string scrubbed, otherwise the token
  * lingers in the address bar, in browser history, and in any screenshot the
@@ -135,7 +135,13 @@ export function extractCreatedEnquiry(response) {
   const enquiry = data.enquiry || null;
 
   const enquiryNumber =
-    data.enquiryNumber || data.enquiry_number || enquiry?.enquiry_number || null;
+    data.enquiryNumber ||
+    data.enquiry_number ||
+    data.requestId ||
+    data.request_id ||
+    enquiry?.enquiry_number ||
+    enquiry?.reference_code ||
+    null;
   const enquiryId = data.enquiryId ?? data.enquiry_id ?? enquiry?.enquiry_id ?? null;
   const bookingId = data.bookingId ?? data.booking_id ?? enquiry?.booking?.booking_id ?? null;
   const bookingNumber =
@@ -299,6 +305,17 @@ export const adminEnquiryAPI = {
 
   /** Admin cancellation. */
   cancel: (id, reason) => api.post(`/admin/enquiries/${enc(id)}/cancel`, { reason }),
+
+  // ── Give Rate / quotation builder ──────────────────────────────────────
+  // These use the /api/admin/enquiries prefix, matching the working Enquiry
+  // Details page (GET /api/admin/enquiries/${id}). The backend registers the
+  // same routes under both prefixes so legacy callers keep working.
+  getQuotation: (id) => api.get(`/admin/enquiries/${enc(id)}/quotation`),
+  saveQuotation: (id, payload) => api.post(`/admin/enquiries/${enc(id)}/quotation`, payload),
+  sendQuotation: (id) => api.post(`/admin/enquiries/${enc(id)}/quotation/send`),
+  downloadQuotation: (id) =>
+    api.get(`/admin/enquiries/${enc(id)}/quotation/download`, { responseType: 'blob' }),
+  confirmQuotationOrder: (id) => api.post(`/admin/enquiries/${enc(id)}/quotation/confirm-order`),
 };
 
 export const driverEnquiryAPI = {

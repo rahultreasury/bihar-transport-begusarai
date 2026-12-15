@@ -19,9 +19,9 @@
  *     lived only on the web page would disappear the moment the customer saves
  *     or forwards the file. The wording is chosen from the persisted quotation —
  *     never invented, and never naming a charge category that is not on file.
- *   • GST is shown exactly as stored. Because the RCM arithmetic is
- *     "NOT SPECIFIED IN CLIENT DOCUMENT", the PDF prints the GST type,
- *     percentage and amount as informational lines and does NOT alter the total.
+ *   • GST is shown exactly as stored. Under RCM / Exempt the GST amount is
+ *     disclosed as payable by the recipient and is not part of the billed
+ *     total; under Forward Charge (FCM) it is included in the total.
  *
  * The visual language deliberately stays plain and functional — this is a
  * business document, and the application's UI identity is not being extended
@@ -29,6 +29,7 @@
  */
 
 const PDFDocument = require('pdfkit');
+const path = require('path');
 
 /** Rupee formatting used throughout. Matches the UI's en-IN grouping. */
 function inr(value) {
@@ -45,7 +46,12 @@ function fmtDate(value) {
 }
 
 /** Human label for a stored enum value, using the client's own wording. */
-const RATE_TYPE_LABEL = { FIXED: 'FIXED', PER_UNIT: 'PER_UNIT' };
+const RATE_TYPE_LABEL = {
+  FIXED: 'Fixed / trip',
+  PER_UNIT: 'Per unit',
+  PER_KM: 'Per km',
+  PER_TON: 'Per ton',
+};
 
 /**
  * The conditional per-day retention / detention rate disclosed on the customer
@@ -56,7 +62,11 @@ const RATE_TYPE_LABEL = { FIXED: 'FIXED', PER_UNIT: 'PER_UNIT' };
  */
 const RETENTION_RATE_PER_DAY = 1000;
 const RETENTION_RATE_PER_DAY_LABEL = `₹${RETENTION_RATE_PER_DAY.toLocaleString('en-IN')}`;
-const GST_TYPE_LABEL = { RCM: 'RCM', FORWARD_CHARGE: 'FORWARD_CHARGE', EXEMPT: 'EXEMPT' };
+const GST_TYPE_LABEL = {
+  RCM: 'RCM (Reverse Charge Mechanism)',
+  FORWARD_CHARGE: 'Forward Charge (FCM)',
+  EXEMPT: 'Exempt / No GST',
+};
 const SCHEDULE_LABEL = {
   FULL_PAYMENT_IN_ADVANCE: 'Full Payment in Advance',
   BOOKING_ADVANCE_BALANCE: 'Booking Amount + Advance After Loading + Balance at Unloading',
@@ -88,30 +98,64 @@ async function renderQuotationPdf({ quotation, enquiry }) {
     const LINE = '#cbd5e1';
     const BRAND = '#b45309';
 
-    /* ── Header: existing "BIHAR TRANSPORT" wordmark from the client doc ── */
-    doc.fillColor(INK).font('Helvetica-Bold').fontSize(20).text('BIHAR TRANSPORT', LEFT, 40);
+    // QuotationService loads the canonical relations as quotation_charges /
+    // quotation_milestones. Accept the short aliases too so the renderer can
+    // also be called with a hand-built object in tests.
+    const charges = quotation.quotation_charges || quotation.charges || [];
+    const milestones = quotation.quotation_milestones || quotation.milestones || [];
+
+    /* ── Header: BTB Bihar Transport logo + official company details ─────── */
+    const LOGO_PATH = path.resolve(__dirname, '..', '..', 'assets', 'btb-logo.png');
+    const LOGO_W = 215;
+    const LOGO_H = 86;
+    const logoRight = RIGHT;
+    const logoTop = 36;
+
+    // Try to embed logo (no-op if file missing)
+    try {
+      doc.image(LOGO_PATH, logoRight - LOGO_W, logoTop, {
+        fit: [LOGO_W, LOGO_H],
+        align: 'right',
+      });
+    } catch (_) {
+      /* logo not available yet — fall back to text wordmark */
+      doc.fillColor(INK).font('Helvetica-Bold').fontSize(20).text('BIHAR TRANSPORT', RIGHT - 160, logoTop);
+    }
+
+    // Company details on the left (vertically centered vs logo)
+    const companyX = LEFT;
+    const companyTop = logoTop + LOGO_H / 2 - 34;
+    doc.fillColor('#0F4C5C').font('Helvetica-Bold').fontSize(22).text('Bihar Transport', companyX, companyTop);
+    doc
+      .fillColor('#475569')
+      .font('Helvetica-Bold')
+      .fontSize(11)
+      .text('Converting Loads Into Trust Since 1998.', companyX, companyTop + 28, { letterSpacing: 0.22, width: 276 });
+    const metaTop = companyTop + 42;
     doc
       .fillColor(MUTED)
       .font('Helvetica')
-      .fontSize(9)
-      .text('converting loads into trust since 1998', LEFT, doc.y + 1);
+      .fontSize(8.5)
+      .text('NH-31, Harpur Chowk, opp. to Rake Point, Begusarai, Gobindpur, Bihar 851112', companyX, metaTop, { width: 300 })
+      .text('Phone: +91 8210931799 · +91 9939800744 · +91 9835273508', companyX, metaTop + 13, { width: 300 })
+      .text('Email: info@bihartransport.in · Web: www.bihartransport.in', companyX, metaTop + 26, { width: 300 });
 
     doc
       .fillColor(BRAND)
       .font('Helvetica-Bold')
       .fontSize(16)
-      .text('QUOTATION', RIGHT - 160, 40, { width: 160, align: 'right' });
+      .text('QUOTATION', RIGHT - 160, logoTop + LOGO_H + 8, { width: 160, align: 'right' });
 
     doc
       .fillColor(INK)
       .font('Helvetica')
       .fontSize(9)
-      .text(`Quotation No.: ${quotation.quotation_number}`, RIGHT - 200, 62, {
+      .text(`Quotation No.: ${quotation.quotation_number}`, RIGHT - 200, logoTop + LOGO_H + 30, {
         width: 200,
         align: 'right',
       })
-      .text(`Enquiry No.: ${enquiry.enquiry_number}`, RIGHT - 200, 74, { width: 200, align: 'right' })
-      .text(`Date: ${fmtDate(quotation.quoted_at || enquiry.created_at)}`, RIGHT - 200, 86, {
+      .text(`Enquiry No.: ${enquiry.enquiry_number}`, RIGHT - 200, logoTop + LOGO_H + 42, { width: 200, align: 'right' })
+      .text(`Date: ${fmtDate(quotation.quoted_at || enquiry.created_at)}`, RIGHT - 200, logoTop + LOGO_H + 54, {
         width: 200,
         align: 'right',
       });
@@ -124,7 +168,7 @@ async function renderQuotationPdf({ quotation, enquiry }) {
       CONVERTED: 'CONVERTED',
     }[quotation.status] || quotation.status;
 
-    let y = 110;
+    let y = 190;
     doc.moveTo(LEFT, y).lineTo(RIGHT, y).lineWidth(1).strokeColor(LINE).stroke();
     y += 10;
 
@@ -223,20 +267,24 @@ async function renderQuotationPdf({ quotation, enquiry }) {
     if (quotation.gst_percentage !== null && quotation.gst_percentage !== undefined) {
       moneyRow('GST %', `${quotation.gst_percentage}%`);
     }
-    // Informational only — GST is never folded into any total because the RCM
-    // arithmetic is NOT SPECIFIED IN CLIENT DOCUMENT.
     if (Number(quotation.gst_amount) > 0) {
-      moneyRow('GST Amount', `${inr(quotation.gst_amount)} (informational)`);
+      moneyRow(
+        'GST Amount',
+        quotation.gst_type === 'FORWARD_CHARGE'
+          ? inr(quotation.gst_amount)
+          : `${inr(quotation.gst_amount)} (payable by recipient)`,
+      );
     }
 
     /* ── Additional charges ─────────────────────────────────────────────── */
-    if (quotation.charges && quotation.charges.length) {
+    if (charges.length) {
       section('Additional Charges');
       doc
         .fillColor(MUTED)
         .font('Helvetica-Bold')
         .fontSize(8)
-        .text('CHARGES NAME', LEFT, y, { width: 200 })
+        .text('CHARGES NAME', LEFT, y, { width: 195 })
+        .text('TAX', LEFT + 200, y, { width: 80 })
         .text('RATE', RIGHT - 230, y, { width: 70, align: 'right' })
         .text('QUANTITY', RIGHT - 150, y, { width: 70, align: 'right' })
         .text('TOTAL', RIGHT - 70, y, { width: 70, align: 'right' });
@@ -244,12 +292,17 @@ async function renderQuotationPdf({ quotation, enquiry }) {
       doc.moveTo(LEFT, y).lineTo(RIGHT, y).lineWidth(0.5).strokeColor(LINE).stroke();
       y += 5;
 
-      for (const c of quotation.charges) {
+      for (const c of charges) {
+        const taxLabel =
+          c.tax_type === 'GST' && Number(c.tax_rate) > 0
+            ? `GST ${c.tax_rate}% (${inr(c.tax_amount)})`
+            : 'No tax';
         doc
           .fillColor(INK)
           .font('Helvetica')
           .fontSize(9.5)
           .text(c.charges_name, LEFT, y, { width: 200 })
+          .text(taxLabel, LEFT + 200, y, { width: 80 })
           .text(inr(c.rate), RIGHT - 230, y, { width: 70, align: 'right' })
           .text(
             `${c.quantity}${c.quantity_unit ? ` ${c.quantity_unit}` : ''}`,
@@ -315,8 +368,7 @@ async function renderQuotationPdf({ quotation, enquiry }) {
        which is then raised through the normal financial workflow. */
     const chargesTotal = Number(quotation.total_additional_charges);
     const hasCharges =
-      (Array.isArray(quotation.charges) && quotation.charges.length > 0) ||
-      (Number.isFinite(chargesTotal) && chargesTotal > 0);
+      charges.length > 0 || (Number.isFinite(chargesTotal) && chargesTotal > 0);
 
     const additionalChargeNote = hasCharges
       ? `${inr(quotation.total_billing_amount)} is the final quoted amount for the charges included in this quotation, including ${inr(
@@ -346,7 +398,6 @@ async function renderQuotationPdf({ quotation, enquiry }) {
     doc.fillColor(INK).font('Helvetica').fontSize(9.5).text(SCHEDULE_LABEL[quotation.payment_schedule_type] || '—', LEFT, y);
     y += 16;
 
-    const milestones = quotation.milestones || [];
     if (milestones.length) {
       doc
         .fillColor(MUTED)
@@ -374,11 +425,14 @@ async function renderQuotationPdf({ quotation, enquiry }) {
     moneyRow('Remaining Balance', inr(quotation.schedule_remaining), { bold: true });
 
     /* ── Remarks / vehicle ──────────────────────────────────────────────── */
-    const vehicle =
+    const vehicleType =
       enquiry.assigned_vehicle_type || enquiry.requested_vehicle_name || null;
-    if (vehicle || enquiry.special_instructions || quotation.remarks) {
-      section('Remarks');
-      if (vehicle) pair('Vehicle Type', vehicle);
+    const vehicleNumber = enquiry.assigned_vehicle_number || null;
+    if (vehicleType || vehicleNumber || enquiry.special_instructions || quotation.remarks) {
+      section('Vehicle & Remarks');
+      if (vehicleType) pair('Vehicle Type', vehicleType, 0);
+      if (vehicleNumber) pair('Vehicle Number', vehicleNumber, 1);
+      else if (vehicleType) y += 26;
       if (enquiry.special_instructions) {
         doc.fillColor(MUTED).font('Helvetica').fontSize(8).text('ENQUIRY REMARKS', LEFT, y);
         doc.fillColor(INK).font('Helvetica').fontSize(9).text(enquiry.special_instructions, LEFT, y + 10, {

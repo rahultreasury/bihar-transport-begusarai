@@ -58,6 +58,7 @@ import {
   Ban,
   CheckCircle2,
   ChevronRight,
+  FileText,
   Loader2,
   Package,
   RefreshCw,
@@ -202,6 +203,10 @@ export default function AdminEnquiryWorkspace() {
   const { id } = useParams();
 
   const [enquiry, setEnquiry] = useState(null);
+  // The single short id is the enquiry_number and mirrors reference_code; it is
+  // the same value the list and the customer page display, so the operator URL
+  // carries it too. The numeric id remains a valid fallback for resolution.
+  const enquiryRef = enquiry?.reference_code || enquiry?.enquiry_number || id;
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
@@ -385,7 +390,7 @@ export default function AdminEnquiryWorkspace() {
                     Enquiry
                   </span>
                   <h1 className="font-mono text-[19px] font-bold leading-none tracking-tight text-[#1e3a5f] sm:text-[22px]">
-                    #{enquiry.enquiry_number}
+                    #{enquiryRef}
                   </h1>
                   <span
                     className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide ${statusTone(status)}`}
@@ -394,10 +399,10 @@ export default function AdminEnquiryWorkspace() {
                   </span>
                   {booking ? (
                     <Link
-                      to={`/admin/bookings/${booking.booking_number}`}
+                      to={`/admin/bookings/${booking.reference_code || booking.booking_number}`}
                       className="rounded-full bg-slate-100 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-slate-700 transition hover:bg-slate-200"
                     >
-                      Booking {booking.booking_number}
+                      Booking {booking.reference_code || booking.booking_number}
                     </Link>
                   ) : null}
                 </div>
@@ -574,7 +579,7 @@ export default function AdminEnquiryWorkspace() {
                   quoteLabel={finalQuote}
                   pickup={enquiry.route?.pickup_location || enquiry.schedule?.pickup_location || null}
                   drop={enquiry.route?.drop_location || enquiry.schedule?.drop_location || null}
-                  customerOfferUrl={`/booking/enquiry/${enquiry.enquiry_number}`}
+                  customerOfferUrl={`/booking/enquiry/${enquiry.reference_code || enquiry.enquiry_number}`}
                   tripUrl={assignment?.trip_id ? `/admin/trips/${assignment.trip_id}` : null}
                   assignment={assignment}
                 />
@@ -681,7 +686,7 @@ export default function AdminEnquiryWorkspace() {
                       ) : null}
                       <p className="mt-1.5 text-[12.5px] leading-relaxed text-emerald-900/80">
                         {hasBooking
-                          ? `Trip confirmed. Booking ${enquiry.booking.booking_number} was created automatically — the next step is Vehicle Hire.`
+                          ? `Trip confirmed. Booking ${enquiry.booking.reference_code || enquiry.booking.booking_number} was created automatically — the next step is Vehicle Hire.`
                           : 'Trip confirmed. The next step is Vehicle Hire.'}
                       </p>
                       <p className="mt-1.5 text-[12.5px] leading-relaxed text-emerald-900/80">
@@ -692,10 +697,10 @@ export default function AdminEnquiryWorkspace() {
                     </div>
                     {hasBooking ? (
                       <Link
-                        to={`/admin/bookings/${enquiry.booking.booking_number}`}
+                        to={`/admin/bookings/${enquiry.booking.reference_code || enquiry.booking.booking_number}`}
                         className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[#1e3a5f] transition hover:text-amber-600"
                       >
-                        Open booking {enquiry.booking.booking_number}
+                        Open booking {enquiry.booking.reference_code || enquiry.booking.booking_number}
                         <ArrowRight className="h-3.5 w-3.5" strokeWidth={2.5} aria-hidden="true" />
                       </Link>
                     ) : null}
@@ -716,31 +721,40 @@ export default function AdminEnquiryWorkspace() {
                   </div>
                 ) : (
                   <div className="space-y-2.5">
-                    {canStartReview ? (
-                      <ActionButton
-                        tone="navy"
-                        icon={Shield}
-                        disabled={busy === 'review'}
-                        onClick={() =>
-                          run(
-                            'review',
-                            () => adminEnquiryAPI.update(id, { status: 'ADMIN_REVIEW' }),
-                            'Review started'
-                          )
-                        }
+                    <div className="flex flex-wrap items-center gap-2">
+                      {canStartReview ? (
+                        <ActionButton
+                          tone="navy"
+                          icon={Shield}
+                          disabled={busy === 'review'}
+                          onClick={() =>
+                            run(
+                              'review',
+                              () => adminEnquiryAPI.update(id, { status: 'ADMIN_REVIEW' }),
+                              'Review started'
+                            )
+                          }
+                        >
+                          Start Reviewing
+                        </ActionButton>
+                      ) : null}
+                      <Link
+                        to={`/admin/enquiries/${enquiryRef}/give-rate`}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#1e3a5f] px-3.5 py-2 text-[12.5px] font-semibold text-white transition hover:bg-[#16294a] focus:outline-none focus:ring-2 focus:ring-[#1e3a5f]/40 focus:ring-offset-1"
                       >
-                        Start Reviewing
-                      </ActionButton>
-                    ) : null}
+                        <FileText className="h-3.5 w-3.5" strokeWidth={2.25} aria-hidden="true" />
+                        Give Rate / Prepare Quote
+                      </Link>
+                    </div>
                     {status === ENQUIRY_STATUS.ADMIN_REVIEW ? (
                       <Notice tone="neutral">
-                        <span className="font-semibold">Under Review.</span> Prepare the quotation in the Vehicle Hire
-                        workspace, then finalize and send it to the customer from there.
+                        <span className="font-semibold">Under Review.</span> Prepare the quotation on the Give Rate
+                        screen, then save it and send it to the customer from there.
                       </Notice>
                     ) : status === ENQUIRY_STATUS.QUOTE_READY ? (
                       <Notice tone="success">
                         <span className="font-semibold">Quote prepared.</span> The quotation is ready. Send it to
-                        the customer from the Vehicle Hire workspace.
+                        the customer from the Give Rate screen.
                       </Notice>
                     ) : status === ENQUIRY_STATUS.AWAITING_CUSTOMER_ACCEPTANCE ? (
                       <Notice tone="success">
@@ -755,7 +769,7 @@ export default function AdminEnquiryWorkspace() {
                     )}
                     {hasBooking ? (
                       <Link
-                        to={`/admin/bookings/${booking.booking_number}`}
+                        to={`/admin/bookings/${booking.reference_code || booking.booking_number}`}
                         className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#1e3a5f] px-3.5 py-2 text-[12.5px] font-semibold text-white transition hover:bg-[#16294a] focus:outline-none focus:ring-2 focus:ring-[#1e3a5f]/40 focus:ring-offset-1"
                       >
                         View Booking

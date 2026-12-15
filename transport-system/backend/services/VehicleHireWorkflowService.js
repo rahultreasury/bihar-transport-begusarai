@@ -1114,6 +1114,7 @@ class VehicleHireWorkflowService {
         city: true,
         state: true,
         address: true,
+        gst_number: true,
         status: true,
         is_active: true,
       },
@@ -1271,12 +1272,17 @@ class VehicleHireWorkflowService {
 
     if (businessModel) {
       const model = String(businessModel).toUpperCase();
-      andClauses.push({
-        OR: [
-          { business_model: model },
-          { vehicleHire: { business_model: model } },
-        ],
-      });
+      const validModels = ['CONTRACT', 'COMMISSION'];
+      if (validModels.includes(model)) {
+        andClauses.push({
+          OR: [
+            { business_model: model },
+            { vehicleHire: { business_model: model } },
+          ],
+        });
+      }
+      // Invalid business_model values are silently skipped to prevent
+      // PrismaClientValidationError / HTTP 500. The filter is simply ignored.
     }
 
     if (term) {

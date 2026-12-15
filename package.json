@@ -1,5 +1,16 @@
 {
-  "dependencies": {
-    "@react-google-maps/api": "^2.20.8"
+  "name": "bihar-transport-erp",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "dev": "concurrently --kill-others-on-fail -n backend,frontend \"npm run dev:backend\" \"npm run dev:frontend\"",
+    "dev:backend": "npm run dev --prefix transport-system/backend",
+    "dev:frontend": "npm run dev --prefix transport-system/frontend",
+    "build": "npm run build --prefix transport-system/frontend",
+    "test:backend": "npm run test --prefix transport-system/backend",
+    "install:all": "npm install && npm install --prefix transport-system/backend && npm install --prefix transport-system/frontend"
+  },
+  "devDependencies": {
+    "concurrently": "^8.2.2"
   }
 }

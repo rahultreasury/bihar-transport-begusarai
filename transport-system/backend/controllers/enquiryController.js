@@ -92,7 +92,8 @@ function buildCtx(req) {
  *     data: {
  *       enquiryId:   "<db primary key>",     numeric id, backend-generated
  *       enquiry_id:  "<same value>",         alias, for callers used to the DTO key
- *       enquiryNumber: "BTB-YYYYMMDD-NNNNNN", canonical number used in the URL
+ *       requestId:   "BTB-2507",            lifecycle id = enquiry = future booking
+ *       enquiryNumber: "BTB-2507",          canonical number used in the URL
  *       bookingId:   null | "<id>",           set only once a Booking row exists
  *       booking_id:  null | "<same value>",   alias
  *       enquiry:     { ...customer DTO... },  the COMPLETE renderable enquiry
@@ -133,10 +134,13 @@ const createEnquiry = asyncHandler(async (req, res) => {
     message,
     data: {
       // ── Identifiers, straight from the database ──────────────────────────
+      requestId: enquiryNumber,
+      request_id: enquiryNumber,
       enquiryId: enquiry.enquiry_id,
       enquiry_id: enquiry.enquiry_id,
       enquiryNumber,
       enquiry_number: enquiryNumber,
+      status: enquiry.status,
       bookingId: resolvedBookingId,
       booking_id: resolvedBookingId,
       booking_number: booking_number,
@@ -259,10 +263,20 @@ const acceptQuote = asyncHandler(async (req, res) => {
       : 'Quote accepted. Your trip is confirmed.',
     data: {
       enquiry: toCustomerEnquiry(fresh, events),
+      // ONE lifecycle id: the confirmed Booking ID IS the Request ID.
+      bookingId: result.booking
+        ? result.booking.reference_code || result.booking.booking_number || null
+        : null,
+      reference_code: result.booking
+        ? result.booking.reference_code || result.booking.booking_number || null
+        : null,
+      status: fresh.status,
       booking: result.booking
         ? {
             booking_id: result.booking.booking_id,
+            bookingId: result.booking.reference_code || result.booking.booking_number || null,
             booking_number: result.booking.booking_number,
+            reference_code: result.booking.reference_code || null,
             status: result.booking.status,
           }
         : null,

@@ -141,6 +141,9 @@ export default function AdminTopHeader({
   // ⌘K / Ctrl+K focuses the global search, matching the hint in the field.
   useEffect(() => {
     const handleShortcut = (event) => {
+      const target = event.target;
+      const tagName = target?.tagName?.toUpperCase();
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tagName)) return;
       if ((event.metaKey || event.ctrlKey) && String(event.key).toLowerCase() === 'k') {
         event.preventDefault();
         searchRef.current?.focus();
@@ -426,24 +429,20 @@ export default function AdminTopHeader({
             <button
               type="button"
               onClick={() => setProfileOpen((open) => !open)}
-              aria-label="Open profile menu"
+              title="System Administrator"
+              aria-label="System Administrator"
               aria-haspopup="menu"
               aria-expanded={profileOpen}
-              className="flex h-10 items-center gap-1.5 rounded-[9px] pl-0.5 pr-1 transition-colors hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-bt-orange"
+              className="inline-flex items-center gap-1.5 shrink-0 rounded-full transition-[box-shadow,background-color] duration-150 hover:bg-slate-50 hover:ring-2 hover:ring-slate-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-bt-orange"
             >
               <span
-                className="flex h-9 w-9 items-center justify-center rounded-full bg-[#12345C] text-[11.5px] font-bold tracking-[0.02em] text-white ring-2 ring-white"
+                className="w-9 h-9 min-w-[36px] min-h-[36px] aspect-square rounded-full shrink-0 p-0 flex items-center justify-center bg-[#0F2942] text-xs font-bold leading-none text-white ring-2 ring-white"
                 aria-hidden="true"
               >
                 {adminInitials}
               </span>
-              {!workspace ? (
-                <span className="hidden whitespace-nowrap text-[10px] font-semibold tracking-[-0.04em] text-[#0B2B52] md:block">
-                  {adminName}
-                </span>
-              ) : null}
               <ChevronDown
-                className={`h-3 w-3 text-slate-500 transition-transform ${profileOpen ? 'rotate-180' : ''}`}
+                className={`h-3 w-3 shrink-0 text-slate-500 transition-transform ${profileOpen ? 'rotate-180' : ''}`}
                 strokeWidth={2.2}
                 aria-hidden="true"
               />

@@ -43,6 +43,7 @@ const CanonicalFinancialService = require('../services/CanonicalFinancialService
 const VendorLedgerService = require('../services/VendorLedgerService');
 const { serializeTripFinancial, projectTransactionsForRole } = require('../dtos/TripFinancialDTO');
 const { validateTransition } = require('../utils/BookingStateMachine');
+const { ValidationError } = require('../utils/AppError');
 
 const tripFinancialService = new TripFinancialService();
 const tripAdvanceService = new TripAdvanceService();
@@ -752,7 +753,8 @@ router.post('/:bookingId/transactions', protect, adminOnly, async (req, res) => 
     });
   } catch (error) {
     console.error('Create transaction error:', error);
-    res.status(500).json({ success: false, message: error.message || 'Server error' });
+    const status = error instanceof ValidationError ? 400 : 500;
+    res.status(status).json({ success: false, message: error.message || 'Server error' });
   }
 });
 

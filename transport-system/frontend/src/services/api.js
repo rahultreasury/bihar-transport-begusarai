@@ -150,8 +150,9 @@ export const adminAPI = {
   getBookings: (params) => api.get('/admin/bookings', { params }),
   getLifecycleCounts: (params) => api.get('/admin/bookings/lifecycle-counts', { params }),
   getLifecycleSummary: (params) => api.get('/admin/bookings/lifecycle-summary', { params }),
+  getKpis: (params) => api.get('/admin/bookings/kpis', { params }),
   getBooking: (id) => api.get(`/admin/bookings/${id}`),
-  // Read a booking by its CANONICAL booking_number (BTB-YYYY-NNNNN) or legacy
+  // Read a booking by its CANONICAL booking_number (BTB-XXXXX) or legacy
   // reference. Used by the read-only detail page and dedicated assign pages,
   // all of which are navigated by booking number.
   getBookingByNumber: (bookingNumber) => api.get(`/admin/bookings/by-number/${encodeURIComponent(bookingNumber)}`),
@@ -662,8 +663,7 @@ export const clientAPI = {
 };
 
 // Standalone Trip Financial APIs (for trips without booking)
-export const tripFinancialAPI = {
-  getTripFinancials: (tripId) => api.get(`/trips/${tripId}/financials`),
+export const tripFinancialAPI = {  getTripFinancials: (tripId) => api.get(`/trips/${tripId}/financials`),
   getTripTransactions: (tripId) => api.get(`/trips/${tripId}/transactions`),
   recordClientPayment: (tripId, payload) => api.post(`/trips/${tripId}/payments/client`, payload),
   recordVendorTransaction: (tripId, payload) => api.post(`/trips/${tripId}/payments/vendor`, payload),
@@ -680,8 +680,47 @@ export const tripFinancialAPI = {
     }),
 };
 
-export default api;
+/**
+ * Customer Final Billing workspace — the Bill of Supply raised from a trip.
+ * The preview is rendered by the same backend PDF renderer the customer
+ * receives, so the page in the iframe and the page in the download are one
+ * document, not two approximations.
+ */
+export const tripBillingAPI = {
+  getWorkspace: (tripId, params = {}) =>
+    api.get(`/admin/trips/${tripId}/billing`, { params }),
+  generate: (tripId, payload) =>
+    api.post(`/admin/trips/${tripId}/billing`, payload, { timeout: 45000 }),
+  preview: (tripId, payload, config = {}) =>
+    api.post(`/admin/trips/${tripId}/billing/preview`, payload, {
+      responseType: 'blob',
+      timeout: 45000,
+      ...config,
+    }),
+  getPdf: (tripId, invoiceId) =>
+    api.get(`/admin/trips/${tripId}/billing/${invoiceId}/pdf`, {
+      responseType: 'blob',
+      timeout: 45000,
+    }),
+  send: (tripId, invoiceId, payload) =>
+    api.post(`/admin/trips/${tripId}/billing/${invoiceId}/send`, payload, {
+      timeout: 60000,
+    }),
+};
 
+/**
+ * The customer's copy. Only a SENT bill is ever visible here — drafts stay in
+ * the admin console. `billPdfUrl` resolves through the axios base URL so the
+ * link works whether the API is proxied or hosted on its own origin.
+ */
+export const publicBillingAPI = {
+  getBill: (reference, config = {}) =>
+    api.get(`/public/bookings/${encodeURIComponent(reference)}/bill`, config),
+  billPdfUrl: (reference) =>
+    api.getUri({ url: `/public/bookings/${encodeURIComponent(reference)}/bill.pdf` }),
+};
+
+export default api;
 
 export const globalSearchAPI = {
   search: (query, config = {}) =>

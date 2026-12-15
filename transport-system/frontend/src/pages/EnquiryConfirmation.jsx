@@ -161,6 +161,167 @@ function toAmount(value) {
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
 }
+
+/* ── 5-minute match-window countdown ───────────────────────────────────────
+   Anchored to the request's real creation time so a refresh preserves the
+   exact remaining seconds. When the API payload has no creation timestamp the
+   deadline is read from (or written to) sessionStorage keyed by the enquiry id. */
+const MATCH_WINDOW_MS = 5 * 60 * 1000;
+const MATCH_WINDOW_SECONDS = MATCH_WINDOW_MS / 1000;
+
+function useMatchWindowCountdown(enquiryId, createdAtRaw) {
+  const [deadline, setDeadline] = useState(null);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (enquiryId === null && !createdAtRaw) {
+      setDeadline(null);
+      return;
+    }
+
+    const key =
+      enquiryId !== null && enquiryId !== undefined ? `btb:match-window:${enquiryId}` : null;
+    const createdAtMs =
+      createdAtRaw !== null && createdAtRaw !== undefined && createdAtRaw !== ''
+        ? new Date(createdAtRaw).getTime()
+        : NaN;
+
+    if (Number.isFinite(createdAtMs)) {
+      const anchoredDeadline = createdAtMs + MATCH_WINDOW_MS;
+      setDeadline(anchoredDeadline);
+      if (key) {
+        try {
+          sessionStorage.setItem(key, String(anchoredDeadline));
+        } catch {
+          /* storage unavailable — the server timestamp still anchors the timer */
+        }
+      }
+      return;
+    }
+
+    if (key) {
+      try {
+        const stored = Number(sessionStorage.getItem(key));
+        if (Number.isFinite(stored) && stored > 0) {
+          setDeadline(stored);
+          return;
+        }
+      } catch {
+        /* storage unavailable — fall through to a fresh window */
+      }
+    }
+
+    const fallbackDeadline = Date.now() + MATCH_WINDOW_MS;
+    if (key) {
+      try {
+        sessionStorage.setItem(key, String(fallbackDeadline));
+      } catch {
+        /* ignore */
+      }
+    }
+    setDeadline(fallbackDeadline);
+  }, [enquiryId, createdAtRaw]);
+
+  useEffect(() => {
+    if (deadline === null) return undefined;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 250);
+    return () => window.clearInterval(timer);
+  }, [deadline]);
+
+  const remainingMs = deadline === null ? MATCH_WINDOW_MS : Math.max(0, deadline - now);
+  const remainingSeconds =
+    deadline === null
+      ? MATCH_WINDOW_SECONDS
+      : Math.min(MATCH_WINDOW_SECONDS, Math.max(0, Math.ceil(remainingMs / 1000)));
+  const expired = deadline !== null && remainingMs <= 0;
+  const progress = ((MATCH_WINDOW_SECONDS - remainingSeconds) / MATCH_WINDOW_SECONDS) * 100;
+  const minutes = String(Math.floor(remainingSeconds / 60)).padStart(2, '0');
+  const seconds = String(remainingSeconds % 60).padStart(2, '0');
+
+  return {
+    remainingSeconds,
+    expired,
+    progress,
+    label: `${minutes}:${seconds}`,
+  };
+}
+
+/* ── Vehicle search status card + live match-window countdown ──────────────
+   Kept as its own component so the 250ms countdown tick only re-renders this
+   card, never the map or the rest of the confirmation page. */
+function VehicleSearchStatusCard({
+  enquiryId,
+  createdAt,
+  distanceKm,
+  waitingForQuote,
+  onViewFullRoute,
+}) {
+  const matchCountdown = useMatchWindowCountdown(enquiryId, createdAt);
+  const showPriorityReview = matchCountdown.expired && waitingForQuote;
+
+  return (
+    <div className="mt-3 overflow-hidden rounded-2xl border border-[#F5A623]/20 bg-[#F5A623]/[0.06] p-4 shadow-sm">
+      <div className="flex items-start gap-3">
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#F5A623]/20">
+          <Radio className="h-5 w-5 text-[#F5A623]" aria-hidden="true" />
+        </div>
+        <div className="flex-1 min-w-0">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="min-w-0">
+              <h3 className="text-base font-bold text-[#172B4D]">
+                Finding the right truck for you
+              </h3>
+              <p className="mt-0.5 text-sm leading-relaxed text-slate-600">
+                {showPriorityReview
+                  ? 'Our dispatch desk is finalizing the best rate for your route.'
+                  : "We're checking suitable transport options near your pickup location."}
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              {distanceKm != null && (
+                <span className="rounded-full border border-[#172B4D]/10 bg-white/80 px-2.5 py-1 text-xs font-semibold text-[#172B4D]/75 whitespace-nowrap">
+                  {formatKm(distanceKm)}
+                </span>
+              )}
+              {showPriorityReview ? (
+                <div className="flex items-center gap-1.5 rounded-xl bg-[#172B4D] px-3 py-2 text-xs font-bold text-[#F5A623] shadow-[0_8px_20px_-10px_rgba(23,43,77,0.6)] ring-1 ring-[#F5A623]/35 transition-all duration-500">
+                  <span className="relative flex h-1.5 w-1.5" aria-hidden="true">
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#F5A623]/70" />
+                    <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-[#F5A623]" />
+                  </span>
+                  Priority Review
+                </div>
+              ) : (
+                <div className="flex flex-col items-end rounded-xl bg-[#172B4D] px-3 py-1.5 shadow-[0_8px_20px_-10px_rgba(23,43,77,0.6)] ring-1 ring-[#F5A623]/35">
+                  <span className="text-[9px] font-semibold uppercase tracking-[0.14em] text-[#F5A623]">
+                    Est. match window
+                  </span>
+                  <span className="mt-0.5 text-base font-bold leading-none tracking-tight text-white tabular-nums">
+                    {matchCountdown.label}
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onViewFullRoute}
+            className="mt-2 text-xs font-medium text-[#F5A623] hover:text-[#F5A623]/80"
+          >
+            View Full Route
+          </button>
+        </div>
+      </div>
+      <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-[#F5A623]/10">
+        <div
+          className="h-full rounded-full bg-gradient-to-r from-[#F5A623] to-[#FBBF24] transition-[width] duration-300 ease-linear"
+          style={{ width: `${matchCountdown.progress}%` }}
+        />
+      </div>
+    </div>
+  );
+}
 import { FALLBACK_CUSTOMER_CARE, buildWhatsAppUrl, buildCallUrl } from '../config/customerCare';
 import { useEnquiryRealtime } from '../hooks/useEnquiryRealtime';
 import { useSearchNarrative } from '../hooks/useSearchNarrative';
@@ -176,6 +337,7 @@ import {
   ENQUIRY_STATUS,
   TERMINAL_STATUSES,
 } from '../utils/enquiryFormat';
+import { isConfirmedLifecycleStatus } from '../utils/confirmedBooking';
 
 import SupportCard from '../components/enquiry/SupportCard';
 import RequestIdCard from '../components/enquiry/RequestIdCard';
@@ -364,6 +526,10 @@ export default function EnquiryConfirmation() {
   const [declineReason, setDeclineReason] = useState('');
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef(null);
+  // Guards the "already confirmed" redirect so it can fire once, and lets the
+  // accept handler navigate first with seeded state without a second navigate
+  // racing it.
+  const autoRedirectRef = useRef(false);
   const mapRef = useRef(null);
 
   /* ── Retention / conditional-charge disclosure visibility ─────────────────
@@ -523,8 +689,10 @@ export default function EnquiryConfirmation() {
   }, [enquiryNumber, queryClient]);
 
   const copyRequestId = async () => {
-    if (!enquiry?.enquiry_number) return;
-    const text = String(enquiry.enquiry_number);
+    const requestId =
+      enquiry?.reference_code || enquiry?.booking?.reference_code || enquiry?.enquiry_number;
+    if (!requestId) return;
+    const text = String(requestId);
     try {
       if (navigator.clipboard && window.isSecureContext) {
         await navigator.clipboard.writeText(text);
@@ -584,9 +752,11 @@ export default function EnquiryConfirmation() {
       setAction(kind);
       try {
         let updated = null;
+        let acceptedPayload = null;
         if (kind === 'accept') {
           const { data } = await enquiryAPI.accept(enquiryNumber);
           updated = data?.data?.enquiry || null;
+          acceptedPayload = data?.data || null;
         } else if (kind === 'reject') {
           const { data } = await enquiryAPI.reject(enquiryNumber, declineReason || undefined);
           updated = data?.data?.enquiry || null;
@@ -604,6 +774,31 @@ export default function EnquiryConfirmation() {
         // The quotation's own state changes with the decision, so re-read it
         // from the server instead of assuming what it now says.
         queryClient.invalidateQueries({ queryKey: [ENQUIRY_QUERY_KEY, enquiryNumber, 'quote'] });
+
+        // ACCEPT → the dedicated confirmed-booking cockpit.
+        //
+        // Navigation is immediate and carries the server's updated enquiry as
+        // router state, so the destination paints the confirmed hero, price and
+        // booking ID on its FIRST frame instead of flashing an empty skeleton.
+        // The destination revalidates in the background.
+        if (kind === 'accept') {
+          const confirmedId =
+            acceptedPayload?.reference_code ||
+            acceptedPayload?.bookingId ||
+            updated?.reference_code ||
+            updated?.booking?.reference_code ||
+            updated?.enquiry_number ||
+            enquiryNumber;
+          if (confirmedId) {
+            autoRedirectRef.current = true;
+            navigate(`/booking/confirmed/${encodeURIComponent(confirmedId)}`, {
+              state: {
+                enquiry: updated,
+                quotation: quoteQuery.data?.quotation || null,
+              },
+            });
+          }
+        }
       } catch (err) {
         // The message is stored together with the action that produced it, so the
         // failure is reported NEXT TO the control the customer pressed — the
@@ -620,7 +815,7 @@ export default function EnquiryConfirmation() {
         setAction(null);
       }
     },
-    [enquiryNumber, declineReason, queryClient]
+    [enquiryNumber, declineReason, queryClient, navigate, quoteQuery.data?.quotation]
   );
 
   /* ── Derived state ──────────────────────────────────────────────────── */
@@ -643,6 +838,44 @@ export default function EnquiryConfirmation() {
     ENQUIRY_STATUS.IN_PROGRESS,
     ENQUIRY_STATUS.COMPLETED,
   ].includes(status);
+
+  // ONE lifecycle id: Request ID === Enquiry ID === confirmed Booking ID.
+  // It is shown as the Request ID from the first frame and only re-labelled as
+  // BOOKING CONFIRMED once the server reports acceptance/confirmation.
+  const lifecycleId =
+    enquiry?.reference_code ||
+    enquiry?.enquiry_number ||
+    enquiry?.booking?.reference_code ||
+    enquiry?.booking?.booking_number ||
+    null;
+
+  /* ── Post-confirmation links belong on the confirmed cockpit ─────────────
+     The enquiry page exists to collect a decision. Once the server reports a
+     confirmed (or later) lifecycle status there is no decision left to collect,
+     so open the dedicated page instead — same ID, richer post-booking view.
+     The redirect is skipped when the accept handler is already navigating, so
+     its seeded state paints the destination immediately without a double
+     navigation. */
+  useEffect(() => {
+    if (autoRedirectRef.current) return;
+    if (!enquiry) return;
+
+    const lifecycleStatuses = [enquiry.status, enquiry.booking?.status].filter(Boolean);
+    if (lifecycleStatuses.length === 0) return;
+    if (!lifecycleStatuses.some((value) => isConfirmedLifecycleStatus(value))) return;
+
+    const id = lifecycleId || enquiryNumber;
+    if (!id) return;
+
+    autoRedirectRef.current = true;
+    navigate(`/booking/confirmed/${encodeURIComponent(id)}`, {
+      replace: true,
+      state: {
+        enquiry,
+        quotation: quoteQuery.data?.quotation || null,
+      },
+    });
+  }, [enquiry, lifecycleId, enquiryNumber, navigate, quoteQuery.data?.quotation]);
 
   /* ── Driver identity: blurred until the quotation is accepted ───────────────
      THE SERVER IS THE ONLY SWITCH. `isQuoteAccepted` is derived from the
@@ -859,12 +1092,12 @@ export default function EnquiryConfirmation() {
                   <div className="mt-3 flex flex-col gap-2">
                     <div className="flex items-center gap-2">
                       <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-white/60">
-                        REQUEST ID
+                        REQUEST ID:
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="min-w-0 select-all break-all font-mono text-lg font-bold tracking-wider text-white sm:text-xl">
-                        {enquiry.enquiry_number}
+                        {enquiry.reference_code || enquiry.enquiry_number}
                       </span>
                       <button
                         type="button"
@@ -879,19 +1112,19 @@ export default function EnquiryConfirmation() {
                         {copied ? 'Copied' : 'Copy'}
                       </button>
                       <Link
-                        to={`/track/${encodeURIComponent(enquiry.enquiry_number)}`}
+                        to={`/track/${encodeURIComponent(
+                          enquiry.reference_code || enquiry.enquiry_number
+                        )}`}
                         className="inline-flex items-center gap-1.5 rounded-lg bg-[#F5A623] px-2.5 py-1.5 text-xs font-semibold text-[#172B4D] transition hover:bg-[#F5A623]/90"
                       >
                         Track Request
                         <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                       </Link>
                     </div>
-                    {enquiry.booking?.booking_number && (
-                      <p className="text-xs text-white/70">
-                        Booking reference:{' '}
-                        <span className="font-mono font-semibold text-white">
-                          {enquiry.booking.booking_number}
-                        </span>
+                    {isQuoteAccepted && lifecycleId && (
+                      <p className="text-xs font-semibold tracking-wide text-emerald-300">
+                        BOOKING CONFIRMED · ID:{' '}
+                        <span className="font-mono font-bold text-white">{lifecycleId}</span>
                       </p>
                     )}
                   </div>
@@ -940,14 +1173,6 @@ export default function EnquiryConfirmation() {
                   {RETENTION_HEADLINE} {RETENTION_DISCLOSURE}
                 </p>
 
-                {enquiry.booking?.booking_number && (
-                  <p className="mt-2 text-[12.5px] text-slate-500">
-                    Booking reference:{' '}
-                    <span className="font-semibold text-[#172B4D]">
-                      {enquiry.booking.booking_number}
-                    </span>
-                  </p>
-                )}
               </div>
             )}
 
@@ -1439,47 +1664,29 @@ export default function EnquiryConfirmation() {
               mode={isQuoteAccepted ? 'CONFIRMED_ROUTE' : 'PICKUP_SEARCH'}
             />
 
-            {/* Vehicle Search Status Card */}
-            <div className="mt-3 overflow-hidden rounded-2xl border border-[#F5A623]/20 bg-[#F5A623]/[0.06] p-4 shadow-sm">
-              <div className="flex items-start gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#F5A623]/20">
-                  <Radio className="h-5 w-5 text-[#F5A623]" aria-hidden="true" />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <h3 className="text-base font-bold text-[#172B4D]">
-                        Finding the right truck for you
-                      </h3>
-                      <p className="mt-0.5 text-sm leading-relaxed text-slate-600">
-                        We're checking suitable transport options near your pickup location.
-                      </p>
-                    </div>
-                    {enquiry.route?.distance_km != null && (
-                      <span className="text-xs font-medium text-[#172B4D]/70 whitespace-nowrap">
-                        {formatKm(enquiry.route.distance_km)}
-                      </span>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (mapRef.current) {
-                        mapRef.current.fitMapBounds();
-                      }
-                    }}
-                    className="mt-2 text-xs font-medium text-[#F5A623] hover:text-[#F5A623]/80"
-                  >
-                    View Full Route
-                  </button>
-                </div>
-              </div>
-              <div className="mt-3 h-1 w-full overflow-hidden rounded-full bg-[#F5A623]/10">
-                <div className="h-full w-full animate-pulse rounded-full bg-[#F5A623]" style={{
-                  animation: 'pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite'
-                }} />
-              </div>
-            </div>
+            {/* Vehicle Search Status Card + live 5-minute match window */}
+            <VehicleSearchStatusCard
+              enquiryId={
+                enquiry.id ??
+                enquiry.enquiry_id ??
+                enquiry.enquiry_number ??
+                enquiry.reference_code ??
+                null
+              }
+              createdAt={
+                enquiry.createdAt ??
+                enquiry.created_at ??
+                enquiry.timeline?.created_at ??
+                null
+              }
+              distanceKm={enquiry.route?.distance_km}
+              waitingForQuote={!hasFinalQuote && !isQuoteAccepted && !isClosed}
+              onViewFullRoute={() => {
+                if (mapRef.current) {
+                  mapRef.current.fitMapBounds();
+                }
+              }}
+            />
           </div>
 
           {/* ── 2. RIGHT COLUMN ── */}
@@ -1606,7 +1813,13 @@ export default function EnquiryConfirmation() {
                   {enquiry.events.length > 4 && (
                     <button
                       type="button"
-                      onClick={() => navigate(`/track/${encodeURIComponent(enquiry.enquiry_number)}`)}
+                      onClick={() =>
+                        navigate(
+                          `/track/${encodeURIComponent(
+                            enquiry.reference_code || enquiry.enquiry_number
+                          )}`
+                        )
+                      }
                       className="text-xs font-medium text-[#F5A623] hover:text-[#F5A623]/80"
                     >
                       View All
@@ -1797,7 +2010,7 @@ export default function EnquiryConfirmation() {
           the document, so it never covers the map's own controls while the map
           is on screen. */}
       <div className="fixed inset-x-0 bottom-0 z-30 border-t border-[#172B4D]/10 bg-white/95 px-3 py-3 shadow-[0_-4px_20px_-6px_rgba(23,43,77,0.12)] backdrop-blur md:hidden">
-        <MobileSupportBar enquiryNumber={enquiry.enquiry_number} />
+        <MobileSupportBar enquiryNumber={enquiry.reference_code || enquiry.enquiry_number} />
       </div>
     </div>
   );

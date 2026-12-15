@@ -96,11 +96,17 @@ router.get('/:id/quotation', readLimiter, quotationController.getQuotation);
 /** POST /:id/quotation — "[Save Quotation]": saves the rate. */
 router.post('/:id/quotation', writeLimiter, quotationController.saveQuotation);
 
+/** POST /:id/send-quotation — alias for [Send Quotation]. */
+router.post('/:id/send-quotation', writeLimiter, quotationController.sendQuotation);
+
 /** POST /:id/quotation/send — "[Send Quotation]": publishes it, enquiry stays OPEN. */
 router.post('/:id/quotation/send', writeLimiter, quotationController.sendQuotation);
 
 /** GET /:id/quotation/download — "[Download Quotation]": real PDF from the DB. */
 router.get('/:id/quotation/download', readLimiter, quotationController.downloadQuotation);
+
+/** POST /:id/confirm — alias for [Confirm Order →]. */
+router.post('/:id/confirm', writeLimiter, quotationController.confirmOrder);
 
 /** POST /:id/quotation/confirm-order — "[Confirm Order]": converts to ONE order. */
 router.post('/:id/quotation/confirm-order', writeLimiter, quotationController.confirmOrder);

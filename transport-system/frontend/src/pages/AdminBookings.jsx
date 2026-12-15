@@ -5,7 +5,8 @@ import React, {
   useCallback,
   useRef
 } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useCrossPageSync, broadcastDataChange } from '../hooks/useCrossPageSync';
 import {
   RefreshCw,
   Plus,
@@ -26,9 +27,18 @@ import {
   BarChart3,
   Activity,
   Clock,
+  FileText,
+  Download,
+  ExternalLink,
+  AlertTriangle,
+  DollarSign,
+  CreditCard,
+  Upload,
+  Eye,
+  Truck as TruckIcon,
 } from 'lucide-react';
 import { adminAPI } from '../services/api';
-import AdminShell from '../components/admin-premium/layout/AdminShell';
+import AdminShell, { AdminModal } from '../components/admin-premium/ui';
 import { LoadingSkeleton } from '../components/admin-premium/ui/LoadingSkeleton';
 import EmptyState from '../components/admin-premium/ui/EmptyState';
 import PremiumTable from '../components/admin-premium/ui/PremiumTable';
@@ -69,7 +79,7 @@ function AdminBookings() {
   const [pagination, setPagination] = useState({ page: 1, limit: ITEMS_PER_PAGE, total: 0, pages: 0 });
   const [sortField, setSortField] = useState('created_at');
   const [sortDirection, setSortDirection] = useState('desc');
-const [selectedBooking, setSelectedBooking] = useState(null);
+  const [selectedBooking, setSelectedBooking] = useState(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
   const [stats, setStats] = useState(null);
@@ -95,6 +105,37 @@ const [selectedBooking, setSelectedBooking] = useState(null);
   // Manual order creation modal state
   const [manualOrderModalOpen, setManualOrderModalOpen] = useState(false);
 
+  // KPI state
+  const [kpis, setKpis] = useState({
+    totalOrders: 0,
+    activeTrips: 0,
+    vehiclePending: 0,
+    inTransit: 0,
+    delivered: 0,
+    podPending: 0,
+    completed: 0,
+    outstandingAmount: 0,
+    totalBilled: 0,
+    paidAmount: 0,
+    balanceDue: 0,
+  });
+  const [kpiLoading, setKpiLoading] = useState(true);
+  const [kpiError, setKpiError] = useState(null);
+  const [activeCardFilter, setActiveCardFilter] = useState('total');
+
+  // Modal states for card actions
+  const [hireVehicleModalOpen, setHireVehicleModalOpen] = useState(false);
+  const [hireVehicleBookingId, setHireVehicleBookingId] = useState(null);
+  const [advanceStageModalOpen, setAdvanceStageModalOpen] = useState(false);
+  const [advanceStageBooking, setAdvanceStageBooking] = useState(null);
+  const [uploadPodModalOpen, setUploadPodModalOpen] = useState(false);
+  const [uploadPodBooking, setUploadPodBooking] = useState(null);
+  const [recordPaymentModalOpen, setRecordPaymentModalOpen] = useState(false);
+  const [recordPaymentBooking, setRecordPaymentBooking] = useState(null);
+  const [viewInvoiceBooking, setViewInvoiceBooking] = useState(null);
+  const [viewChallanBooking, setViewChallanBooking] = useState(null);
+  const [recordPaymentForm, setRecordPaymentForm] = useState({ amount: '', method: 'cash', reference: '', notes: '' });
+
   // Toast helper
   const showToast = useCallback((message, type = 'success') => {
     setToast({ message, type });
@@ -104,6 +145,7 @@ const [selectedBooking, setSelectedBooking] = useState(null);
   const filters = useBookingFilters();
   const selection = useBookingSelection(bookings);
   const tableRef = useRef(null);
+  const [searchParams, setSearchParams] = useSearchParams();
 
   // Fetch bookings
   const fetchBookings = useCallback(async (page = 1) => {
@@ -114,6 +156,7 @@ const [selectedBooking, setSelectedBooking] = useState(null);
         page,
         limit: ITEMS_PER_PAGE,
         ...filters.queryParams,
+        cardFilter: activeCardFilter !== 'total' ? activeCardFilter : undefined,
       };
 
       // Only include sort params if field is supported
@@ -138,7 +181,70 @@ const [selectedBooking, setSelectedBooking] = useState(null);
     } finally {
       setLoading(false);
     }
-  }, [filters.queryParams, sortField, sortDirection]);
+  }, [filters.queryParams, sortField, sortDirection, activeCardFilter]);
+
+  // Fetch KPIs from backend
+  const fetchKpis = useCallback(async () => {
+    setKpiLoading(true);
+    setKpiError(null);
+    try {
+      const response = await adminAPI.getKpis({ cardFilter: activeCardFilter });
+      if (response.data?.success && response.data.data) {
+        const data = response.data.data;
+        setKpis({
+          totalOrders: data.totalOrders ?? 0,
+          activeTrips: data.activeTrips ?? 0,
+          vehiclePending: data.vehiclePending ?? 0,
+          inTransit: data.inTransit ?? 0,
+          delivered: data.delivered ?? 0,
+          podPending: data.podPending ?? 0,
+          completed: data.completed ?? 0,
+          outstandingAmount: data.outstandingAmount ?? 0,
+          totalBilled: data.totalBilled ?? 0,
+          paidAmount: data.paidAmount ?? 0,
+          balanceDue: data.balanceDue ?? 0,
+        });
+      } else {
+        throw new Error(response.data?.message || 'Failed to fetch KPIs');
+      }
+    } catch (err) {
+      console.error('Error fetching KPIs:', err);
+      setKpiError(err.message || 'Failed to load KPIs');
+    } finally {
+      setKpiLoading(false);
+    }
+  }, [activeCardFilter]);
+
+  // Sync activeCardFilter with URL ?cardFilter=
+  useEffect(() => {
+    const filter = searchParams.get('cardFilter');
+    const validFilters = ['total', 'active', 'vehiclePending', 'inTransit', 'delivered', 'podPending', 'completed', 'outstanding'];
+    if (filter && validFilters.includes(filter)) {
+      setActiveCardFilter(filter);
+    } else if (!filter) {
+      setSearchParams({ cardFilter: activeCardFilter });
+    }
+  }, [searchParams, activeCardFilter, setSearchParams]);
+
+  // Cross-page sync: refetch KPIs and bookings when Vehicle Hire changes
+  useCrossPageSync({
+    onChanged: () => {
+      fetchKpis();
+      fetchBookings(pagination.page);
+    },
+    enabled: true,
+  });
+
+  // Sync URL filter param into local filter state
+  useEffect(() => {
+    const cardFilter = searchParams.get('cardFilter');
+    if (cardFilter && filters.setFilter) filters.setFilter(cardFilter);
+  }, [searchParams, filters]);
+
+  // Fetch KPIs on initial load and when activeCardFilter changes
+  useEffect(() => {
+    fetchKpis();
+  }, [fetchKpis]);
 
   // Fetch dashboard stats for quick stats bar
   const fetchStats = useCallback(async () => {
@@ -164,6 +270,63 @@ const [selectedBooking, setSelectedBooking] = useState(null);
       console.error('Error fetching lifecycle summary:', err);
     }
   }, []);
+
+  // Notify other pages of data changes
+  const notifyChange = useCallback(() => broadcastDataChange('bookings'), []);
+
+  // Card action handlers
+  const handleHireVehicle = useCallback((bookingId, bookingNumber) => {
+    setHireVehicleBookingId(bookingId);
+    setHireVehicleModalOpen(true);
+    navigate(`/admin/vehicle-hire?bookingId=${bookingId}`);
+  }, [navigate]);
+
+  const handleAdvanceStage = useCallback((booking) => {
+    setAdvanceStageBooking(booking);
+    setAdvanceStageModalOpen(true);
+  }, []);
+
+  const handleUploadPod = useCallback((booking) => {
+    setUploadPodBooking(booking);
+    setUploadPodModalOpen(true);
+  }, []);
+
+  const handleRecordPayment = useCallback((booking) => {
+    setRecordPaymentBooking(booking);
+    setRecordPaymentForm({ amount: '', method: 'cash', reference: '', notes: '' });
+    setRecordPaymentModalOpen(true);
+  }, []);
+
+  const handleViewInvoice = useCallback((bookingId) => {
+    setViewInvoiceBooking(bookingId);
+    window.open(`/admin/financials/invoice/${bookingId}`, '_blank');
+  }, []);
+
+  const handleViewChallan = useCallback((bookingId) => {
+    setViewChallanBooking(bookingId);
+    window.open(`/admin/vehicle-hire/challan/${bookingId}`, '_blank');
+  }, []);
+
+  const handleConfirmRecordPayment = useCallback(async () => {
+    if (!recordPaymentBooking || !recordPaymentForm.amount) return;
+    try {
+      await adminAPI.recordPayment(recordPaymentBooking.booking_id, {
+        amount: Number(recordPaymentForm.amount),
+        method: recordPaymentForm.method,
+        reference: recordPaymentForm.reference,
+        notes: recordPaymentForm.notes,
+      });
+      showToast('Payment recorded successfully', 'success');
+      setRecordPaymentModalOpen(false);
+      setRecordPaymentBooking(null);
+      fetchKpis();
+      fetchBookings(pagination.page);
+      notifyChange();
+    } catch (err) {
+      console.error('Error recording payment:', err);
+      showToast('Failed to record payment', 'error');
+    }
+  }, [recordPaymentBooking, recordPaymentForm, pagination.page, notifyChange]);
 
   // Initial load
   useEffect(() => {
@@ -225,9 +388,12 @@ const [selectedBooking, setSelectedBooking] = useState(null);
   const [newStatus, setNewStatus] = useState('');
   const [isUpdating, setIsUpdating] = useState(false);
 
-  // Open booking details in a READ-ONLY dedicated page (by canonical booking number)
+  // Open booking details in a READ-ONLY dedicated page. The unified customer
+  // reference comes first: for an enquiry-origin booking it is the same code
+  // shown on the enquiry and quotation. The internal BTB booking number is the
+  // fallback for older rows.
   const bookingIdentifier = useCallback((row) => {
-    return row?.booking_number || row?.booking_reference || null;
+    return row?.reference_code || row?.booking_number || row?.booking_reference || null;
   }, []);
 
   const openBooking = useCallback((row) => {
@@ -286,12 +452,13 @@ const [selectedBooking, setSelectedBooking] = useState(null);
       await adminAPI.updateBookingStatus(statusUpdateBookingId, newStatus);
       handleCloseStatusUpdate();
       fetchBookings(pagination.page);
+      notifyChange();
     } catch (err) {
       console.error('Error updating status:', err);
     } finally {
       setIsUpdating(false);
     }
-}, [statusUpdateBookingId, newStatus, pagination.page, fetchBookings, handleCloseStatusUpdate]);
+}, [statusUpdateBookingId, newStatus, pagination.page, fetchBookings, handleCloseStatusUpdate, notifyChange]);
 
   // Determine whether a booking row can open the deletion management modal.
   // Cancelled and rejected bookings are always eligible for the modal.
@@ -368,6 +535,7 @@ const [selectedBooking, setSelectedBooking] = useState(null);
       showToast('✓ ' + (data.message || `Booking ${actionLabels[selectedAction]} successfully`), 'success');
       fetchBookings(pagination.page);
       fetchStats();
+      notifyChange();
     } catch (err) {
       const structured = err?.response?.data?.error;
       const msg = structured?.message || err?.response?.data?.message || err?.message || 'Failed to process deletion action.';
@@ -376,7 +544,7 @@ const [selectedBooking, setSelectedBooking] = useState(null);
     } finally {
       setDeletingBooking(false);
     }
-  }, [deleteTarget, deletingBooking, selectedAction, confirmationCode, pagination.page, fetchBookings, fetchStats, showToast]);
+  }, [deleteTarget, deletingBooking, selectedAction, confirmationCode, pagination.page, fetchBookings, fetchStats, showToast, notifyChange]);
 
   // Confirm permanent delete from the second confirmation modal.
   const handleConfirmDelete = useCallback(async () => {
@@ -396,6 +564,7 @@ const [selectedBooking, setSelectedBooking] = useState(null);
       showToast('✓ ' + (data.message || 'Booking permanently deleted successfully'), 'success');
       fetchBookings(pagination.page);
       fetchStats();
+      notifyChange();
     } catch (err) {
       const structured = err?.response?.data?.error;
       const msg = structured?.message || err?.response?.data?.message || err?.message || 'Failed to permanently delete booking.';
@@ -404,7 +573,7 @@ const [selectedBooking, setSelectedBooking] = useState(null);
     } finally {
       setDeletingBooking(false);
     }
-  }, [deleteTarget, deletingBooking, confirmationCode, pagination.page, fetchBookings, fetchStats, showToast]);
+}, [deleteTarget, deletingBooking, confirmationCode, pagination.page, fetchBookings, fetchStats, showToast, notifyChange]);
 
 // Handle driver assignment — navigate to the dedicated full-page assignment workflow.
 // The driver's registered vehicle is auto-assigned (brokerage model), so there is
@@ -421,14 +590,21 @@ const handleCreateOrder = useCallback(() => {
   setManualOrderModalOpen(true);
 }, []);
 
-const handleManualOrderCreated = useCallback(
+  const handleManualOrderCreated = useCallback(
   (created) => {
     setManualOrderModalOpen(false);
-    const bookingNumber = created.booking?.booking_number || created.booking_number || '—';
+    const bookingNumber =
+      created.booking?.reference_code ||
+      created.booking?.booking_number ||
+      created.booking?.booking_reference ||
+      created.booking_number ||
+      '—';
     showToast(`✓ Manual order ${bookingNumber} created successfully`, 'success');
     fetchBookings(pagination.page);
     fetchStats();
     fetchLifecycleSummary();
+    fetchKpis();
+    notifyChange();
     if (created.trip?.trip_id) {
       navigate(`/admin/trips/${encodeURIComponent(created.trip.trip_id)}/vehicle-hire`);
     } else if (created.trip_number) {
@@ -438,7 +614,7 @@ const handleManualOrderCreated = useCallback(
       );
     }
   },
-  [fetchBookings, fetchStats, fetchLifecycleSummary, pagination.page, showToast]
+  [fetchBookings, fetchStats, fetchLifecycleSummary, fetchKpis, pagination.page, showToast, notifyChange, navigate]
 );
 
 // Review trips — filter to trips waiting for vehicle/loading (ORDER_CONFIRMED stage)
@@ -485,6 +661,8 @@ const handleReviewTrips = useCallback(() => {
         setQuoteModalOpen(false);
         fetchBookings(pagination.page);
         fetchStats();
+        fetchKpis();
+        notifyChange();
       } else {
         setQuoteError(response.data?.message || 'Failed to send quote');
       }
@@ -493,7 +671,7 @@ const handleReviewTrips = useCallback(() => {
     } finally {
       setSendingQuote(false);
     }
-  }, [quoteTarget, quotePrice, quoteNote, pagination.page, fetchBookings, fetchStats]);
+}, [quoteTarget, quotePrice, quoteNote, pagination.page, fetchBookings, fetchStats, fetchKpis, notifyChange]);
 
   // Bulk actions
   const handleBulkStatusUpdate = useCallback(async (newStatus) => {
@@ -509,11 +687,13 @@ const handleReviewTrips = useCallback(() => {
       }
       selection.clearSelection();
       fetchBookings(pagination.page);
+      fetchKpis();
+      notifyChange();
     } catch (err) {
       console.error('Bulk status update error:', err);
       setError(err?.response?.data?.message || err.message || 'Bulk update failed. Please try again.');
     }
-  }, [selection, fetchBookings, pagination.page, setError]);
+}, [selection, fetchBookings, pagination.page, setError, fetchKpis, notifyChange]);
 
   // Export CSV
   const handleExportCSV = useCallback(() => {
@@ -523,7 +703,7 @@ const handleReviewTrips = useCallback(() => {
       'Goods', 'Price', 'Status', 'Created', 'Vehicle'
     ];
     const rows = bookings.map(b => [
-      b.booking_reference,
+      b.reference_code || b.booking_number || b.booking_reference,
       `${b.customer_first_name || ''} ${b.customer_last_name || ''}`.trim(),
       b.customer_phone,
       b.pickup_city,
@@ -562,10 +742,10 @@ const handleReviewTrips = useCallback(() => {
           <button
             onClick={() => openBooking(r)}
             className="font-semibold text-text hover:underline"
-            aria-label={`View order ${r.booking_number || r.booking_reference}`}
+            aria-label={`View order ${r.reference_code || r.booking_number || r.booking_reference}`}
             title="View order"
           >
-            {r.booking_number || r.booking_reference}
+            {r.reference_code || r.booking_number || r.booking_reference}
           </button>
           {r.created_at && (
             <div className="text-[11px] text-muted mt-0.5">
@@ -707,7 +887,7 @@ const handleReviewTrips = useCallback(() => {
         <button
           onClick={() => openBooking(r)}
           className="p-1.5 rounded-lg hover:bg-hover/60 transition text-muted"
-          aria-label={`View details for ${r.booking_number || r.booking_reference}`}
+          aria-label={`View details for ${r.reference_code || r.booking_number || r.booking_reference}`}
           title="View"
         >
           <ArrowRight className="w-4 h-4" />
@@ -727,7 +907,7 @@ const handleReviewTrips = useCallback(() => {
           onClick={() => openBooking(booking)}
           className="text-amber-600 dark:text-amber-400 font-semibold hover:underline"
         >
-          {booking.booking_number || booking.booking_reference}
+          {booking.reference_code || booking.booking_number || booking.booking_reference}
         </button>
 <StatusBadge status={booking.status} quoteStatus={booking.quote_status} size="sm" />
       </div>
@@ -854,82 +1034,90 @@ const handleReviewTrips = useCallback(() => {
           <PremiumKpiCard
             key="totalOrders"
             label="Total Orders"
-            value={kpi.totalOrders}
+            value={kpis.totalOrders}
             icon={ClipboardList}
             tone="blue"
             compact
-            onClick={() => filters.setStage('ALL')}
+            isActive={activeCardFilter === 'total'}
+            onClick={() => { setActiveCardFilter('total'); setSearchParams({ cardFilter: 'total' }); }}
             ariaLabel="View all orders"
           />
           <PremiumKpiCard
             key="activeTrips"
             label="Bookings with Active Trips"
-            value={kpi.activeTrips}
+            value={kpis.activeTrips}
             icon={Truck}
             tone="green"
             compact
-            onClick={() => filters.setStage('ACTIVE_TRIPS')}
+            isActive={activeCardFilter === 'active'}
+            onClick={() => { setActiveCardFilter('active'); setSearchParams({ cardFilter: 'active' }); }}
             ariaLabel="Filter by active trips"
           />
           <PremiumKpiCard
             key="vehiclePending"
             label="Vehicle Pending"
-            value={kpi.vehiclePending}
+            value={kpis.vehiclePending}
             icon={LayoutList}
             tone="orange"
             compact
-            onClick={() => filters.setStage('VEHICLE_HIRED')}
+            isActive={activeCardFilter === 'vehiclePending'}
+            onClick={() => { setActiveCardFilter('vehiclePending'); setSearchParams({ cardFilter: 'vehiclePending' }); }}
             ariaLabel="Filter by vehicle pending"
           />
           <PremiumKpiCard
             key="inTransit"
             label="In Transit"
-            value={kpi.inTransit}
+            value={kpis.inTransit}
             icon={PackageCheck}
             tone="blue"
             compact
-            onClick={() => filters.setStage('TRANSIT')}
+            isActive={activeCardFilter === 'inTransit'}
+            onClick={() => { setActiveCardFilter('inTransit'); setSearchParams({ cardFilter: 'inTransit' }); }}
             ariaLabel="Filter by in transit"
           />
           <PremiumKpiCard
             key="delivered"
             label="Delivered"
-            value={kpi.delivered}
+            value={kpis.delivered}
             icon={PackageCheck}
             tone="green"
             compact
-            onClick={() => filters.setStage('DELIVERY')}
+            isActive={activeCardFilter === 'delivered'}
+            onClick={() => { setActiveCardFilter('delivered'); setSearchParams({ cardFilter: 'delivered' }); }}
             ariaLabel="Filter by delivered"
           />
           <PremiumKpiCard
             key="podPending"
             label="POD Pending"
-            value={kpi.podPending}
+            value={kpis.podPending}
             icon={FileCheck}
             tone="orange"
             compact
-            onClick={() => filters.setStage('POD')}
+            isActive={activeCardFilter === 'podPending'}
+            onClick={() => { setActiveCardFilter('podPending'); setSearchParams({ cardFilter: 'podPending' }); }}
             ariaLabel="Filter by POD pending"
           />
           <PremiumKpiCard
             key="completed"
             label="Completed"
-            value={kpi.completed}
+            value={kpis.completed}
             icon={CheckCircle}
             tone="navy"
             compact
-            onClick={() => filters.setStage('COMPLETED')}
+            isActive={activeCardFilter === 'completed'}
+            onClick={() => { setActiveCardFilter('completed'); setSearchParams({ cardFilter: 'completed' }); }}
             ariaLabel="Filter by completed"
           />
           <PremiumKpiCard
             key="outstanding"
             label="Outstanding Amount"
-            value={kpi.outstanding}
+            value={kpis.outstandingAmount}
             icon={Wallet}
             tone="purple"
             isMoney={true}
             compact
-            disabled
+            isActive={activeCardFilter === 'outstanding'}
+            onClick={() => { setActiveCardFilter('outstanding'); setSearchParams({ cardFilter: 'outstanding' }); }}
             ariaLabel="Outstanding amount"
           />
         </div>
@@ -1234,7 +1422,7 @@ const handleReviewTrips = useCallback(() => {
                 <div className="mt-2 rounded-xl border border-border/60 bg-card/40 px-4 py-2.5 text-left inline-flex items-center gap-4">
                   <div>
                     <span className="text-muted text-xs block">Booking</span>
-                    <span className="font-mono font-semibold text-amber-600 dark:text-amber-400 text-sm">{quoteTarget.booking_number || quoteTarget.booking_reference}</span>
+                    <span className="font-mono font-semibold text-amber-600 dark:text-amber-400 text-sm">{quoteTarget.reference_code || quoteTarget.booking_number || quoteTarget.booking_reference}</span>
                   </div>
                   <div>
                     <span className="text-muted text-xs block">Driver</span>
@@ -1352,7 +1540,7 @@ const handleReviewTrips = useCallback(() => {
                 <div className="rounded-xl border border-border/60 bg-card/40 px-4 py-2.5 text-left inline-flex items-center gap-4">
                   <div>
                     <span className="text-muted text-xs block">Booking</span>
-                    <span className="font-mono font-semibold text-amber-600 dark:text-amber-400 text-sm">{deleteTarget.booking_number || deleteTarget.booking_reference}</span>
+                    <span className="font-mono font-semibold text-amber-600 dark:text-amber-400 text-sm">{deleteTarget.reference_code || deleteTarget.booking_number || deleteTarget.booking_reference}</span>
                   </div>
                   <div>
                     <span className="text-muted text-xs block">Status</span>
@@ -1500,7 +1688,7 @@ const handleReviewTrips = useCallback(() => {
                 <div className="rounded-xl border border-border/60 bg-card/40 px-4 py-2.5 text-left inline-flex items-center gap-4">
                   <div>
                     <span className="text-muted text-xs block">Booking</span>
-                    <span className="font-mono font-semibold text-red-600 dark:text-red-400 text-sm">{deleteTarget.booking_number || deleteTarget.booking_reference}</span>
+                    <span className="font-mono font-semibold text-red-600 dark:text-red-400 text-sm">{deleteTarget.reference_code || deleteTarget.booking_number || deleteTarget.booking_reference}</span>
                   </div>
                   <div>
                     <span className="text-muted text-xs block">Status</span>
@@ -1593,6 +1781,125 @@ const handleReviewTrips = useCallback(() => {
           onClose={() => setManualOrderModalOpen(false)}
           onSuccess={handleManualOrderCreated}
         />
+
+        {/* Hire Vehicle Modal */}
+        {hireVehicleModalOpen && hireVehicleBookingId && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <div className="absolute inset-0 bg-black/40" onClick={() => { setHireVehicleModalOpen(false); setHireVehicleBookingId(null); }} />
+            <div className="relative w-full max-w-md bg-white dark:bg-gray-900 rounded-2xl shadow-2xl border border-border/60 p-6" role="dialog" aria-modal="true" aria-label="Hire Vehicle">
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="text-lg font-bold">Hire Vehicle for Booking</h3>
+                <button onClick={() => { setHireVehicleModalOpen(false); setHireVehicleBookingId(null); }} className="h-8 w-8 rounded-lg border border-border/60 flex items-center justify-center hover:bg-hover/60 transition" aria-label="Close">
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
+                </button>
+              </div>
+              <p className="text-sm text-muted mb-4">This will open the Vehicle Hire page pre-filtered for booking <span className="font-mono font-semibold text-amber-600">{hireVehicleBookingId}</span>.</p>
+              <div className="flex gap-3">
+                <button onClick={() => { setHireVehicleModalOpen(false); setHireVehicleBookingId(null); }} className="flex-1 px-4 py-2.5 rounded-xl border border-border/60 text-sm font-semibold hover:bg-hover/60 transition">Cancel</button>
+                <button onClick={() => { navigate(`/admin/vehicle-hire?bookingId=${hireVehicleBookingId}`); setHireVehicleModalOpen(false); setHireVehicleBookingId(null); }} className="flex-1 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-sm font-semibold transition inline-flex items-center justify-center gap-2">
+                  <ExternalLink className="w-4 h-4" />
+                  Open Vehicle Hire
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Advance Stage Modal */}
+        {advanceStageModalOpen && advanceStageBooking && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <div className="absolute inset-0 bg-black/40" onClick={() => { setAdvanceStageModalOpen(false); setAdvanceStageBooking(null); }} />
+            <div className="relative w-full max-w-md bg-white dark:bg-gray-900 rounded-2xl shadow-2xl border border-border/60 p-6" role="dialog" aria-modal="true" aria-label="Advance Trip Stage">
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="text-lg font-bold">Advance Trip Stage</h3>
+                <button onClick={() => { setAdvanceStageModalOpen(false); setAdvanceStageBooking(null); }} className="h-8 w-8 rounded-lg border border-border/60 flex items-center justify-center hover:bg-hover/60 transition" aria-label="Close">
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
+                </button>
+              </div>
+              <p className="text-sm text-muted mb-4">Advance trip for booking <span className="font-mono font-semibold text-amber-600">{advanceStageBooking.reference_code || advanceStageBooking.booking_number || advanceStageBooking.booking_reference}</span>.</p>
+              <div className="flex gap-3">
+                <button onClick={() => { setAdvanceStageModalOpen(false); setAdvanceStageBooking(null); }} className="flex-1 px-4 py-2.5 rounded-xl border border-border/60 text-sm font-semibold hover:bg-hover/60 transition">Cancel</button>
+                <button onClick={() => { navigate(`/admin/vehicle-hire?search=${advanceStageBooking.trip_number || advanceStageBooking.booking_number}`); setAdvanceStageModalOpen(false); setAdvanceStageBooking(null); }} className="flex-1 px-4 py-2.5 rounded-xl bg-blue-500 hover:bg-blue-600 text-white text-sm font-semibold transition inline-flex items-center justify-center gap-2">
+                  <ExternalLink className="w-4 h-4" />
+                  Manage in Vehicle Hire
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Upload POD Modal */}
+        {uploadPodModalOpen && uploadPodBooking && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <div className="absolute inset-0 bg-black/40" onClick={() => { setUploadPodModalOpen(false); setUploadPodBooking(null); }} />
+            <div className="relative w-full max-w-md bg-white dark:bg-gray-900 rounded-2xl shadow-2xl border border-border/60 p-6" role="dialog" aria-modal="true" aria-label="Upload POD">
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="text-lg font-bold">Upload Proof of Delivery</h3>
+                <button onClick={() => { setUploadPodModalOpen(false); setUploadPodBooking(null); }} className="h-8 w-8 rounded-lg border border-border/60 flex items-center justify-center hover:bg-hover/60 transition" aria-label="Close">
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
+                </button>
+              </div>
+              <p className="text-sm text-muted mb-4">Upload POD for booking <span className="font-mono font-semibold text-amber-600">{uploadPodBooking.reference_code || uploadPodBooking.booking_number || uploadPodBooking.booking_reference}</span>. POD must be verified before DELIVERED → COMPLETED.</p>
+              <div className="mb-4">
+                <label className="block text-sm font-semibold mb-2">POD File</label>
+                <input type="file" accept="application/pdf,image/*" className="w-full px-3 py-2.5 border border-border/60 rounded-xl bg-surface text-sm focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500 outline-none transition" />
+              </div>
+              <div className="flex gap-3">
+                <button onClick={() => { setUploadPodModalOpen(false); setUploadPodBooking(null); }} className="flex-1 px-4 py-2.5 rounded-xl border border-border/60 text-sm font-semibold hover:bg-hover/60 transition">Cancel</button>
+                <button className="flex-1 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-sm font-semibold transition inline-flex items-center justify-center gap-2">
+                  <Upload className="w-4 h-4" />
+                  Upload POD
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Record Payment Modal */}
+        {recordPaymentModalOpen && recordPaymentBooking && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <div className="absolute inset-0 bg-black/40" onClick={() => { setRecordPaymentModalOpen(false); setRecordPaymentBooking(null); }} />
+            <div className="relative w-full max-w-md bg-white dark:bg-gray-900 rounded-2xl shadow-2xl border border-border/60 p-6" role="dialog" aria-modal="true" aria-label="Record Payment">
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="text-lg font-bold">Record Payment</h3>
+                <button onClick={() => { setRecordPaymentModalOpen(false); setRecordPaymentBooking(null); }} className="h-8 w-8 rounded-lg border border-border/60 flex items-center justify-center hover:bg-hover/60 transition" aria-label="Close">
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
+                </button>
+              </div>
+              <p className="text-sm text-muted mb-4">Record payment for booking <span className="font-mono font-semibold text-amber-600">{recordPaymentBooking.reference_code || recordPaymentBooking.booking_number || recordPaymentBooking.booking_reference}</span>. Outstanding: ₹{kpis.balanceDue.toLocaleString('en-IN')}</p>
+              <div className="space-y-3 mb-4">
+                <div>
+                  <label className="block text-sm font-semibold mb-2">Amount (₹)</label>
+                  <input type="number" min="1" step="0.01" value={recordPaymentForm.amount} onChange={(e) => setRecordPaymentForm({...recordPaymentForm, amount: e.target.value})} className="w-full px-3 py-2.5 border border-border/60 rounded-xl bg-surface text-sm focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500 outline-none transition" placeholder="Enter amount" />
+                </div>
+                <div>
+                  <label className="block text-sm font-semibold mb-2">Method</label>
+                  <select value={recordPaymentForm.method} onChange={(e) => setRecordPaymentForm({...recordPaymentForm, method: e.target.value})} className="w-full px-3 py-2.5 border border-border/60 rounded-xl bg-surface text-sm focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500 outline-none transition">
+                    <option value="cash">Cash</option>
+                    <option value="upi">UPI</option>
+                    <option value="bank_transfer">Bank Transfer</option>
+                    <option value="card">Card</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-sm font-semibold mb-2">Reference</label>
+                  <input type="text" value={recordPaymentForm.reference} onChange={(e) => setRecordPaymentForm({...recordPaymentForm, reference: e.target.value})} className="w-full px-3 py-2.5 border border-border/60 rounded-xl bg-surface text-sm focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500 outline-none transition" placeholder="Transaction ID / UPI Ref" />
+                </div>
+                <div>
+                  <label className="block text-sm font-semibold mb-2">Notes</label>
+                  <textarea value={recordPaymentForm.notes} onChange={(e) => setRecordPaymentForm({...recordPaymentForm, notes: e.target.value})} className="w-full px-3 py-2.5 border border-border/60 rounded-xl bg-surface text-sm focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500 outline-none transition" rows="2" placeholder="Optional notes" />
+                </div>
+              </div>
+              <div className="flex gap-3">
+                <button onClick={() => { setRecordPaymentModalOpen(false); setRecordPaymentBooking(null); }} className="flex-1 px-4 py-2.5 rounded-xl border border-border/60 text-sm font-semibold hover:bg-hover/60 transition">Cancel</button>
+                <button onClick={handleConfirmRecordPayment} className="flex-1 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-sm font-semibold transition inline-flex items-center justify-center gap-2">
+                  <CreditCard className="w-4 h-4" />
+                  Record Payment
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </AdminShell>
   );

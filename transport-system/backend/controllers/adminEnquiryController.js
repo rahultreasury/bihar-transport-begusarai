@@ -28,7 +28,7 @@ const assignmentService = require('../services/EnquiryAssignmentService');
 const eventService = require('../services/EnquiryEventService');
 const { toAdminEnquiry, toAdminEnquiryRow } = require('../dtos/EnquiryDTO');
 const { logger } = require('../utils/logger');
-const { ValidationError } = require('../utils/AppError');
+const { ValidationError, NotFoundError } = require('../utils/AppError');
 
 /**
  * Extract the verified admin principal from `req.user` (populated by `protect`).
@@ -47,8 +47,9 @@ function adminFrom(req) {
 }
 
 /**
- * Resolve a route param to an enquiry row. Accepts the numeric id or the
- * canonical enquiry number so an admin can paste either into the workspace URL.
+ * Resolve a route param to an enquiry row. Accepts the numeric id, the
+ * canonical enquiry number, or the unified reference_code (Request ID /
+ * Enquiry ID / Booking ID all resolve to the same row).
  * @param {string} idOrNumber
  */
 async function resolveEnquiry(idOrNumber) {
@@ -56,8 +57,45 @@ async function resolveEnquiry(idOrNumber) {
   if (!raw) throw new ValidationError({ message: 'Enquiry id or number is required' });
   if (/^\d+$/.test(raw)) return enquiryService.loadForAdmin(Number(raw));
 
-  const byNumber = await enquiryService.loadByNumber(raw);
-  return enquiryService.loadForAdmin(byNumber.enquiry_id);
+  try {
+    const byNumber = await enquiryService.loadByNumber(raw);
+    return enquiryService.loadForAdmin(byNumber.enquiry_id);
+  } catch (err) {
+    // The single-ID architecture makes reference_code the customer-facing id.
+    // It mirrors enquiry_number for legacy rows but can differ for v1 rows.
+    const byReference = await enquiryService.prisma.enquiry.findUnique({
+      where: { reference_code: raw.toUpperCase() },
+      select: { enquiry_id: true },
+    });
+    if (byReference) return enquiryService.loadForAdmin(byReference.enquiry_id);
+  }
+
+  // Resolve via Booking (booking_id numeric, booking_number, or booking.reference_code).
+  const bookingIdNum = /^\d+$/.test(raw) ? Number(raw) : null;
+  const byBooking = await enquiryService.prisma.booking.findFirst({
+    where: bookingIdNum
+      ? { booking_id: bookingIdNum }
+      : {
+          OR: [{ booking_number: raw }, { reference_code: raw.toUpperCase() }],
+        },
+    select: { enquiry_id: true },
+  });
+  if (byBooking?.enquiry_id) return enquiryService.loadForAdmin(byBooking.enquiry_id);
+
+  // Resolve via TransportRequest (referenceCode matches Enquiry reference_code).
+  const byRequest = await enquiryService.prisma.transportRequest.findFirst({
+    where: { referenceCode: raw.toUpperCase() },
+    select: { id: true },
+  });
+  if (byRequest) {
+    const byReqReference = await enquiryService.prisma.enquiry.findUnique({
+      where: { reference_code: raw.toUpperCase() },
+      select: { enquiry_id: true },
+    });
+    if (byReqReference) return enquiryService.loadForAdmin(byReqReference.enquiry_id);
+  }
+
+  throw new NotFoundError({ message: 'Enquiry not found' });
 }
 
 /**

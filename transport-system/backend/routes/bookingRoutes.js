@@ -113,7 +113,7 @@ router.post('/create', protect, [
     const estimated_price = calculatePrice(estimated_distance_km, vehicle_type_required);
 
     // Delegate to the single canonical creation service. BookingService
-    // derives the booking_number (BTB-YYYY-NNNNN) from the DB primary key,
+    // derives the booking_number (BTB-{serial}) from the DB primary key,
     // persists it atomically, and creates the delivery record + timeline
     // event. No inline Prisma transaction / random identifier here.
     const result = await bookingService.createBooking({
@@ -148,13 +148,20 @@ router.post('/create', protect, [
       status: 'pending',
     });
 
+    const unifiedId = result.reference_code || result.booking_number;
     res.status(201).json({
       success: true,
       message: 'Enquiry submitted successfully',
       data: {
         booking_id: result.booking_id,
+        bookingId: unifiedId,
         booking_number: result.booking_number,
         booking_reference: result.booking_reference || result.booking_number,
+        reference_code: unifiedId,
+        requestId: unifiedId,
+        request_id: unifiedId,
+        enquiryNumber: unifiedId,
+        enquiry_number: unifiedId,
         estimated_distance_km,
         estimated_price,
         status: 'pending'

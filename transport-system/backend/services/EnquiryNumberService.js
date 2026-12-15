@@ -3,85 +3,87 @@
  * ---------------------------------------------------------------------------
  * THE single canonical enquiry-number generator for Bihar Transport.
  *
- * Format: BTB-YYYYMMDD-NNNNNN
+ * Format: BTB-{serial}
  *
  *   BTB        → brand prefix
- *   YYYYMMDD   → calendar day the enquiry was created (Asia/agnostic UTC date)
- *   NNNNNN     → zero-padded enquiry_id (the DB autoincrement PK)
+ *   {serial}   → database auto-increment `enquiry_id`, no date, no padding
+ *                e.g. BTB-2507
  *
- * WHY DERIVED FROM THE PRIMARY KEY
- * The identifier is built from the database sequence, not from
- * UUID / Math.random() / Date.now(). That makes it:
- *   • deterministic  — same enquiry always renders the same number
- *   • collision-free — a unique index on enquiry_number is the guarantee
- *   • race-safe      — the sequence is the AUTOINCREMENT column itself, so two
- *                       concurrent submissions can never compute the same value
- *   • human-readable — the date segment makes the request self-describing
+ * The identifier is derived from the database-assigned `enquiry_id` through
+ * ReferenceCodeService. It is written to BOTH `enquiry_number` and
+ * `reference_code`, and the exact same string becomes the Booking number on
+ * conversion — no second id exists.
+ *
+ * LEGACY COMPATIBILITY
+ * Enquiries created before this format use `BTB-XXXXX` (short alphanumeric)
+ * or `BTB-YYYYMMDD-NNNNNN` (dated). Those values are still recognised for
+ * lookup and are never rewritten.
  *
  * IMPORTANT RULES
  *   - NEVER generate an enquiry number in the frontend.
- *   - NEVER use Math.random()/UUID here.
- *   - The backend owns the value; the database is the source of truth.
- *   - Booking numbers are a SEPARATE namespace (BookingNumberService,
- *     BTB-YYYY-NNNNN). Never conflate the two.
+ *   - The backend owns the value; the database unique index is the guarantee.
  */
 
-const ENQUIRY_NUMBER_PATTERN = /^BTB-\d{8}-\d{6}$/i;
+const {
+  SERIAL_REFERENCE_PATTERN,
+  SHORT_REFERENCE_PATTERN,
+  LEGACY_DATED_PATTERN,
+  buildSerialReferenceCode,
+  isSerialReferenceCode,
+  isShortReferenceCode,
+  normalizeReferenceCode,
+} = require('./ReferenceCodeService');
+
+/** Legacy long form still present on historical rows. */
+const LEGACY_ENQUIRY_NUMBER_PATTERN = LEGACY_DATED_PATTERN;
 
 /**
- * Build the canonical enquiry number from an enquiry_id and its creation date.
+ * Build the canonical enquiry number from an enquiry_id.
  *
- * @param {number} enquiryId  - DB autoincrement PK (sequence source)
- * @param {Date|string} [createdAt] - creation date (supplies the YYYYMMDD part)
- * @returns {string} e.g. "BTB-20260926-000123"
+ * @param {number} enquiryId - DB autoincrement PK (serial source)
+ * @param {Date|string} [_createdAt] - retained for backward compatibility
+ * @returns {string} e.g. "BTB-2507"
  */
-function buildEnquiryNumber(enquiryId, createdAt) {
-  if (!enquiryId || !Number.isFinite(Number(enquiryId)) || Number(enquiryId) <= 0) {
-    throw new Error('enquiryId is required to build a canonical enquiry number');
-  }
-
-  let date = new Date();
-  if (createdAt) {
-    const parsed = new Date(createdAt);
-    if (!Number.isNaN(parsed.getTime())) date = parsed;
-  }
-
-  // Manual UTC formatting: toISOString() would also work but being explicit
-  // keeps the segment order obvious to the next reader.
-  const yyyy = date.getUTCFullYear();
-  const mm = String(date.getUTCMonth() + 1).padStart(2, '0');
-  const dd = String(date.getUTCDate()).padStart(2, '0');
-
-  const paddedId = String(enquiryId).padStart(6, '0');
-
-  return `BTB-${yyyy}${mm}${dd}-${paddedId}`;
+function buildEnquiryNumber(enquiryId, _createdAt) {
+  return buildSerialReferenceCode(enquiryId);
 }
 
 /**
- * Validate whether a string is a canonical enquiry number.
+ * Validate whether a string is a canonical enquiry number — the current serial
+ * form or a recognised legacy form.
+ *
  * @param {string} value
  * @returns {boolean}
  */
 function isCanonicalEnquiryNumber(value) {
   if (!value || typeof value !== 'string') return false;
-  return ENQUIRY_NUMBER_PATTERN.test(value.trim());
+  const normalized = value.trim().toUpperCase();
+  return (
+    isSerialReferenceCode(normalized) ||
+    isShortReferenceCode(normalized) ||
+    LEGACY_ENQUIRY_NUMBER_PATTERN.test(normalized)
+  );
 }
 
 /**
  * Normalize a user-supplied enquiry identifier for lookup.
- * Accepts a canonical number and returns the upper-cased, trimmed form so a
- * customer can paste it from an email/SMS without worrying about case.
+ * Accepts a bare serial ("2507"), canonical number ("BTB-2507", "btb-2507")
+ * or legacy code, returning the upper-cased canonical form.
  *
  * @param {string} value
  * @returns {string}
  */
 function normalizeEnquiryIdentifier(value) {
   if (!value) return '';
-  return String(value).trim().toUpperCase();
+  const raw = String(value).trim().replace(/^#+/, '').trim();
+  if (!raw) return '';
+  return normalizeReferenceCode(raw) || raw.toUpperCase();
 }
 
 module.exports = {
-  ENQUIRY_NUMBER_PATTERN,
+  ENQUIRY_NUMBER_PATTERN: SERIAL_REFERENCE_PATTERN,
+  LEGACY_ENQUIRY_NUMBER_PATTERN,
+  LEGACY_ENQUIRY_NUMBER_PATTERNS: [SHORT_REFERENCE_PATTERN, LEGACY_DATED_PATTERN],
   buildEnquiryNumber,
   isCanonicalEnquiryNumber,
   normalizeEnquiryIdentifier,

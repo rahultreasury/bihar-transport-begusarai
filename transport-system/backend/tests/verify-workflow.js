@@ -238,8 +238,8 @@ async function main() {
     check('accepted_at recorded', !!acceptResult.enquiry.accepted_at);
     check('price_status is ACCEPTED', acceptResult.enquiry.price_status === 'ACCEPTED');
     check('a Booking was created', !!acceptResult.booking?.booking_id);
-    check('Booking number is canonical BTB-YYYY-NNNNN',
-      /^BTB-\d{4}-\d{5}$/.test(acceptResult.booking?.booking_number || ''),
+    check('Booking number is the same unified BTB-XXXXX code',
+      /^BTB-\d+$/.test(acceptResult.booking?.booking_number || ''),
       acceptResult.booking?.booking_number);
     check('enquiry links to the booking', acceptResult.enquiry.booking_id === acceptResult.booking.booking_id);
 

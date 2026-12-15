@@ -67,10 +67,8 @@ export const STAGE = {
  * WHY "Under Review" IS NO LONGER A RAIL STEP
  *   The client document's commercial progression has five stages and "Under
  *   Review" is not one of them — reviewing a request is an internal activity,
- *   not a commercial milestone the customer passes through. The page still
- *   KEEPS its "Under Review" section (STAGE.UNDER_REVIEW is still exported and
- *   still used as a scroll anchor by AdminEnquiryDetail); it simply is not a
- *   step on the progress rail. Nothing was deleted from the page.
+ *   not a commercial milestone the customer passes through. STAGE.UNDER_REVIEW
+ *   is still exported; it simply is not a step on the progress rail.
  *
  * WHY THIS IS NOT A NEW STATUS SYSTEM
  *   Every label below maps onto a column the backend ALREADY persists. No new

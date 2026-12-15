@@ -55,15 +55,53 @@ function adminFrom(req) {
 }
 
 /**
- * Resolve a route param to an enquiry row. Accepts the numeric id or the
- * canonical enquiry number, exactly like the rest of the admin surface.
+ * Resolve a route param to an enquiry row. Accepts the numeric id, the
+ * canonical enquiry number, or the unified reference_code (Request ID /
+ * Enquiry ID / Booking ID all resolve to the same row).
+ * @param {string} idOrNumber
  */
 async function resolveEnquiry(idOrNumber) {
   const raw = String(idOrNumber || '').trim();
   if (!raw) throw new ValidationError({ message: 'Enquiry id or number is required' });
   if (/^\d+$/.test(raw)) return enquiryService.loadForAdmin(Number(raw));
-  const byNumber = await enquiryService.loadByNumber(raw);
-  return enquiryService.loadForAdmin(byNumber.enquiry_id);
+
+  try {
+    const byNumber = await enquiryService.loadByNumber(raw);
+    return enquiryService.loadForAdmin(byNumber.enquiry_id);
+  } catch (err) {
+    const byReference = await quotationService.prisma.enquiry.findUnique({
+      where: { reference_code: raw.toUpperCase() },
+      select: { enquiry_id: true },
+    });
+    if (byReference) return enquiryService.loadForAdmin(byReference.enquiry_id);
+  }
+
+  // Resolve via Booking (booking_id numeric, booking_number, or booking.reference_code).
+  const bookingIdNum = /^\d+$/.test(raw) ? Number(raw) : null;
+  const byBooking = await quotationService.prisma.booking.findFirst({
+    where: bookingIdNum
+      ? { booking_id: bookingIdNum }
+      : {
+          OR: [{ booking_number: raw }, { reference_code: raw.toUpperCase() }],
+        },
+    select: { enquiry_id: true },
+  });
+  if (byBooking?.enquiry_id) return enquiryService.loadForAdmin(byBooking.enquiry_id);
+
+  // Resolve via TransportRequest (referenceCode matches Enquiry reference_code).
+  const byRequest = await quotationService.prisma.transportRequest.findFirst({
+    where: { referenceCode: raw.toUpperCase() },
+    select: { id: true },
+  });
+  if (byRequest) {
+    const byReqReference = await quotationService.prisma.enquiry.findUnique({
+      where: { reference_code: raw.toUpperCase() },
+      select: { enquiry_id: true },
+    });
+    if (byReqReference) return enquiryService.loadForAdmin(byReqReference.enquiry_id);
+  }
+
+  throw new NotFoundError({ message: 'Enquiry not found' });
 }
 
 /**
@@ -84,6 +122,8 @@ function present(quotation) {
     gst_type: quotation.gst_type,
     gst_percentage: quotation.gst_percentage,
     gst_amount: quotation.gst_amount,
+    gst_added_to_total:
+      quotation.gst_type === 'FORWARD_CHARGE' ? quotation.gst_amount : 0,
     total_additional_charges: quotation.total_additional_charges,
     additional_charges_tax: quotation.additional_charges_tax,
     total_billing_amount: quotation.total_billing_amount,
@@ -119,6 +159,7 @@ const getQuotation = asyncHandler(async (req, res) => {
     data: {
       enquiry_id: enquiry.enquiry_id,
       enquiry_number: enquiry.enquiry_number,
+      reference_code: enquiry.reference_code || enquiry.enquiry_number,
       // Lets the UI enable/disable each of the four client buttons truthfully.
       enquiry_status: enquiry.status,
       has_order: Boolean(enquiry.booking_id),
@@ -187,8 +228,9 @@ const downloadQuotation = asyncHandler(async (req, res) => {
 
   const pdf = await renderQuotationPdf({ quotation, enquiry });
 
-  // Filename is derived from the persisted quotation number — never user input.
-  const filename = `${quotation.quotation_number}.pdf`;
+  // Filename uses the SINGLE customer-facing request id (reference_code,
+  // identical to the enquiry number) — never user input and never a second id.
+  const filename = `${enquiry.reference_code || enquiry.enquiry_number}-Quotation.pdf`;
 
   logger.info(
     { enquiryId: enquiry.enquiry_id, quotationId: quotation.quotation_id, bytes: pdf.length },
@@ -211,12 +253,12 @@ const downloadQuotation = asyncHandler(async (req, res) => {
  * atomic claim, its unique-booking guarantee and its claim-release-on-failure
  * behaviour. Retrying never creates a second order.
  */
-const confirmOrder = asyncHandler(async (req, res) => {
-  const enquiry = await resolveEnquiry(req.params.id);
-  const admin = adminFrom(req);
-
-  const result = await quotationService.confirmOrder(enquiry.enquiry_id, { admin });
-
+function confirmedResponse(res, enquiry, result) {
+  const referenceCode =
+    result.booking?.reference_code ||
+    result.booking?.booking_number ||
+    enquiry.reference_code ||
+    enquiry.enquiry_number;
   res.json({
     success: true,
     message: result.alreadyConfirmed
@@ -227,15 +269,49 @@ const confirmOrder = asyncHandler(async (req, res) => {
       order: result.booking
         ? {
             booking_id: result.booking.booking_id,
-            booking_number: result.booking.booking_number,
+            bookingId: referenceCode,
+            booking_number: result.booking.booking_number || referenceCode,
+            reference_code: referenceCode,
             status: result.booking.status,
           }
         : null,
+      // THE SINGLE ID: request, enquiry and confirmed booking all resolve to
+      // this one value. No confirmation endpoint mints another.
+      bookingId: result.booking ? referenceCode : null,
+      reference_code: referenceCode,
+      status: result.enquiry?.status || enquiry.status,
       already_confirmed: result.alreadyConfirmed,
       enquiry_id: enquiry.enquiry_id,
       enquiry_number: enquiry.enquiry_number,
     },
   });
+}
+
+const confirmOrder = asyncHandler(async (req, res) => {
+  const enquiry = await resolveEnquiry(req.params.id);
+  const admin = adminFrom(req);
+
+  const result = await quotationService.confirmOrder(enquiry.enquiry_id, { admin });
+  return confirmedResponse(res, enquiry, result);
+});
+
+/**
+ * POST /api/enquiries/:id/confirm   — the Give Rate screen's direct action.
+ *
+ * Same conversion core as above, but a saved RATE_QUOTED quotation may be
+ * confirmed without a separate Send step: the operator has taken the
+ * customer's confirmation on the call. The quotation is published first so the
+ * commercial record still shows exactly what was agreed.
+ */
+const confirmOrderDirect = asyncHandler(async (req, res) => {
+  const enquiry = await resolveEnquiry(req.params.id);
+  const admin = adminFrom(req);
+
+  const result = await quotationService.confirmOrder(enquiry.enquiry_id, {
+    admin,
+    allowUnsent: true,
+  });
+  return confirmedResponse(res, enquiry, result);
 });
 
 module.exports = {
@@ -244,6 +320,7 @@ module.exports = {
   sendQuotation,
   downloadQuotation,
   confirmOrder,
+  confirmOrderDirect,
   // exported for tests / wiring
   quotationService,
   present,

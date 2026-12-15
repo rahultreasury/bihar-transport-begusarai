@@ -1,65 +1,63 @@
 /**
  * placesService.js
  * ---------------------------------------------------------------------------
- * Google Places access for the CUSTOMER booking surfaces.
+ * Public facade for the location stack.
  *
- * WHY THIS EXISTS
- * ---------------
- * The web frontend calls the Google Maps JavaScript API from the browser, so
- * its Places key is a browser-exposed (restricted) key. A React Native app has
- * no browser and must never ship a Maps key inside the bundle — an app binary
- * is trivially inspectable. So the mobile client reaches the SAME provider
- * through the server, exactly the way `services/distanceMatrix.js` already
- * reaches Google for distances: one key, one place to change it.
+ * It serves two generations of callers:
  *
- * This is the SAME Google provider and the SAME `GOOGLE_MAPS_API_KEY` the
- * backend already uses. No second geocoding service is introduced.
+ *  1. LEGACY  /api/places/*  (the mobile app) — the small axios-based helpers
+ *     that have existed since the booking screen shipped. Their response shape
+ *     is frozen; tests pin it.
  *
- * The API key is read from the SERVER environment and is never returned to a
- * client. Nothing in this module writes to a response object.
+ *  2. V1      /api/v1/places/* — the production autocomplete system:
+ *     provider adapter + Redis/LRU cache + circuit breaker + ranking.
+ *     The implementation lives in `services/places/` and is re-exported here so
+ *     existing imports keep working.
  */
+
+'use strict';
 
 const axios = require('axios');
 
 const { GOOGLE_API_BASE } = require('./distanceMatrix');
+const { getConfig, DEFAULTS } = require('./places/config');
+const query = require('./places/query');
+const mapping = require('./places/mapping');
+const ranking = require('./places/ranking');
+const service = require('./places/service');
+const localDataset = require('./places/localDataset');
 
-/** Places Autocomplete is a legacy endpoint; it is stable and free of the
- *  per-session billing that the newer (New) Places API needs. The backend
- *  already speaks the legacy Distance Matrix API, so both are consistent. */
 const PLACES_AUTOCOMPLETE_URL = `${GOOGLE_API_BASE}/place/autocomplete/json`;
 const PLACES_DETAILS_URL = `${GOOGLE_API_BASE}/place/details/json`;
 
-/** Google's own guidance for an autocomplete query. */
-const MIN_QUERY_LENGTH = 2;
-const MAX_QUERY_LENGTH = 200;
-
-/** Upper bound on returned predictions. */
-const MAX_RESULTS = 10;
+const MIN_QUERY_LENGTH = DEFAULTS.minQueryLength;
+const MAX_QUERY_LENGTH = DEFAULTS.maxQueryLength;
+const MAX_RESULTS = DEFAULTS.maxResults;
 
 /**
  * Is a server-side Google key configured at all?
  * @returns {boolean}
  */
 function isGoogleConfigured() {
-  return Boolean(process.env.GOOGLE_MAPS_API_KEY);
+  return Boolean(getConfig().googleApiKey);
 }
 
 /**
- * Normalise a user-entered search term.
+ * Legacy normaliser: trims, caps at the maximum and returns null below the
+ * minimum. (The v1 contract rejects overlength queries instead of truncating;
+ * `validateQuery` is the function to use there.)
  *
  * @param {unknown} value
- * @returns {string|null} the trimmed term, or null when it is unusable
+ * @returns {string|null}
  */
 function normalizeQuery(value) {
   if (value === null || value === undefined) return null;
-  const str = String(value).trim();
+  const str = String(value).replace(query.CONTROL_CHARS, ' ').trim();
   if (str.length < MIN_QUERY_LENGTH) return null;
   return str.slice(0, MAX_QUERY_LENGTH);
 }
 
 /**
- * Normalise a region bias (e.g. "in" for India).
- *
  * @param {unknown} value
  * @returns {string|undefined}
  */
@@ -67,52 +65,33 @@ function normalizeRegion(value) {
   if (value === null || value === undefined) return undefined;
   const str = String(value).trim().toLowerCase();
   if (!str) return undefined;
-  // Google's `region` filter takes a ccTLD ("in", "uk") or a region code.
   return /^[a-z]{2}$/.test(str) ? str : undefined;
 }
 
-/**
- * Is this a usable WGS-84 coordinate pair?
- *
- * @param {number} lat
- * @param {number} lng
- * @returns {boolean}
- */
-function isValidLatLng(lat, lng) {
-  return (
-    typeof lat === 'number' &&
-    typeof lng === 'number' &&
-    Number.isFinite(lat) &&
-    Number.isFinite(lng) &&
-    Math.abs(lat) <= 90 &&
-    Math.abs(lng) <= 180
-  );
-}
+const isValidLatLng = query.isValidLatLng;
 
 /**
- * Map one Google prediction onto the small, stable shape the client consumes.
+ * Map one legacy Google prediction onto the frozen mobile shape.
  *
  * @param {object} prediction
  * @returns {{placeId:string,label:string,mainText:string,secondaryText:string}}
  */
 function toPrediction(prediction) {
-  const structured = prediction.structured_formatting || {};
-  const mainText = structured.main_text || prediction.description || '';
+  const structured = prediction?.structured_formatting || {};
+  const mainText = structured.main_text || prediction?.description || '';
   const secondaryText = structured.secondary_text || '';
 
   return {
-    placeId: prediction.place_id || '',
-    label: prediction.description || mainText,
+    placeId: prediction?.place_id || '',
+    label: prediction?.description || mainText,
     mainText,
     secondaryText,
   };
 }
 
 /**
- * Google Places Autocomplete (proxy).
- *
- * Throws on any non-OK status. Callers decide what an unanswerable question
- * means — they must never substitute a made-up place.
+ * LEGACY autocomplete (mobile). Throws on a non-OK Google status; callers
+ * decide how to present that. No cache — the v1 stack owns caching.
  *
  * @param {{input:string, region?:string, apiKey:string}} params
  * @returns {Promise<Array<{placeId:string,label:string,mainText:string,secondaryText:string}>>}
@@ -121,7 +100,6 @@ async function autocompletePlaces({ input, region, apiKey }) {
   const response = await axios.get(PLACES_AUTOCOMPLETE_URL, {
     params: {
       input,
-      // Bias the results towards the country the customer is actually in.
       components: 'country:IN',
       ...(region ? { region } : {}),
       key: apiKey,
@@ -140,7 +118,7 @@ async function autocompletePlaces({ input, region, apiKey }) {
 }
 
 /**
- * Google Place Details (proxy).
+ * LEGACY place details (mobile).
  *
  * @param {{placeId:string, apiKey:string}} params
  * @returns {Promise<{placeId:string,name:string,address:string,lat:number,lng:number}>}
@@ -178,6 +156,7 @@ async function getPlaceDetails({ placeId, apiKey }) {
 }
 
 module.exports = {
+  // Legacy contract
   PLACES_AUTOCOMPLETE_URL,
   PLACES_DETAILS_URL,
   MIN_QUERY_LENGTH,
@@ -190,4 +169,29 @@ module.exports = {
   toPrediction,
   autocompletePlaces,
   getPlaceDetails,
+
+  // V1 contract
+  validateQuery: query.validateQuery,
+  normalizedQueryKey: query.normalizedQueryKey,
+  parseSessionToken: query.parseSessionToken,
+  parseOptionalLatLng: query.parseOptionalLatLng,
+  buildAutocompleteCacheKey: query.buildAutocompleteCacheKey,
+  buildDetailsCacheKey: query.buildDetailsCacheKey,
+  buildReverseCacheKey: query.buildReverseCacheKey,
+  buildIpLocationCacheKey: query.buildIpLocationCacheKey,
+  parseRequiredLatLng: query.parseRequiredLatLng,
+  autocompleteV1: service.autocomplete,
+  getPlaceDetailsV1: service.details,
+  reverseGeocodeV1: service.reverse,
+  ipLocationV1: service.ipLocation,
+  resetV1ForTests: service.resetForTests,
+
+  // Shared helpers used by controllers/tests
+  determinePlaceType: mapping.determinePlaceType,
+  toPlaceSuggestion: mapping.toPlaceSuggestion,
+  toResolvedLocation: mapping.toResolvedLocation,
+  rankSuggestions: ranking.rankSuggestions,
+  scoreSuggestion: ranking.scoreSuggestion,
+  distanceMeters: ranking.distanceMeters,
+  localDataset,
 };

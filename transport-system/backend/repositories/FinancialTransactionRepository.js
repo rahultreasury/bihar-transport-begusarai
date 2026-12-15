@@ -4,6 +4,12 @@
  */
 
 const { prisma } = require('../config/prisma');
+const {
+  PaymentStatus,
+  normalizeTransactionDirection,
+  normalizeFinancialTransactionType,
+  normalizeFinancialTransactionData,
+} = require('../utils/prismaEnums');
 
 class FinancialTransactionRepository {
   /**
@@ -21,8 +27,12 @@ class FinancialTransactionRepository {
    */
   async create(data, tx = null) {
     const client = this._client(tx);
+    // Last line of defence: every caller may speak in operator aliases
+    // ("IN"/"OUT"), but Prisma receives only TransactionDirection /
+    // FinancialTransactionType / PaymentStatus enum members.
+    const payload = normalizeFinancialTransactionData(data);
     return await client.financialTransaction.create({
-      data,
+      data: payload,
       include: {
         booking: { select: { booking_id: true, booking_number: true } },
       },
@@ -37,7 +47,9 @@ class FinancialTransactionRepository {
    */
   async findByTripFinancialId(tripFinancialId, filters = {}) {
     const where = { trip_financial_id: tripFinancialId };
-    if (filters.transaction_type) where.transaction_type = filters.transaction_type;
+    if (filters.transaction_type) {
+      where.transaction_type = normalizeFinancialTransactionType(filters.transaction_type);
+    }
     if (filters.driver_id) where.driver_id = parseInt(filters.driver_id);
     if (filters.transport_owner_id) where.transport_owner_id = parseInt(filters.transport_owner_id);
 
@@ -83,9 +95,9 @@ class FinancialTransactionRepository {
     const result = await prisma.financialTransaction.aggregate({
       where: {
         trip_financial_id: tripFinancialId,
-        transaction_type: transactionType,
-        direction: direction,
-        status: 'PAID',
+        transaction_type: normalizeFinancialTransactionType(transactionType),
+        direction: normalizeTransactionDirection(direction),
+        status: PaymentStatus.PAID,
       },
       _sum: { amount: true },
     });

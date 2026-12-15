@@ -119,6 +119,7 @@ model Driver {
   trips                Trip[]
   vehicleAssignments   VehicleAssignment[]         @relation("assigned_driver")
   vehicleHires         VehicleHire[]
+  transportRequestAssignments TransportRequest[] @relation("transport_request_assigned_driver")
 
   @@index([driver_code], map: "idx_drivers_code")
   @@index([user_id], map: "idx_drivers_user")
@@ -265,9 +266,10 @@ model TransportVehicle {
   reservations           Reservation[]
   owner                  VehicleOwner?               @relation("vehicle_owner", fields: [owner_id], references: [owner_id])
   sourcePartner          Partner?                    @relation("sourced_vehicles", fields: [partner_id], references: [partner_id])
-  trips                  Trip[]
-  vehicleAssignments     VehicleAssignment[]
+  trips                Trip[]
+  vehicleAssignments   VehicleAssignment[]
   vehicleHires           VehicleHire[]
+  transportRequestAssignments TransportRequest[] @relation("transport_request_assigned_vehicle")
 
   @@index([driver_id], map: "idx_vehicles_driver")
   @@index([owner_id], map: "idx_vehicles_owner")
@@ -284,8 +286,15 @@ model TransportVehicle {
 model Booking {
   booking_id                  Int                          @id @default(autoincrement())
   booking_reference           String?                      @unique
+  // Single-ID architecture: reference_code is THE customer-facing identifier
+  // (Request ID = Enquiry ID = Booking ID) for the whole lifecycle. For
+  // enquiry-originated bookings it is an exact copy of the enquiry's
+  // reference_code — a second Booking ID is never minted.
+  reference_code              String?                      @unique(map: "idx_bookings_reference_code") @db.VarChar(32)
+  enquiry_id                  Int?                         @unique(map: "idx_bookings_enquiry")
   booking_number              String                       @unique
-  user_id                     Int
+  user_id                     Int?
+  client_id                   Int?
   driver_id                   Int?
   vehicle_id                  Int?
   pickup_location             String
@@ -345,10 +354,11 @@ model Booking {
   bookingAssignments          BookingAssignment[]
   bookingEvents               BookingEvent[]
   booking_quotation_snapshots booking_quotation_snapshots?
+  client                      Client?                      @relation(fields: [client_id], references: [client_id])
   driver                      Driver?                      @relation(fields: [driver_id], references: [driver_id])
   partner                     Partner?                     @relation(fields: [partner_id], references: [partner_id])
   bookingSettlement           Settlement?                  @relation(fields: [settlement_id], references: [settlement_id])
-  user                        User                         @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
+  user                        User?                        @relation(fields: [user_id], references: [user_id], onDelete: Cascade)
   vehicle                     TransportVehicle?            @relation(fields: [vehicle_id], references: [vehicle_id])
   vehicleOwner                VehicleOwner?                @relation(fields: [vehicle_owner_id], references: [owner_id])
   commissionRecords           CommissionRecord[]
@@ -365,6 +375,7 @@ model Booking {
   vehicleHires                VehicleHire[]
 
   @@index([user_id], map: "idx_bookings_user")
+  @@index([client_id], map: "idx_bookings_client")
   @@index([driver_id], map: "idx_bookings_driver")
   @@index([vehicle_id], map: "idx_bookings_vehicle")
   @@index([partner_id], map: "idx_bookings_partner")
@@ -769,16 +780,86 @@ model Invoice {
   irn                    String?
   gov_ack_json           String?
   pdf_generated_at       DateTime?
+
+  // ── Bill of Supply workspace (Customer Final Billing) ──────────────────
+  // The live billing studio writes these fields from the admin's review. They
+  // are SNAPSHOTS of what was printed: the Invoice row may later be re-read
+  // while the customer's copy stays exactly as issued.
+  invoice_type             String?   @default("SINGLE_TRIP")
+  bill_format              String?   @default("SINGLE_VEHICLE")
+  supply_type              String?   @default("EXEMPT_SUPPLY")
+  place_of_supply          String?   @default("Bihar")
+  po_work_order_no         String?
+  billing_period_from      DateTime?
+  billing_period_to        DateTime?
+  customer_name            String?
+  customer_address         String?
+  customer_gstin           String?
+  customer_contact_person  String?
+  customer_mobile          String?
+  customer_email           String?
+  additional_charges_json  Json?
+  amount_in_words          String?
+  terms                    String?
+
+  // Delivery trail. `sent_at` is the single fact the customer document vault
+  // reads; the channel columns record what each provider actually returned.
+  sent_at                  DateTime?
+  sent_by                  Int?
+  whatsapp_status          String?
+  whatsapp_sent_at         DateTime?
+  whatsapp_message_id      String?
+  whatsapp_error           String?
+  email_status             String?
+  email_sent_at            DateTime?
+  email_to                 String?
+  email_error              String?
+  delivery_link            String?
+
   financial_transactions FinancialTransaction[]
   booking                Booking?               @relation(fields: [booking_id], references: [booking_id], onDelete: Cascade)
   trips                  Trip?                  @relation(fields: [trip_id], references: [trip_id], onDelete: Cascade, onUpdate: NoAction)
   trip_dispatches        TripDispatch?
+  line_items             InvoiceLineItem[]
 
   @@index([invoice_number], map: "idx_invoices_number")
   @@index([status], map: "idx_invoices_status")
   @@index([booking_id], map: "idx_invoices_booking")
   @@index([trip_id], map: "idx_invoices_trip")
+  @@index([bill_format], map: "idx_invoices_bill_format")
+  @@index([sent_at], map: "idx_invoices_sent_at")
   @@map("invoices")
+}
+
+/// One printed row on a Bill of Supply / customer invoice.
+/// `trip_id` is the real trip the row bills. For a manually-added vehicle row
+/// that has no corresponding Trip record it is NULL — the row still prints, but
+/// it never falsely claims a trip it was not derived from.
+model InvoiceLineItem {
+  line_id         Int       @id @default(autoincrement())
+  invoice_id      Int
+  trip_id         Int?
+  sr_no           Int       @default(1)
+  trip_date       DateTime?
+  lr_gr_no        String?
+  from_location   String?
+  to_location     String?
+  vehicle_no      String?
+  description     String    @default("Transportation Service")
+  sac_code        String?   @default("996511")
+  qty_label       String?   @default("1 Trip")
+  qty             Float     @default(1)
+  rate            Float     @default(0)
+  amount          Float     @default(0)
+  sort_order      Int       @default(0)
+  created_at      DateTime  @default(now())
+  updated_at      DateTime  @updatedAt
+  invoice         Invoice   @relation(fields: [invoice_id], references: [invoice_id], onDelete: Cascade)
+  trip            Trip?     @relation(fields: [trip_id], references: [trip_id], onDelete: SetNull)
+
+  @@index([invoice_id], map: "idx_invoice_line_items_invoice")
+  @@index([trip_id], map: "idx_invoice_line_items_trip")
+  @@map("invoice_line_items")
 }
 
 model TripFinancial {
@@ -816,7 +897,7 @@ model TripFinancial {
 }
 
 model TripAdvance {
-  advance_id           Int           @id @default(autoincrement())
+  advance_id           Int            @id @default(autoincrement())
   trip_financial_id    Int?
   booking_id           Int?
   driver_id            Int?
@@ -827,18 +908,18 @@ model TripAdvance {
   payment_method       String
   reference_number     String?
   given_by             Int?
-  given_at             DateTime?     @default(now())
+  given_at             DateTime?      @default(now())
   notes                String?
-  status               String?       @default("pending")
-  created_at           DateTime?     @default(now())
-  updated_at           DateTime?     @default(now())
+  status               String?        @default("pending")
+  created_at           DateTime?      @default(now())
+  updated_at           DateTime?      @default(now())
   trip_id              Int?
-  adjusted_amount      Float?        @default(0)
+  adjusted_amount      Float?         @default(0)
   adjusted_at          DateTime?
   adjustment_reference String?
   booking              Booking?       @relation(fields: [booking_id], references: [booking_id], onDelete: Cascade)
   tripFinancial        TripFinancial? @relation(fields: [trip_financial_id], references: [trip_financial_id], onDelete: Cascade)
-  trip                 Trip?         @relation(fields: [trip_id], references: [trip_id], onDelete: Cascade)
+  trip                 Trip?          @relation(fields: [trip_id], references: [trip_id], onDelete: Cascade)
 
   @@index([trip_financial_id], map: "idx_trip_advance_financial")
   @@index([booking_id], map: "idx_trip_advance_booking")
@@ -898,39 +979,39 @@ model CommissionRecord {
 }
 
 model FinancialTransaction {
-  transaction_id              Int                      @id @default(autoincrement())
-  trip_financial_id           Int
-  booking_id                  Int?
-  vehicle_id                  Int?
-  driver_id                   Int?
-  transport_owner_id          Int?
-  transaction_type            FinancialTransactionType
-  amount                      Float
-  direction                   TransactionDirection
-  payment_method              String?
-  reference_number            String?
-  status                      PaymentStatus            @default(PAID)
-  metadata                    String?
-  created_by                  Int?
-  created_at                  DateTime?                @default(now())
-  updated_at                  DateTime?                @default(now())
-  from_party                  TransactionParty?
-  to_party                    TransactionParty?
-  purpose                     String?
-  transaction_date            DateTime?
-  notes                       String?
-  trip_id                     Int?
-  client_id                   Int?
-  invoice_id                  Int?
-  idempotency_key             String?                  @unique
-  voucher_number              String?                  @unique
-  reversal_of_transaction_id  Int?                     @unique
-  reversal_of                 FinancialTransaction?    @relation("ReversalOriginal", fields: [reversal_of_transaction_id], references: [transaction_id], onDelete: Restrict)
-  reversal                    FinancialTransaction?    @relation("ReversalOriginal")
-  booking                     Booking?                 @relation(fields: [booking_id], references: [booking_id], onDelete: Cascade)
-  invoices                    Invoice?                 @relation(fields: [invoice_id], references: [invoice_id], onUpdate: NoAction)
-  tripFinancial               TripFinancial            @relation(fields: [trip_financial_id], references: [trip_financial_id], onDelete: Cascade)
-  trip                        Trip?                    @relation(fields: [trip_id], references: [trip_id], onDelete: Cascade)
+  transaction_id             Int                      @id @default(autoincrement())
+  trip_financial_id          Int
+  booking_id                 Int?
+  vehicle_id                 Int?
+  driver_id                  Int?
+  transport_owner_id         Int?
+  transaction_type           FinancialTransactionType
+  amount                     Float
+  direction                  TransactionDirection
+  payment_method             String?
+  reference_number           String?
+  status                     PaymentStatus            @default(PAID)
+  metadata                   String?
+  created_by                 Int?
+  created_at                 DateTime?                @default(now())
+  updated_at                 DateTime?                @default(now())
+  from_party                 TransactionParty?
+  to_party                   TransactionParty?
+  purpose                    String?
+  transaction_date           DateTime?
+  notes                      String?
+  trip_id                    Int?
+  client_id                  Int?
+  invoice_id                 Int?
+  idempotency_key            String?                  @unique
+  voucher_number             String?                  @unique
+  reversal_of_transaction_id Int?                     @unique
+  reversal_of                FinancialTransaction?    @relation("ReversalOriginal", fields: [reversal_of_transaction_id], references: [transaction_id], onDelete: Restrict)
+  reversal                   FinancialTransaction?    @relation("ReversalOriginal")
+  booking                    Booking?                 @relation(fields: [booking_id], references: [booking_id], onDelete: Cascade)
+  invoices                   Invoice?                 @relation(fields: [invoice_id], references: [invoice_id], onUpdate: NoAction)
+  tripFinancial              TripFinancial            @relation(fields: [trip_financial_id], references: [trip_financial_id], onDelete: Cascade)
+  trip                       Trip?                    @relation(fields: [trip_id], references: [trip_id], onDelete: Cascade)
 
   @@index([trip_financial_id], map: "idx_financial_tx_financial")
   @@index([booking_id], map: "idx_financial_tx_booking")
@@ -1067,6 +1148,7 @@ model Trip {
   ewayBill                  EwayBill?
   financialTransactions     FinancialTransaction[]
   invoices                  Invoice[]
+  invoiceLineItems          InvoiceLineItem[]
   pumpFuelTransactions      PetrolPumpFuelTransaction[]
   tripAdvances              TripAdvance[]
   dispatch                  TripDispatch?
@@ -1236,28 +1318,34 @@ model TripDocument {
 }
 
 model Client {
-  client_id      Int       @id @default(autoincrement())
-  client_code    String?   @unique
-  company_name   String
-  contact_person String?
-  phone          String
-  email          String?
-  address        String?
-  city           String?
-  state          String?   @default("Bihar")
-  gst_number     String?
-  pan_number     String?
-  bank_account   String?
-  bank_ifsc      String?
-  bank_name      String?
-  upi_id         String?
-  status         String?   @default("active")
-  notes          String?
-  is_active      Boolean?  @default(true)
-  created_at     DateTime? @default(now())
-  updated_at     DateTime? @default(now())
-  deleted_at     DateTime?
-  trips          Trip[]
+  client_id       Int       @id @default(autoincrement())
+  client_code     String?   @unique
+  company_name    String
+  contact_person  String?
+  phone           String
+  email           String?
+  address         String?
+  city            String?
+  state           String?   @default("Bihar")
+  gst_number      String?
+  pan_number      String?
+  bank_account    String?
+  bank_ifsc       String?
+  bank_name       String?
+  upi_id          String?
+  status          String?   @default("active")
+  notes           String?
+  is_active       Boolean?  @default(true)
+  created_at      DateTime? @default(now())
+  updated_at      DateTime? @default(now())
+  deleted_at      DateTime?
+  source          String?   @default("OFFLINE_MANUAL")
+  credit_limit    Decimal?  @default(0) @db.Decimal(14, 2)
+  payment_terms   String?   @default("TO_PAY_POD")
+  billing_address String?
+  bookings        Booking[]
+  enquiries       Enquiry[]
+  trips           Trip[]
 
   @@index([client_code], map: "idx_client_code")
   @@index([company_name], map: "idx_client_company")
@@ -1265,13 +1353,19 @@ model Client {
   @@index([email], map: "idx_client_email")
   @@index([status], map: "idx_client_status")
   @@index([is_active], map: "idx_client_active")
+  @@index([source], map: "idx_client_source")
   @@map("clients")
 }
 
 model Enquiry {
   enquiry_id                                    Int                @id @default(autoincrement())
   enquiry_number                                String             @unique(map: "idx_enquiries_number")
+  // Single-ID architecture: immutable customer-facing identifier, identical
+  // to reference_code on the linked Booking after conversion. Mirrors
+  // enquiry_number for legacy rows; BTB-XXXXXX for v1-originated rows.
+  reference_code                                  String?            @unique(map: "idx_enquiries_reference_code") @db.VarChar(32)
   customer_id                                   Int?
+  client_id                                     Int?
   customer_name                                 String
   customer_mobile                               String
   customer_email                                String?
@@ -1310,6 +1404,11 @@ model Enquiry {
   estimated_price_min                           Float?
   estimated_price_max                           Float?
   final_quoted_price                            Float?
+  // Customer's live fare offer from the tracking Price Meter. Legacy
+  // enquiries keep the same negotiation state as v1 transport_requests so
+  // /track/:code and /booking/enquiry/:code behave identically.
+  customer_offer_inr                             Int?
+  offer_updated_at                               DateTime?          @db.Timestamptz(6)
   price_status                                  EnquiryPriceStatus @default(NOT_QUOTED)
   quote_remarks                                 String?
   quoted_by_admin_id                            Int?
@@ -1331,6 +1430,7 @@ model Enquiry {
   assignedPartner                               Partner?           @relation("enquiry_assigned_partner", fields: [assigned_partner_id], references: [partner_id])
   assignedVehicle                               TransportVehicle?  @relation("enquiry_assigned_vehicle", fields: [assigned_vehicle_id], references: [vehicle_id])
   booking                                       Booking?           @relation("enquiry_booking", fields: [booking_id], references: [booking_id])
+  client                                        Client?            @relation(fields: [client_id], references: [client_id])
   customer                                      User?              @relation("enquiry_customer", fields: [customer_id], references: [user_id])
   quotations_enquiries_quotation_idToquotations quotations?        @relation("enquiries_quotation_idToquotations", fields: [quotation_id], references: [quotation_id])
   quotedByAdmin                                 Admin?             @relation("enquiry_quoted_by", fields: [quoted_by_admin_id], references: [admin_id])
@@ -1340,6 +1440,7 @@ model Enquiry {
   reservations                                  Reservation[]
 
   @@index([customer_id], map: "idx_enquiries_customer")
+  @@index([client_id], map: "idx_enquiries_client")
   @@index([booking_id], map: "idx_enquiries_booking")
   @@index([customer_mobile], map: "idx_enquiries_mobile")
   @@index([session_key], map: "idx_enquiries_session")
@@ -1491,6 +1592,13 @@ model quotation_charges {
   rate          Float
   quantity      Float
   quantity_unit String?
+  // Per-line tax disclosure. `tax_type` is GST or NO_TAX; a GST line stores
+  // its own rate and the tax amount computed from rate × quantity. The
+  // aggregate quotation.additional_charges_tax remains the server-derived sum
+  // of these rows, so the summary and the invoice line always agree.
+  tax_type      String?    @default("NO_TAX")
+  tax_rate      Float?
+  tax_amount    Float      @default(0)
   total         Float
   sort_order    Int        @default(0)
   created_at    DateTime   @default(now())
@@ -1886,8 +1994,10 @@ enum ReservationStatus {
 }
 
 enum InvoiceStatus {
+  DRAFT
   PENDING
   GENERATED
+  SENT
   PAID
   CANCELLED
   PARTIALLY_PAID
@@ -2174,6 +2284,8 @@ enum QuotationPaymentScheduleType {
 enum QuotationRateType {
   FIXED
   PER_UNIT
+  PER_KM
+  PER_TON
 }
 
 enum QuotationStatus {
@@ -2220,4 +2332,145 @@ enum trip_expense_type {
   CUSTOMER_RELATED
   COMMUNICATION
   OTHER
+}
+
+/// BookingEnquiry — the canonical transport request created when a customer
+/// clicks "Submit Booking ->" on the checkout page. Separate from the admin
+/// Enquiry module (which handles quotes and acceptance); this model owns the
+/// short numeric Request ID (BTB-XXXXXX) and the full shipment lifecycle.
+/// TransportRequest — THE canonical lifecycle record. One unified
+/// referenceCode (BTB-XXXXXX) serves as Request ID, Enquiry ID and Booking
+/// ID for the entire lifecycle; it never changes on confirmation.
+model TransportRequest {
+  id                     String                   @id @default(uuid())
+  referenceCode          String                   @unique @db.VarChar(32) // BTB-XXXXXX format, immutable
+  idempotencyKey         String                   @unique @db.VarChar(64)
+  customerName           String                   @db.VarChar(100)
+  customerPhone          String                   @db.VarChar(15) // E.164 +91XXXXXXXXXX
+  vehicleType            String                   @db.VarChar(50)
+  pickupAddress          String                   @db.Text
+  pickupLat              Float
+  pickupLng              Float
+  dropAddress            String                   @db.Text
+  dropLat                Float
+  dropLng                Float
+  distanceKm             Int
+  pickupDate             DateTime                 @db.Date
+  pickupTime             String                   @db.VarChar(10)
+  materialGoods          String                   @db.VarChar(120)
+  quantity               String?                  @db.VarChar(60)
+  approxWeight           String                   @db.VarChar(40)
+  goodsCategory          String                   @db.VarChar(80)
+  handling               String                   @db.VarChar(40)
+  specialInstructions    String?                  @db.Text
+  status                 TransportRequestStatus   @default(REQUEST_RECEIVED)
+  isConfirmedBooking     Boolean                  @default(false)
+  quotedAmountInr        Int?
+  // Customer-driven fare negotiation (the live Price Meter on the tracking
+  // page). Persisted so the Admin Operations Console can see the exact offer
+  // the customer last committed, and so the public DTO survives reloads.
+  customerOfferInr       Int?
+  offerUpdatedAt         DateTime?                @db.Timestamptz(6)
+  assignedVehicleNumber  String?                  @db.VarChar(24)
+  assignedDriverName     String?                  @db.VarChar(100)
+  assignedDriverPhone    String?                  @db.VarChar(20)
+  // ── Vehicle Hire + Customer Final Quote (centralized in /admin/vehicle-hire) ──
+  // Vendor hire terms are written ONLY by POST /api/v1/admin/vehicle-hire/:code/hire-and-quote.
+  // Money invariants are enforced server-side and by DB check constraints:
+  //   netVendorPayableInr = COMMISSION ? grossVehicleHireInr - commissionInr : grossVehicleHireInr
+  //   waitingChargeInr    = waitingDays * waitingRatePerDayInr (₹100/day)
+  //   finalQuoteInr       = baseFreightInr + waitingChargeInr + additionalChargeInr
+  hireBillingModel       HireBillingModel         @default(CONTRACT)
+  grossVehicleHireInr    Int                      @default(0)
+  commissionInr          Int                      @default(0)
+  netVendorPayableInr    Int                      @default(0)
+  assignedVehicleId      Int?
+  assignedDriverId       Int?
+  vendorName             String?                  @db.VarChar(120)
+  baseFreightInr         Int                      @default(0)
+  waitingDays            Int                      @default(0)
+  waitingRatePerDayInr   Int                      @default(100)
+  waitingChargeInr       Int                      @default(0)
+  additionalChargeInr    Int                      @default(0)
+  additionalChargeNote   String?                  @db.VarChar(160)
+  finalQuoteInr          Int                      @default(0)
+  quoteSentAt            DateTime?                @db.Timestamptz(6)
+  quoteAcceptedAt        DateTime?                @db.Timestamptz(6)
+  quoteRejectedReason    String?                  @db.VarChar(200)
+  // ── Structured Final Quotation (Executive Quotation Builder) ──
+  rateType              String                   @default("FIXED") @db.VarChar(20)
+  unitRateInr           Int                      @default(0)
+  gstType               String                   @default("RCM") @db.VarChar(20)
+  gstRatePercent        Int                      @default(5)
+  gstOnFreightInr       Int                      @default(0)
+  quotationValidityDays Int                      @default(15)
+  quoteValidUntil       DateTime?                @db.Timestamptz(6)
+  preparedByName        String?                  @db.VarChar(100)
+  paymentScheduleType   String                   @default("BOOKING_LOADING_BALANCE") @db.VarChar(30)
+  paymentMilestones      Json   @db.JsonB
+  additionalChargeItems  Json   @db.JsonB
+  additionalChargesTaxInr Int                    @default(0)
+  totalBillingAmountInr Int                      @default(0)
+  assignedVehicle        TransportVehicle?        @relation("transport_request_assigned_vehicle", fields: [assignedVehicleId], references: [vehicle_id], onDelete: SetNull)
+  assignedDriver         Driver?                 @relation("transport_request_assigned_driver", fields: [assignedDriverId], references: [driver_id], onDelete: SetNull)
+  confirmedAt            DateTime?                @db.Timestamptz(6)
+  whatsappAckStatus      WhatsAppAckStatus        @default(PENDING)
+  whatsappMessageId      String?                  @db.VarChar(100)
+  createdAt              DateTime                 @default(now()) @db.Timestamptz(6)
+  updatedAt              DateTime                 @updatedAt @db.Timestamptz(6)
+
+  timelineEvents         TransportTimelineEvent[]
+
+  @@index([status], map: "idx_transport_request_status")
+  @@index([customerPhone], map: "idx_transport_request_phone")
+  @@index([idempotencyKey], map: "idx_transport_request_idempotency")
+  @@index([createdAt], map: "idx_transport_request_created")
+  @@map("transport_requests")
+}
+
+/// TransportTimelineEvent — one row per lifecycle milestone on a
+/// TransportRequest. The (requestId, occurredAt ASC) index keeps the
+/// tracking stepper ordered without a sort step.
+model TransportTimelineEvent {
+  id            String            @id @default(uuid())
+  requestId     String
+  stage         String            @db.VarChar(40)
+  title         String            @db.VarChar(120)
+  description   String            @db.Text
+  locationLabel String?           @db.VarChar(160)
+  occurredAt    DateTime          @db.Timestamptz(6)
+  request       TransportRequest  @relation(fields: [requestId], references: [id], onDelete: Cascade)
+
+  @@index([requestId, occurredAt(sort: Asc)], map: "idx_transport_timeline_request_ordered")
+  @@map("transport_timeline_events")
+}
+
+enum TransportRequestStatus {
+  REQUEST_RECEIVED
+  UNDER_REVIEW
+  QUOTE_PREPARED
+  QUOTE_SENT
+  QUOTE_REJECTED
+  CUSTOMER_ACCEPTED
+  BOOKING_CONFIRMED
+  VEHICLE_ASSIGNED
+  TO_LOADING
+  LOADING
+  IN_TRANSIT
+  DELIVERED
+  CANCELLED
+}
+
+/// Vendor hire billing model, centralized in the Vehicle Hire workspace.
+/// CONTRACT — flat gross hire paid to vendor. COMMISSION — platform commission
+/// carved out of the gross hire; netVendorPayableInr = gross - commission.
+enum HireBillingModel {
+  CONTRACT
+  COMMISSION
+}
+
+enum WhatsAppAckStatus {
+  PENDING
+  SENT
+  FAILED
 }

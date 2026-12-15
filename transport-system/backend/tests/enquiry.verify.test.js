@@ -287,9 +287,9 @@ const {
   normalizeEnquiryIdentifier,
 } = require('../services/EnquiryNumberService');
 
-test('NUMBERING: derives BTB-YYYYMMDD-NNNNNN from the primary key', () => {
+test('NUMBERING: derives the canonical BTB-{serial} reference from the primary key', () => {
   const n = buildEnquiryNumber(123, new Date('2026-09-26T10:00:00Z'));
-  assert.equal(n, 'BTB-20260926-000123');
+  assert.equal(n, 'BTB-123');
   assert.ok(isCanonicalEnquiryNumber(n));
 });
 
@@ -307,8 +307,16 @@ test('NUMBERING: consecutive ids never collide (PK-derived, not random)', () => 
 test('NUMBERING: rejects a missing id and normalises user input', () => {
   assert.throws(() => buildEnquiryNumber(0));
   assert.throws(() => buildEnquiryNumber(null));
-  assert.equal(normalizeEnquiryIdentifier('  btb-20260926-000123 '), 'BTB-20260926-000123');
-  assert.ok(!isCanonicalEnquiryNumber('BTB-2026-000123'), 'booking numbers are a different namespace');
+  assert.equal(normalizeEnquiryIdentifier('  btb-7k2qf '), 'BTB-7K2QF');
+  assert.equal(normalizeEnquiryIdentifier('btb-2507'), 'BTB-2507');
+  assert.equal(normalizeEnquiryIdentifier('2507'), 'BTB-2507');
+  assert.ok(isCanonicalEnquiryNumber('BTB-2507'));
+  assert.ok(isCanonicalEnquiryNumber('BTB-7K2QF'));
+  assert.ok(
+    isCanonicalEnquiryNumber('BTB-20260926-000123'),
+    'historical long-form ids remain resolvable'
+  );
+  assert.ok(!isCanonicalEnquiryNumber('BTB-2026-000123'), 'legacy booking format is a different shape');
 });
 
 // ── 3. STATE MACHINE ─────────────────────────────────────────────────────

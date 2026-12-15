@@ -20,6 +20,11 @@
 
 const { prisma: defaultPrisma } = require('../config/prisma');
 const { ValidationError, NotFoundError } = require('../utils/AppError');
+const {
+  PaymentStatus,
+  normalizeTransactionDirection,
+  normalizeFinancialTransactionType,
+} = require('../utils/prismaEnums');
 const FinancialTransactionRepository = require('../repositories/FinancialTransactionRepository');
 const AuditLogRepository = require('../repositories/AuditLogRepository');
 
@@ -81,7 +86,12 @@ class TripTransactionService {
     // meant every standalone trip silently failed to produce its canonical
     // money rows. trip_id becomes the required anchor instead.
     const anchor = booking_id || trip_id;
-    if (!trip_financial_id || !anchor || !transaction_type || !amount || !direction || !from_party || !to_party || !purpose) {
+    // The universal POST /api/trips/:bookingId/transactions route passes the
+    // operator payload straight through. Normalise enum aliases here so an
+    // "IN"/"OUT" voucher can never reach Prisma and surface as a 500.
+    const normalizedDirection = normalizeTransactionDirection(direction);
+    const normalizedType = normalizeFinancialTransactionType(transaction_type);
+    if (!trip_financial_id || !anchor || !normalizedType || !amount || !normalizedDirection || !from_party || !to_party || !purpose) {
       throw new ValidationError('Missing required transaction fields');
     }
 
@@ -96,16 +106,16 @@ class TripTransactionService {
         driver_id: params.driver_id || null,
         transport_owner_id: params.transport_owner_id || null,
         client_id: params.client_id || null,
-        transaction_type,
+        transaction_type: normalizedType,
         amount,
-        direction,
+        direction: normalizedDirection,
         from_party,
         to_party,
         purpose,
         payment_method: payment_method || null,
         reference_number: reference_number || null,
         transaction_date: transaction_date || new Date(),
-        status: 'PAID',
+        status: PaymentStatus.PAID,
         notes: notes || null,
         created_by: created_by || null,
         metadata: metadata ? JSON.stringify(metadata) : null,
@@ -123,9 +133,9 @@ class TripTransactionService {
           entity_type: 'FinancialTransaction',
           entity_id: transaction.transaction_id,
           new_value: JSON.stringify({
-            type: transaction_type,
+            type: normalizedType,
             amount,
-            direction,
+            direction: normalizedDirection,
             from_party,
             to_party,
             purpose,

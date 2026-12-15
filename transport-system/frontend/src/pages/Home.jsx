@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { bookingAPI } from '../services/api';
 import { Link, useNavigate } from 'react-router-dom';
+import { ArrowLeftRight, ChevronDown } from 'lucide-react';
 // One Maps script configuration for the whole app. The loader is a per-document
 // singleton that throws if a second call uses different `libraries`, so Home must
 // go through the shared `useGoogleMapsApi()` — the exact same path as
@@ -15,7 +16,7 @@ import { Link, useNavigate } from 'react-router-dom';
 // That is what made the Pickup and Drop boxes disappear. The inputs now render
 // unconditionally and Google Places is attached to the live DOM node by
 // `usePlacesAutocomplete`, so the field is always visible AND still autocompletes.
-import LocationField from '../components/home/LocationField';
+import LocationSearchInput from '../components/LocationSearchInput';
 // Shared voice-search system — the exact same hook used by /book-transport, so
 // there is a single Web Speech API implementation in the app.
 import useVoiceSearch from '../hooks/useVoiceSearch';
@@ -69,6 +70,14 @@ const trustItems = [
   { icon: '📞', title: '24/7 Customer Support', description: 'Round the clock assistance for all your needs' }
 ];
 
+// One-click demand corridors, surfaced directly under the hero booking bar.
+const POPULAR_ROUTES = [
+  { from: 'Patna', to: 'Begusarai' },
+  { from: 'Patna', to: 'Muzaffarpur' },
+  { from: 'Patna', to: 'Gaya' },
+  { from: 'Bihta', to: 'Hajipur' }
+];
+
 /**
  * Customer-care contact for the Home page.
  *
@@ -120,6 +129,9 @@ function Home() {
   // transcript exactly as if it had been typed.
   const pickupInputRef = useRef(null);
   const dropInputRef = useRef(null);
+  // Shared anchor for the suggestion popovers. Portalling both dropdowns to
+  // the card lets them span the whole booking bar instead of the field track.
+  const bookingCardRef = useRef(null);
 
   // ─── Voice search (shared Web Speech API hook) ───────────────────────
   // Writes the transcript into the real input node via the native value setter
@@ -166,10 +178,10 @@ function Home() {
         aria-label={`Search ${field} location by voice`}
         title={isListening ? 'Stop listening' : 'Search by voice'}
         aria-pressed={isListening}
-        // 36px square inside the 54px field — still a comfortable touch target
-        // on mobile, and it never crowds the placeholder text.
-        className={`absolute right-1.5 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-40 ${
-          isListening ? 'bg-red-50 text-red-600' : 'text-gray-400 hover:bg-gray-100 hover:text-gray-600'
+        // The LocationSearchInput owns the right-side action rail; this button
+        // simply joins the clear (×) button there in normal flow.
+        className={`btb-compact-action flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-40 ${
+          isListening ? 'bg-red-50 text-red-600' : 'text-slate-400 hover:bg-white hover:text-slate-700'
         }`}
       >
         <span className="relative flex items-center justify-center">
@@ -246,6 +258,11 @@ function Home() {
   const [compareList, setCompareList] = useState([]);
   const [compareOpen, setCompareOpen] = useState(false);
 
+  // Fleet pagination state — 8 vehicles per page on the home grid.
+  const [fleetPage, setFleetPage] = useState(1);
+  const [showAllVehicles, setShowAllVehicles] = useState(false);
+  const FLEET_PAGE_SIZE = 8;
+
   const CAPACITY_FILTERS = [
     { value: 'all', label: 'All Capacities' },
     { value: 'upto1', label: 'Up to 1 Ton', min: 0, max: 1000 },
@@ -310,6 +327,15 @@ function Home() {
     });
   }, [fleetSearch, fleetCapacity, fleetCategory, fleetPriceRange]);
 
+  // Paginated vehicles for the compact 2×4 desktop grid (8 per page).
+  const paginatedVehicles = useMemo(() => {
+    if (showAllVehicles) return filteredVehicles;
+    const start = (fleetPage - 1) * FLEET_PAGE_SIZE;
+    return filteredVehicles.slice(start, start + FLEET_PAGE_SIZE);
+  }, [filteredVehicles, fleetPage, showAllVehicles]);
+
+  const totalPages = Math.ceil(filteredVehicles.length / FLEET_PAGE_SIZE);
+
   const toggleCompare = (vehicle) => {
     setCompareList((prev) => {
       if (prev.some((v) => v.id === vehicle.id)) {
@@ -328,98 +354,95 @@ function Home() {
   };
 
   const renderVehicleCard = (vehicle) => {
-    const isSelected = selectedVehicle === vehicle.id;
     const isCompared = compareList.some((v) => v.id === vehicle.id);
     const VehicleIcon = getVehicleIcon(vehicle.id);
+
+    const categoryMeta = {
+      'Light Commercial': { label: 'LIGHT', dot: 'bg-emerald-500', text: 'text-emerald-700' },
+      'Heavy Commercial': { label: 'HEAVY', dot: 'bg-amber-600', text: 'text-bt-navy' },
+      Container: { label: 'CONTAINER', dot: 'bg-slate-600', text: 'text-slate-900' },
+    }[vehicle.category] ?? { label: vehicle.category.toUpperCase(), dot: 'bg-slate-400', text: 'text-slate-900' };
+
+    const priceText = vehicle.priceLabel.replace(/^Around\s*/, '').replace(/\/km$/, '');
 
     return (
       <div
         key={vehicle.id}
         onClick={() => handleVehicleClick(vehicle)}
-        className={`group relative bg-white rounded-2xl overflow-hidden transition-all duration-300 cursor-pointer border-2 animate-fade-in flex flex-col shrink-0 w-[280px] snap-start md:w-auto ${
-          isCompared
-            ? 'border-amber-500 shadow-card-hover'
-            : 'border-gray-100 hover:border-amber-300 hover:-translate-y-1.5 hover:shadow-card-hover'
+        className={`group relative bg-white rounded-2xl border border-slate-200/90 hover:border-amber-400 hover:shadow-[0_12px_28px_rgba(15,23,42,0.08)] transition-all duration-200 p-3.5 flex flex-col justify-between h-full cursor-pointer overflow-hidden ${
+          isCompared ? 'border-amber-500 shadow-[0_12px_28px_rgba(245,158,11,0.18)] ring-1 ring-amber-400' : ''
         }`}
-        style={{ borderRadius: '12px' }}
       >
-        <div className="absolute top-3 left-3 z-10">
-          <span className="inline-flex items-center px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide rounded-full bg-blue-900/90 text-white">
-            {vehicle.category}
+        {/* Top strip — category dot + micro-label | capacity pill */}
+        <div className="flex items-center justify-between gap-2 mb-2.5">
+          <span className="inline-flex items-center gap-1.5 min-w-0">
+            <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${categoryMeta.dot}`} />
+            <span className={`text-[10px] font-bold tracking-wider uppercase ${categoryMeta.text} truncate`}>
+              {categoryMeta.label}
+            </span>
           </span>
-        </div>
-        <div className="absolute top-3 right-3 z-10">
-          <span className="inline-flex items-center px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide rounded-full bg-amber-500 text-white shadow-sm">
-            Estimated Rate
+          <span className="bg-slate-100 text-slate-700 text-[11px] font-semibold px-2 py-0.5 rounded-md whitespace-nowrap shrink-0">
+            {vehicle.capacity}
           </span>
         </div>
 
-        <div className="bg-gradient-to-b from-gray-50 to-amber-50/70 pt-14 pb-4 px-4 flex items-center justify-center">
+        {/* Compact landscape truck showcase */}
+        <div className="h-[96px] w-full rounded-xl bg-gradient-to-b from-slate-50 to-slate-100/70 flex items-center justify-center p-2 overflow-hidden mb-2">
           {vehicle.image ? (
             <img
               src={vehicle.image}
               alt={vehicle.name}
               loading="lazy"
-              className="w-full max-w-[220px] h-[150px] object-contain transition-transform duration-300 group-hover:scale-105"
+              className="w-full h-full max-w-[240px] object-contain group-hover:scale-105 transition-transform duration-300"
             />
           ) : (
-            <div className="group-hover:scale-105 transition-transform duration-300">
+            <div className="group-hover:scale-105 transition-transform duration-300 flex items-center justify-center scale-90">
               <VehicleIcon />
             </div>
           )}
         </div>
 
-        <div className="p-5 flex flex-col flex-1">
-          <h3 className="text-base font-bold text-gray-900 mb-2 text-center">{vehicle.name}</h3>
+        {/* Single-line title */}
+        <h3 className="text-[15px] font-bold text-slate-900 truncate mt-2.5" title={vehicle.name}>
+          {vehicle.name}
+        </h3>
 
-          <div className="flex items-center justify-center gap-2 text-sm text-gray-600 mb-1">
-            <svg className="w-4 h-4 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" />
-            </svg>
-            <span className="font-medium">{vehicle.capacity}</span>
+        {/* Rate row */}
+        <div className="flex items-center justify-between gap-2 mt-1.5">
+          <div className="flex items-baseline gap-1 min-w-0">
+            <span className="text-[18px] font-extrabold text-amber-600 tabular-nums leading-none truncate">
+              {priceText}
+            </span>
+            <span className="text-xs font-medium text-slate-400 shrink-0">/km</span>
           </div>
+          <span className="text-[10px] font-medium text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">
+            Est. Rate
+          </span>
+        </div>
 
-          <div className="text-center my-3">
-            <span className="text-[10px] font-semibold text-gray-500 uppercase tracking-wider">Per Kilometre</span>
-            <div className="text-2xl font-extrabold text-amber-600 leading-tight">{vehicle.priceLabel}</div>
-          </div>
+        {/* Best-for tag strip */}
+        <p className="text-[11px] text-slate-500 truncate border-t border-slate-100 pt-2 mt-2">
+          Best for: {vehicle.bestFor.join(' · ')}
+        </p>
 
-          <div className="mt-auto">
-            <div className="bg-gray-50 rounded-xl px-3 py-3 mb-4">
-              <p className="text-[10px] font-bold uppercase tracking-wide text-gray-500 mb-1.5">Recommended For</p>
-              <ul className="space-y-1">
-                {vehicle.bestFor.map((item) => (
-                  <li key={item} className="flex items-start gap-1.5 text-xs text-gray-700">
-                    <span className="text-amber-500 font-bold leading-none mt-0.5">•</span>
-                    {item}
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            <div className="flex gap-2">
-              <Link
-                to={`/book-transport?vehicle=${vehicle.id}`}
-                onClick={(e) => e.stopPropagation()}
-                className={`flex-1 text-center py-2.5 rounded-lg font-semibold text-sm transition-colors text-white ${
-                  isSelected ? 'bg-amber-600' : 'bg-amber-500 hover:bg-amber-600'
-                }`}
-              >
-                Book Now
-              </Link>
-              <button
-                type="button"
-                onClick={(e) => { e.stopPropagation(); toggleCompare(vehicle); }}
-                className={`px-3 py-2.5 rounded-lg text-sm font-semibold border-2 transition-colors ${
-                  isCompared
-                    ? 'bg-blue-900 border-blue-900 text-white'
-                    : 'border-gray-200 text-gray-700 hover:border-blue-900 hover:text-blue-900'
-                }`}
-              >
-                {isCompared ? '✓ Added' : 'Compare'}
-              </button>
-            </div>
-          </div>
+        {/* Dual action row */}
+        <div className="mt-2.5 flex items-center gap-2">
+          <Link
+            to={`/book-transport?vehicle=${vehicle.id}`}
+            onClick={(e) => e.stopPropagation()}
+            className="flex-1 h-9 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs shadow-sm transition-colors flex items-center justify-center"
+          >
+            Book Now
+          </Link>
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); toggleCompare(vehicle); }}
+            className={`h-9 px-3 rounded-xl border text-slate-700 font-semibold text-xs transition-colors ${
+              isCompared ? 'bg-bt-navy border-bt-navy text-white hover:bg-blue-900' : 'border-slate-200 hover:border-slate-300 hover:bg-slate-50'
+            }`}
+          >
+            {isCompared ? '✓ Added' : 'Compare'}
+          </button>
         </div>
       </div>
     );
@@ -537,6 +560,45 @@ function Home() {
             dropLng: selection.lng ?? null
           }
     );
+    setShowPriceResult(false);
+    clearVoiceMessage();
+  };
+
+  // One-tap corridor chips: fill both ends immediately and clear the old
+  // place metadata so a previous Google selection can never leak through.
+  const handlePopularRoute = (route) => {
+    setPriceCalc((prev) => ({
+      ...prev,
+      pickup: route.from,
+      drop: route.to,
+      pickupPlaceId: '',
+      dropPlaceId: '',
+      pickupLat: null,
+      pickupLng: null,
+      dropLat: null,
+      dropLng: null,
+      pickupFormattedAddress: '',
+      dropFormattedAddress: ''
+    }));
+    setShowPriceResult(false);
+    clearVoiceMessage();
+  };
+
+  // Swap both the visible labels and every resolved place field together.
+  const handleSwapLocations = () => {
+    setPriceCalc((prev) => ({
+      ...prev,
+      pickup: prev.drop,
+      drop: prev.pickup,
+      pickupPlaceId: prev.dropPlaceId,
+      dropPlaceId: prev.pickupPlaceId,
+      pickupLat: prev.dropLat,
+      pickupLng: prev.dropLng,
+      dropLat: prev.pickupLat,
+      dropLng: prev.pickupLng,
+      pickupFormattedAddress: prev.dropFormattedAddress,
+      dropFormattedAddress: prev.pickupFormattedAddress
+    }));
     setShowPriceResult(false);
     clearVoiceMessage();
   };
@@ -740,9 +802,12 @@ function Home() {
           },
         ]}
       />
-      <div className="overflow-hidden">
+      {/* `overflow-x-clip` trims horizontal bleed without creating a scroll
+          container, so the hero booking-bar popovers can extend vertically
+          past the hero instead of being cut off by `overflow-hidden`. */}
+      <div className="overflow-x-clip">
       {/* HERO SECTION */}
-      <section className="hero-gradient relative overflow-hidden">
+      <section className="hero-gradient relative">
         <div className="absolute inset-0 overflow-hidden">
           <div className="absolute -top-40 -right-40 w-80 h-80 bg-amber-500/20 rounded-full blur-3xl"></div>
           <div className="absolute -bottom-40 -left-40 w-80 h-80 bg-blue-500/20 rounded-full blur-3xl"></div>
@@ -788,192 +853,83 @@ function Home() {
               </p>
             </div>
 
-            {/* Booking bar: Pickup → Drop → Vehicle → Continue.
-
-                A COMPACT, LEFT-ALIGNED widget — never a full-width white band.
-                It occupies both hero grid columns (the second column is empty),
-                but it is sized INDEPENDENTLY of the hero container:
-
-                  < 640px  : one column, fully stacked, fluid width.
-                  640–1023 : two columns (Pickup | Drop / Vehicle | Continue),
-                             capped at 620px so it never looks oversized.
-                  1024–1279: two columns, clamp floor 660px.
-                  ≥ 1280px : ONE ROW of four, clamp(660px, 48vw, 720px).
-                  ≥ 1536px : 720px ceiling — the bar stops growing so the
-                             photograph stays the hero.
-
-                `justify-self-start` pins it to the left-hand hero content so it
-                never centres, and `relative z-20` gives it its own stacking
-                context so the autocomplete dropdown can never be painted under
-                the hero decorations or the hero image. */}
-
-            {/* ============================ WIDTH ============================
-                ROOT CAUSE OF THE "TOO BIG" COMPLAINT:
-                the old card chained FIVE hard pixel ceilings —
-                    max-w-[540] sm:max-w-[620] lg/xl:max-w-[700]
-                    min-[1400px]:max-w-[720] min-[1536px]:max-w-[720]
-                — so it jumped 540 → 620 → 700 → 720 at arbitrary breakpoints
-                and then sat at a flat 700–720px everywhere above 1400px. On a
-                1024px laptop that 700px ceiling was 73% of the 960px hero
-                column, which is exactly why the bar read as "a big form
-                dropped on a photo" instead of a widget floating on the truck.
-
-                It is now a single continuous clamp, i.e. the card tracks the
-                VIEWPORT rather than a lookup table:
-                    lg:w-[clamp(660px, 45vw, 700px)]
-                      1024px →  660px (floor)
-                      1280px →  660px
-                      1366px →  660px
-                      1440px →  660px
-                      1536px →  691px  ← 45vw
-                      1600px →  700px  (ceiling)
-                      1920px →  700px  (ceiling — the bar does NOT keep growing
-                                         on a wide monitor; that restraint is
-                                         what keeps the truck dominant)
-
-                45vw with a 700px ceiling is 20px NARROWER than the previous
-                48vw/720px at every width — deliberate, because the bar was
-                still reading a touch heavy against the photograph.
-
-                The floor stays at 660px for ONE concrete reason: that is the
-                narrowest card where the four tracks below still render
-                "Enter pickup location" (plus its 42px mic reservation),
-                "Enter drop location" and "17 ft Truck" UNCLIPPED on a 1280px
-                laptop. Below ~660px every placeholder clips mid-word.
-
-                Because the container is centred, the bar's RIGHT edge lands
-                progressively earlier in the frame as the screen grows — so the
-                photograph is LESS covered on a big monitor, never more.
-
-                SURFACE — 20px radius (modern, not a pill), a `p-4` inset, and
-                `.btb-booking-glow` for the slow warm-amber breath defined in
-                `index.css`. The class replaces the Tailwind `shadow-*` utility
-                on purpose: it owns the whole `box-shadow` property so the
-                keyframes can animate the resting shadow instead of fighting
-                it, and it keeps a real static shadow for reduced-motion.
-
-                The border is `border-white/75` per the design direction, with
-                the card's `inset 0 1px 0 rgba(255,255,255,.9)` highlight in
-                the same shadow stack doing the actual edge definition — a
-                literal white hairline on a white card would vanish against the
-                photograph and cost the bar its silhouette. */}
-            <div className="lg:col-start-1 lg:col-span-2 lg:row-start-2 relative z-20 w-full max-w-[620px] lg:w-[clamp(660px,45vw,700px)] lg:max-w-[700px] lg:mt-2 justify-self-start rounded-[20px] border border-white/75 bg-white btb-booking-glow p-4 animate-slide-in-left delay-200">
-              {/* GEOMETRY — the desktop card is ~108px tall:
-                     1 (border) + 16 (padding) + 16 (label) + 6 (label gap)
-                     + 52 (control) + 16 (padding) + 1 (border) = 108, on a
-                 20px radius. Down from the previous 54px controls / 18px
-                 padding / 112px, i.e. genuinely smaller rather than merely
-                 re-styled. 52px is still a comfortable, comfortably clickable
-                 desktop control, and mobile keeps its own roomier treatment
-                 through the responsive padding.
-
-                  PROPORTION SYSTEM — 31 / 31 / 20 / 18 % of the inner width,
-                  expressed as FRACTIONS so the row re-balances itself at every
-                  card width instead of relying on hardcoded pixels. Resolved
-                  tracks: ~204/204/132/118 at the 720px ceiling, ~195/195/126/
-                  113 at 1440px, ~185/185/120/108 at the 660px floor:
-                    • Pickup & Drop at 31% each are the dominant pair — wide
-                      enough for the full "Enter pickup location" placeholder
-                      AND its microphone button, never a stub. Their 44px
-                      right padding (`pr-11`) is reserved INSIDE the track, so
-                      the mic never eats into the text.
-                    • Vehicle at 20% and Continue at 18% are the narrow pair.
-                      This is the single most important rule here: it is what
-                      stops Vehicle re-expanding into the row's dominant block
-                      and what keeps Continue compact. Vehicle sits a point
-                      above Continue only because "17 ft Truck" is a longer
-                      string than "Continue →" and was clipping without it.
-                    • `minmax(0, …fr)` (not a bare `fr`) so a long address or a
-                      long vehicle name shrinks inside its track instead of
-                      forcing the row wider than the card.
-                    • 8px gaps at xl keep the four fields visually separate
-                      without wasting the bar's width.
-
-                  Every control is `h-[54px]`, so Pickup, Drop, the Vehicle
-                  select and the Continue button share one baseline. Combined
-                  with the 16px label line, the 6px label gap and the 18px
-                  card padding, that is a 114px bar — a compact floating
-                  widget, not a form. */}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-3.5 xl:gap-2 xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1.35fr)_minmax(0,0.9fr)_minmax(0,0.8fr)]">
-                <div className="min-w-0">
-                  {/* 13px / 600 — small and elegant. The old 12px + `mb-2`
-                      shrank the label so much that the control below it read as
-                      an unlabelled box. */}
+            {/* Spacious enterprise booking card.
+                It spans both hero grid columns but is capped at 700px and
+                pinned left with `justify-self-start`, so the blue BTB truck
+                stays fully visible on the right. `relative z-20` gives the
+                card its own stacking context; both suggestion popovers are
+                portalled into it and paint at z-[100] above the hero.
+                Controls form a calm single row on desktop:
+                Pickup -> Swap -> Drop -> Vehicle -> Continue. */}
+            <div
+              ref={bookingCardRef}
+              className="btb-booking-card lg:col-start-1 lg:col-span-2 lg:row-start-2 relative z-20 w-full max-w-[700px] lg:mt-2 justify-self-start rounded-2xl border border-white bg-white/95 p-3.5 sm:p-4 shadow-[0_20px_50px_rgba(15,23,42,0.28)] backdrop-blur-md animate-slide-in-left delay-200"
+            >
+              <div className="flex flex-col gap-3 lg:-mx-1.5 lg:flex-row lg:items-end lg:gap-1.5">
+                <div className="w-full min-w-0 flex-1 lg:min-w-[180px]">
                   <label
                     htmlFor="home-pickup"
-                    className="block text-[13px] leading-4 font-semibold text-gray-500 mb-1.5"
+                    className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-slate-500"
                   >
                     Pickup
                   </label>
-                  <LocationField
+                  <LocationSearchInput
                     id="home-pickup"
                     label="Pickup"
-                    placeholder="Enter pickup location"
+                    placeholder="Pickup city or hub"
                     value={priceCalc.pickup}
                     onChange={(value) => handleLocationChange('pickup', value)}
-                    onSelectPlace={(selection) => handleLocationSelected('pickup', selection)}
+                    onSelect={(selection) => handleLocationSelected('pickup', selection)}
                     inputRef={pickupInputRef}
                     hasMic={voiceSupported}
                     micSlot={renderVoiceButton('pickup')}
                     statusSlot={renderVoiceStatus('pickup')}
+                    accent="pickup"
+                    panelPortalTargetRef={bookingCardRef}
                   />
                 </div>
 
-                <div className="min-w-0">
+                <button
+                  type="button"
+                  onClick={handleSwapLocations}
+                  aria-label="Swap pickup and drop locations"
+                  title="Swap pickup and drop"
+                  className="btb-compact-action hidden h-8 w-8 shrink-0 items-center justify-center self-end mb-1.5 rounded-full border border-slate-200 bg-slate-50 text-slate-600 transition-colors hover:border-amber-400 hover:bg-amber-50 lg:flex"
+                >
+                  <ArrowLeftRight className="h-4 w-4" aria-hidden="true" />
+                </button>
+
+                <div className="w-full min-w-0 flex-1 lg:min-w-[180px]">
                   <label
                     htmlFor="home-drop"
-                    className="block text-[13px] leading-4 font-semibold text-gray-500 mb-1.5"
+                    className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-slate-500"
                   >
                     Drop
                   </label>
-                  <LocationField
+                  <LocationSearchInput
                     id="home-drop"
                     label="Drop"
-                    placeholder="Enter drop location"
+                    placeholder="Drop city or hub"
                     value={priceCalc.drop}
                     onChange={(value) => handleLocationChange('drop', value)}
-                    onSelectPlace={(selection) => handleLocationSelected('drop', selection)}
+                    onSelect={(selection) => handleLocationSelected('drop', selection)}
                     inputRef={dropInputRef}
                     hasMic={voiceSupported}
                     micSlot={renderVoiceButton('drop')}
                     statusSlot={renderVoiceStatus('drop')}
+                    accent="drop"
+                    panelPortalTargetRef={bookingCardRef}
                   />
                 </div>
 
-                {/* The two actions are wrapped so that BELOW the desktop row
-                    they read as one left-aligned group on the second line
-                    (Vehicle ▾ | Continue →) with a single clean block of
-                    whitespace to their right — instead of the two separate
-                    mid-cell voids a plain 2×2 grid leaves behind.
-
-                    `sm:col-span-2 sm:flex` produces that tablet/mobile
-                    grouping; `xl:contents` dissolves the wrapper at ≥1280px
-                    so Vehicle and Continue become direct grid items of the
-                    four-track desktop row again (DOM order is unchanged, so
-                    they land in slots 3 and 4). `display:contents` is a layout
-                    no-op otherwise — it holds no box, adds no spacing and
-                    leaves the sticky/absolute positioning of the children
-                    (mic tooltips, suggestion menus) untouched. */}
-                <div className="sm:col-span-2 sm:flex sm:items-start sm:gap-3.5 xl:contents">
-                  {/* `sm:max-w-[160px]` holds the select at its desktop cap while
-                      the tablet action group hands it a much wider cell;
-                      `xl:max-w-none` releases it once the four-track desktop row
-                      takes over and sizes the track itself. */}
-                  <div className="min-w-0 sm:max-w-[150px] xl:max-w-none">
-                    <label
-                      htmlFor="home-vehicle"
-                      className="block text-[13px] leading-4 font-semibold text-gray-500 mb-1.5"
-                    >
-                      Vehicle
-                    </label>
-                    {/* `pl-2 pr-6` is the tightest padding that still clears the
-                        native chevron. Chrome adds a few px of its own inset to a
-                        <select>, so the previous `pl-2.5 pr-8` was clipping
-                        "17 ft Truck" to "17 ft Truc" — this trims 8px back out
-                        of the name's way. `h-[52px]` + `rounded-[10px]` match
-                        the two location inputs exactly, so the select can never
-                        read as taller, heavier or differently-cornered than
-                        them. */}
+                <div className="w-full shrink-0 sm:w-[155px]">
+                  <label
+                    htmlFor="home-vehicle"
+                    className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-slate-500"
+                  >
+                    Vehicle
+                  </label>
+                  <div className="relative">
                     <select
                       id="home-vehicle"
                       value={priceCalc.vehicleType}
@@ -981,7 +937,7 @@ function Home() {
                         setPriceCalc((prev) => ({ ...prev, vehicleType: e.target.value }));
                         setShowPriceResult(false);
                       }}
-                      className="block h-[52px] w-full min-w-0 pl-2 pr-6 border border-gray-300 rounded-[10px] focus:ring-2 focus:ring-amber-500 focus:border-transparent outline-none transition-all cursor-pointer bg-white text-gray-900 text-[13px]"
+                      className="h-11 w-full cursor-pointer appearance-none rounded-xl border border-slate-200/90 bg-slate-50 pl-3 pr-9 text-[13px] font-medium text-slate-900 outline-none transition-all focus:border-amber-500 focus:bg-white focus:ring-2 focus:ring-amber-500/20"
                     >
                       {vehicleTypes.map((v) => (
                         <option key={v.id} value={v.id}>
@@ -989,50 +945,58 @@ function Home() {
                         </option>
                       ))}
                     </select>
-                  </div>
-  
-                  <div className="flex min-w-0 flex-col sm:max-w-[165px] xl:max-w-none">
-                    {/* Invisible twin of the labels above. Same classes → same box
-                        height, so the button lines up with the three controls
-                        instead of floating up beside them. */}
-                    <span
+                    <ChevronDown
+                      className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
                       aria-hidden="true"
-                      className="block text-[13px] leading-4 font-semibold text-transparent mb-1.5 select-none"
-                    >
-                      Continue
-                    </span>
-                    {/* `px-2` + a 13px label + a 14px arrow is what lets
-                        "Continue →" sit comfortably inside the 18% track
-                        (~108–118px) instead of overflowing or wrapping. */}
-                    <button
-                      type="button"
-                      onClick={handleContinue}
-                      disabled={!hasCompleteRoute}
-                      className="w-full h-[52px] px-2 flex items-center justify-center gap-1.5 bg-amber-500 text-white rounded-xl font-semibold hover:bg-amber-600 hover:shadow-lg active:scale-[0.99] transition-all disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:shadow-none cursor-pointer text-[13px]"
-                      style={{ backgroundColor: '#F5A000' }}
-                    >
-                      Continue
-                      <svg
-                        className="w-3.5 h-3.5 shrink-0"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2.5"
-                        viewBox="0 0 24 24"
-                        aria-hidden="true"
-                      >
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M5 12h14M13 6l6 6-6 6" />
-                      </svg>
-                    </button>
+                    />
                   </div>
+                </div>
+
+                <div className="w-full shrink-0 lg:w-auto">
+                  <button
+                    type="button"
+                    onClick={handleContinue}
+                    disabled={!hasCompleteRoute}
+                    className="flex h-11 w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 px-2.5 text-sm font-bold text-slate-950 shadow-md transition-all hover:from-amber-500 hover:to-orange-500 active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:from-amber-400 disabled:hover:to-amber-500 lg:w-auto"
+                  >
+                    Continue
+                    <svg
+                      className="h-4 w-4 shrink-0"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.5"
+                      viewBox="0 0 24 24"
+                      aria-hidden="true"
+                    >
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M5 12h14M13 6l6 6-6 6" />
+                    </svg>
+                  </button>
                 </div>
               </div>
 
               {calcWarning && <div className="mt-2 text-xs text-amber-700">{calcWarning}</div>}
             </div>
 
+            {/* One-click demand corridors — glass chips directly under the card. */}
+            <div className="lg:col-start-1 lg:col-span-2 lg:row-start-3 flex flex-wrap items-center gap-2">
+              <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-[0.18em] text-white/60">
+                Popular
+              </span>
+              {POPULAR_ROUTES.map((route) => (
+                <button
+                  key={`${route.from}-${route.to}`}
+                  type="button"
+                  onClick={() => handlePopularRoute(route)}
+                  className="rounded-full border border-white/20 bg-white/15 px-3 py-1 text-xs text-white/95 backdrop-blur-sm transition-colors hover:bg-white/25"
+                >
+                  {route.from} → {route.to}
+                </button>
+              ))}
+            </div>
+
             {/* CTAs — back in the left column, same width and same buttons as
                 before the bar was widened. */}
-            <div className="lg:col-start-1 lg:row-start-3">
+            <div className="lg:col-start-1 lg:row-start-4">
               <div className="grid grid-cols-1 sm:flex sm:flex-wrap gap-2 md:gap-3 animate-slide-in-left delay-300">
                 <Link
                   to="/book-transport"
@@ -1093,116 +1057,87 @@ function Home() {
       </section>
 
       {/* FLEET & PRICING CATALOGUE */}
-      <section className="py-16 md:py-20 bg-white">
+      <section className="py-10 md:py-14 bg-white">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          {/* Section Header */}
-          <div className="text-center mb-8">
-            <span className="inline-flex items-center px-3 py-1 text-xs font-bold uppercase tracking-wider rounded-full bg-amber-100 text-amber-700 mb-4">
-              Pricing Engine
-            </span>
-            <h2 className="text-2xl md:text-3xl font-bold text-gray-900 mb-2">
-              Choose the Right Truck for Your Goods
-            </h2>
-            <p className="text-gray-600 max-w-2xl mx-auto">
-              Compare truck sizes, loading capacity and estimated per kilometre rates before booking.
-            </p>
-          </div>
-
-          {/* Search & Filters */}
-          <div className="bg-gray-50 rounded-2xl border border-gray-100 p-4 md:p-5 mb-8 shadow-sm">
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
-              <div className="lg:col-span-2">
-                <label className="block text-xs font-semibold text-gray-600 mb-1">Search Vehicle</label>
-                <div className="relative">
-                  <svg
-                    className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2"
-                    fill="none" stroke="currentColor" viewBox="0 0 24 24"
-                  >
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-                  </svg>
-                  <input
-                    type="text"
-                    value={fleetSearch}
-                    onChange={(e) => setFleetSearch(e.target.value)}
-                    placeholder="Search by name, capacity or use…"
-                    className="w-full pl-9 pr-3 py-2.5 border border-gray-200 rounded-lg focus:ring-2 focus:ring-amber-500 focus:border-transparent outline-none transition-all bg-white text-gray-700 text-sm"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">Capacity Filter</label>
-                <select
-                  value={fleetCapacity}
-                  onChange={(e) => setFleetCapacity(e.target.value)}
-                  className="w-full px-3 py-2.5 border border-gray-200 rounded-lg focus:ring-2 focus:ring-amber-500 focus:border-transparent outline-none transition-all bg-white text-gray-700 text-sm cursor-pointer"
-                >
-                  {CAPACITY_FILTERS.map((f) => (
-                    <option key={f.value} value={f.value}>{f.label}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">Truck Type</label>
-                <select
-                  value={fleetCategory}
-                  onChange={(e) => setFleetCategory(e.target.value)}
-                  className="w-full px-3 py-2.5 border border-gray-200 rounded-lg focus:ring-2 focus:ring-amber-500 focus:border-transparent outline-none transition-all bg-white text-gray-700 text-sm cursor-pointer"
-                >
-                  {CATEGORY_FILTERS.map((f) => (
-                    <option key={f.value} value={f.value}>{f.label}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-gray-600 mb-1">Price Range</label>
-                <select
-                  value={fleetPriceRange}
-                  onChange={(e) => setFleetPriceRange(e.target.value)}
-                  className="w-full px-3 py-2.5 border border-gray-200 rounded-lg focus:ring-2 focus:ring-amber-500 focus:border-transparent outline-none transition-all bg-white text-gray-700 text-sm cursor-pointer"
-                >
-                  {PRICE_FILTERS.map((f) => (
-                    <option key={f.value} value={f.value}>{f.label}</option>
-                  ))}
-                </select>
-              </div>
+          {/* Compact single-row toolbar: header + filters */}
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 px-3 py-2.5 rounded-xl bg-slate-50/90 border border-slate-200/80 mb-6">
+            <div className="flex items-center gap-2">
+              <span className="inline-flex items-center px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider rounded-full bg-amber-100 text-amber-700">
+                Pricing Engine
+              </span>
+              <h2 className="text-sm md:text-base font-bold text-slate-900 leading-tight">
+                Choose the Right Truck for Your Goods
+              </h2>
             </div>
-
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs text-gray-500">
-                Showing <span className="font-semibold text-gray-800">{filteredVehicles.length}</span> of{' '}
-                <span className="font-semibold text-gray-800">{vehicleTypes.length}</span> vehicles
-              </p>
+            <div className="hidden sm:flex items-center gap-2 min-w-0">
+              <div className="relative flex-1 min-w-0">
+                <svg className="w-3.5 h-3.5 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                </svg>
+                <input
+                  type="text"
+                  value={fleetSearch}
+                  onChange={(e) => setFleetSearch(e.target.value)}
+                  placeholder="Search vehicle…"
+                  className="w-full pl-8 pr-2.5 py-1.5 text-[11px] border border-slate-200 rounded-lg focus:ring-1 focus:ring-amber-500 focus:border-transparent outline-none transition-all bg-white/80 text-slate-700 placeholder-slate-400"
+                />
+              </div>
+              <select
+                value={fleetCapacity}
+                onChange={(e) => setFleetCapacity(e.target.value)}
+                className="w-[130px] shrink-0 px-2 py-1.5 text-[11px] border border-slate-200 rounded-lg focus:ring-1 focus:ring-amber-500 focus:border-transparent outline-none bg-white/80 text-slate-700 cursor-pointer"
+              >
+                <option value="all">Capacity</option>
+                {CAPACITY_FILTERS.filter((f) => f.value !== 'all').map((f) => (
+                  <option key={f.value} value={f.value}>{f.label}</option>
+                ))}
+              </select>
+              <select
+                value={fleetCategory}
+                onChange={(e) => setFleetCategory(e.target.value)}
+                className="w-[110px] shrink-0 px-2 py-1.5 text-[11px] border border-slate-200 rounded-lg focus:ring-1 focus:ring-amber-500 focus:border-transparent outline-none bg-white/80 text-slate-700 cursor-pointer"
+              >
+                <option value="all">Truck Type</option>
+                {CATEGORY_FILTERS.filter((f) => f.value !== 'all').map((f) => (
+                  <option key={f.value} value={f.value}>{f.label}</option>
+                ))}
+              </select>
+              <select
+                value={fleetPriceRange}
+                onChange={(e) => setFleetPriceRange(e.target.value)}
+                className="w-[120px] shrink-0 px-2 py-1.5 text-[11px] border border-slate-200 rounded-lg focus:ring-1 focus:ring-amber-500 focus:border-transparent outline-none bg-white/80 text-slate-700 cursor-pointer"
+              >
+                <option value="all">Price Range</option>
+                {PRICE_FILTERS.filter((f) => f.value !== 'all').map((f) => (
+                  <option key={f.value} value={f.value}>{f.label}</option>
+                ))}
+              </select>
               <button
                 type="button"
                 onClick={resetFleetFilters}
-                className="text-xs font-semibold text-amber-600 hover:text-amber-700 hover:underline transition-colors cursor-pointer"
+                className="text-[11px] font-semibold text-amber-600 hover:text-amber-700 hover:underline transition-colors cursor-pointer px-2 py-1.5"
               >
-                Clear All Filters
+                Clear All
               </button>
+            </div>
+            <div className="flex items-center gap-2 text-xs text-slate-500">
+              Showing <span className="font-semibold text-slate-800">{filteredVehicles.length}</span> of <span className="font-semibold text-slate-800">{vehicleTypes.length}</span> vehicles
             </div>
           </div>
 
-          {/* Mobile: Horizontal Slider */}
-          <div className="md:hidden -mx-4 px-4">
-            {filteredVehicles.length > 0 ? (
-              <>
-                <div className="flex gap-4 overflow-x-auto snap-x snap-mandatory scrollbar-hide pb-4">
-                  {filteredVehicles.map((vehicle) => renderVehicleCard(vehicle))}
-                </div>
-                <p className="text-xs text-gray-400 text-center mb-2">← Swipe to explore more vehicles →</p>
-              </>
+          {/* Vehicle Grid — 8 per page, 4 cols × 2 rows on desktop */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            {paginatedVehicles.length > 0 ? (
+              paginatedVehicles.map((vehicle) => renderVehicleCard(vehicle))
             ) : (
-              <div className="text-center py-12 bg-gray-50 rounded-2xl border border-gray-100">
+              <div className="col-span-full flex flex-col items-center justify-center py-16 text-center">
                 <p className="text-3xl mb-2">🚛</p>
-                <p className="font-semibold text-gray-800">No vehicles match your filters</p>
-                <p className="text-sm text-gray-500 mt-1">Try adjusting or clearing the filters above.</p>
+                <p className="font-semibold text-slate-800">No vehicles match your filters</p>
+                <p className="text-sm text-slate-500 mt-1">Try adjusting or clearing the filters above.</p>
                 <button
                   type="button"
                   onClick={resetFleetFilters}
-                  className="mt-4 px-5 py-2.5 bg-amber-500 text-white text-sm font-semibold rounded-lg hover:bg-amber-600 transition-colors cursor-pointer"
+                  className="mt-4 px-5 py-2 bg-amber-500 text-white text-xs font-semibold rounded-lg hover:bg-amber-600 transition-colors cursor-pointer"
                 >
                   Clear Filters
                 </button>
@@ -1210,30 +1145,69 @@ function Home() {
             )}
           </div>
 
-          {/* Desktop/Tablet: Grid — 4 per row on xl */}
-          <div className="hidden md:block">
-            {filteredVehicles.length > 0 ? (
-              <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
-                {filteredVehicles.map((vehicle) => renderVehicleCard(vehicle))}
-              </div>
-            ) : (
-              <div className="text-center py-12 bg-gray-50 rounded-2xl border border-gray-100">
-                <p className="text-3xl mb-2">🚛</p>
-                <p className="font-semibold text-gray-800">No vehicles match your filters</p>
-                <p className="text-sm text-gray-500 mt-1">Try adjusting or clearing the filters above.</p>
+          {/* Compact Pagination Bar */}
+          {!showAllVehicles && filteredVehicles.length > FLEET_PAGE_SIZE && (
+            <div className="mt-6 flex flex-col sm:flex-row items-center justify-between gap-4">
+              <p className="text-[11px] text-slate-500 font-medium">
+                Page <span className="text-slate-800 font-semibold">{fleetPage}</span> of <span className="text-slate-800 font-semibold">{totalPages}</span> · Showing <span className="text-slate-800 font-semibold">{Math.min((fleetPage - 1) * FLEET_PAGE_SIZE + 1, filteredVehicles.length)}</span>–<span className="text-slate-800 font-semibold">{Math.min(fleetPage * FLEET_PAGE_SIZE, filteredVehicles.length)}</span> of <span className="text-slate-800 font-semibold">{filteredVehicles.length}</span> vehicles
+              </p>
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={resetFleetFilters}
-                  className="mt-4 px-5 py-2.5 bg-amber-500 text-white text-sm font-semibold rounded-lg hover:bg-amber-600 transition-colors cursor-pointer"
+                  onClick={() => setFleetPage((p) => Math.max(1, p - 1))}
+                  disabled={fleetPage === 1}
+                  className="h-8 w-8 shrink-0 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                 >
-                  Clear Filters
+                  ← Prev
+                </button>
+                {[1, 2, 3].map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => setFleetPage(p)}
+                    disabled={p > totalPages}
+                    className={`h-8 w-8 shrink-0 rounded-lg text-xs font-semibold transition-colors ${
+                      p === fleetPage
+                        ? 'bg-amber-500 text-slate-950 border-amber-500'
+                        : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {p}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setFleetPage((p) => Math.min(totalPages, p + 1))}
+                  disabled={fleetPage === totalPages}
+                  className="h-8 w-8 shrink-0 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                >
+                  Next →
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAllVehicles(true)}
+                  className="h-8 shrink-0 rounded-lg border border-slate-200 px-2.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-50 transition-colors"
+                >
+                  View All {filteredVehicles.length}
                 </button>
               </div>
-            )}
-          </div>
+            </div>
+          )}
+
+          {showAllVehicles && filteredVehicles.length > FLEET_PAGE_SIZE && (
+            <div className="mt-6 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAllVehicles(false)}
+                className="h-8 shrink-0 rounded-lg border border-slate-200 px-2.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-50 transition-colors"
+              >
+                Show Less
+              </button>
+            </div>
+          )}
 
           {/* Disclaimer — Rates are estimates */}
-          <div className="mt-10 bg-gradient-to-br from-blue-50 to-amber-50/60 rounded-2xl border border-gray-100 p-5 md:p-6">
+          <div className="mt-10 bg-gradient-to-br from-blue-50 to-amber-50/60 rounded-2xl border border-slate-200 p-5 md:p-6">
             <div className="flex items-start gap-3">
               <div className="shrink-0 w-9 h-9 bg-blue-900 rounded-xl flex items-center justify-center text-white mt-0.5">
                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1241,17 +1215,17 @@ function Home() {
                 </svg>
               </div>
               <div>
-                <h4 className="font-bold text-gray-900 mb-1.5">
+                <h4 className="font-bold text-slate-900 mb-1.5">
                   These rates are estimated — not final freight charges
                 </h4>
-                <p className="text-sm text-gray-600 mb-3">
+                <p className="text-sm text-slate-600 mb-3">
                   Actual transport cost depends on the following factors:
                 </p>
                 <div className="flex flex-wrap gap-2">
                   {DISCLAIMER_FACTORS.map((factor) => (
                     <span
                       key={factor}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium bg-white/80 border border-gray-200 rounded-full text-gray-700"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium bg-white/80 border border-slate-200 rounded-full text-slate-700"
                     >
                       <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
                       {factor}
@@ -1566,19 +1540,19 @@ function Home() {
       </section>
 
       {/* Floating WhatsApp Button */}
-      <div className="fixed bottom-6 right-6 z-40 group hidden md:flex">
+      <div className="fixed bottom-5 right-5 z-40 group hidden md:flex">
         <a
           href={`https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent('Hello Bihar Transport, I need transport service. Please help.')}`}
           target="_blank"
           rel="noopener noreferrer"
-          className="flex items-center justify-center w-14 h-14 bg-green-500 text-white rounded-full shadow-lg hover:bg-green-600 hover:scale-110 transition-all whatsapp-pulse cursor-pointer"
+          className="flex items-center justify-center w-12 h-12 bg-green-500 text-white rounded-full shadow-lg hover:bg-green-600 hover:scale-105 transition-all cursor-pointer"
           aria-label="Chat on WhatsApp"
         >
-          <svg className="w-7 h-7" fill="currentColor" viewBox="0 0 24 24">
+          <svg className="w-6 h-6" fill="currentColor" viewBox="0 0 24 24">
             <path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z" />
           </svg>
         </a>
-        <span className="absolute right-16 top-1/2 -translate-y-1/2 bg-gray-900 text-white text-sm px-3 py-1 rounded-lg opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap pointer-events-none">
+        <span className="absolute right-14 top-1/2 -translate-y-1/2 bg-slate-900 text-white text-xs px-2.5 py-1 rounded-lg opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap pointer-events-none">
           Chat with us
         </span>
       </div>

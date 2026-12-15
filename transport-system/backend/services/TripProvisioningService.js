@@ -149,7 +149,7 @@ class TripProvisioningService {
       booking_id: id,
       source_type: sourceType ?? 'ONLINE_BOOKING',
       user_id: booking.user_id,
-      client_id: null,
+      client_id: booking.client_id ?? null,
       transport_owner_id: vendorId,
       vehicle_id: vehicleId,
       driver_id: driverId,

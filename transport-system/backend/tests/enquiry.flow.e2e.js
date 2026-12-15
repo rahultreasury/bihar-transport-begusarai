@@ -186,8 +186,8 @@ async function main() {
 
   check('enquiry created without any login', !!enquiry.enquiry_id);
   check(
-    'enquiry number matches BTB-YYYYMMDD-NNNNNN',
-    /^BTB-\d{8}-\d{6}$/.test(enquiry.enquiry_number),
+    'enquiry number is the canonical BTB-{serial} code',
+    /^BTB-\d+$/.test(enquiry.enquiry_number),
     enquiry.enquiry_number
   );
   check('a guest access token was issued', !!accessToken?.token);
@@ -334,8 +334,8 @@ async function main() {
   check('accepted_at recorded', !!acceptResult.enquiry.accepted_at);
   check('price_status is ACCEPTED', acceptResult.enquiry.price_status === 'ACCEPTED');
   check('a Booking was created', !!acceptResult.booking?.booking_id);
-  check('Booking number is canonical BTB-YYYY-NNNNN',
-    /^BTB-\d{4}-\d{5}$/.test(acceptResult.booking?.booking_number || ''),
+  check('Booking number is the same canonical BTB-{serial} code',
+    acceptResult.booking?.booking_number === enquiry.enquiry_number,
     acceptResult.booking?.booking_number);
   check('enquiry links to the booking', acceptResult.enquiry.booking_id === acceptResult.booking.booking_id);
 
