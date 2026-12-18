@@ -7,7 +7,7 @@
  * Vehicle Hire (View), the Trips list and Bookings, and it is the ONLY trip
  * detail surface — there is no second, disconnected trip detail page.
  *
- * Tabs: Overview · Vehicle · Loading · Documents · Billing · Payments · POD · History
+ * Tabs: Overview · Vehicle · Loading · Transit · Documents · Billing · Payments · POD · History
  *
  * Every tab reuses the EXISTING process workspace components and the REAL
  * backend APIs. No business logic is duplicated here; this component wires the
@@ -19,9 +19,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
-  ArrowLeft, Ban, Calendar, CheckCircle2, ChevronRight,
+  ArrowLeft, Ban, Calendar, Check, CheckCircle2, ChevronRight,
   CircleDollarSign, ClipboardList, Clock, FileCheck2, FileText,
-  History as HistoryIcon, Info, Landmark, Loader2, MapPin, Package,
+  History as HistoryIcon, Info, Landmark, Loader2, Lock, MapPin, Package,
   Receipt, RefreshCw, ScrollText, ShieldCheck, Truck, UploadCloud,
   User, Wallet, XCircle, AlertTriangle, Eye,
 } from 'lucide-react';
@@ -33,22 +33,49 @@ import { Badge, Facts, Notice, ConfirmModal, inr, fmtDate, cx } from './dispatch
 import ErrorBoundary from '../../../../components/ErrorBoundary';
 import VehicleWorkspace from './VehicleWorkspace';
 import LoadingWorkspace from './LoadingWorkspace';
-import TransitWorkspace from './TransitWorkspace';
 import DeliveryWorkspace from './DeliveryWorkspace';
 import PodWorkspace from './PodWorkspace';
 import CompletionWorkspace from './CompletionWorkspace';
 import TripBillingWorkspace from './TripBillingWorkspace';
 import OrderLifecycle from '../../orders/OrderLifecycle';
+import StagePreviewBanner from './StagePreviewBanner';
+import {
+  lifecycleStageHref,
+  lifecycleStageTab,
+  lifecycleStageTooltip,
+  nextActionTargetKey,
+  normalizeLifecycleStageKey,
+  resolveLifecycleStages,
+  stageKeyFromGoto,
+} from './tripProcessModel';
 const TABS = [
   { id: 'overview', label: 'Overview', icon: ClipboardList },
   { id: 'vehicle', label: 'Vehicle', icon: Truck },
   { id: 'loading', label: 'Loading', icon: Package },
+  { id: 'transit', label: 'Transit', icon: MapPin },
   { id: 'documents', label: 'Documents', icon: FileText },
   { id: 'billing', label: 'Billing', icon: Receipt },
   { id: 'payments', label: 'Payments', icon: CircleDollarSign },
   { id: 'pod', label: 'POD', icon: FileCheck2 },
   { id: 'history', label: 'History', icon: HistoryIcon },
 ];
+
+const TAB_ALIASES = Object.freeze({
+  tracking: 'transit',
+  delivery: 'pod',
+  summary: 'pod',
+  completed: 'pod',
+});
+
+const VALID_TAB_IDS = new Set(TABS.map((tab) => tab.id));
+
+/** Normalise legacy `?tab=` aliases onto a real tab id, or null. */
+function resolveTabId(rawTab) {
+  const key = String(rawTab || '').trim().toLowerCase();
+  if (!key) return null;
+  const mapped = TAB_ALIASES[key] || key;
+  return VALID_TAB_IDS.has(mapped) ? mapped : null;
+}
 
 
 const ALLOWED_BACK_PATHS = new Set([
@@ -216,9 +243,72 @@ export default function TripDetailWorkspace() {
   const location = useLocation();
   const navigate = useNavigate();
   const searchParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
-  const tabParam = searchParams.get('tab');
-  const activeTab = TABS.some((t) => t.id === tabParam) ? tabParam : 'overview';
+  const rawTabParam = searchParams.get('tab');
+  const tabFromQuery = resolveTabId(rawTabParam);
+  const stageParam = searchParams.get('stage');
+  const selectedStageKey = normalizeLifecycleStageKey(stageParam);
+  const stageTab = selectedStageKey ? lifecycleStageTab(selectedStageKey) : null;
+  // ONE source of truth for the visible tab: an explicit `?stage=` owns the
+  // view (so a stale `?tab=loading&stage=TRANSIT` can never show Loading), and
+  // `?tab=` is the fallback. Legacy aliases (tracking/delivery/summary) are
+  // normalised onto real tab ids. Dispatch is a dedicated route, so it never
+  // paints the Loading tab while redirecting.
+  const activeTab = stageTab && VALID_TAB_IDS.has(stageTab)
+    ? stageTab
+    : (selectedStageKey === 'DISPATCH' ? 'overview' : (tabFromQuery || 'overview'));
   const backPath = useMemo(() => getValidBackPath(location), [location]);
+
+  // ── Backwards compatibility: `?tab=transit` is the legacy alias for the
+  // dedicated full-screen Transit & Tracking route. Redirect there instead of
+  // nesting the Transit workspace inside the Trip Details timelines.
+  useEffect(() => {
+    if (rawTabParam === 'transit') {
+      navigate(`/admin/trips/${tripId}/transit`, { replace: true, state: location.state });
+    }
+  }, [rawTabParam, tripId, navigate, location.state]);
+
+  // Canonicalise the URL so `?tab=` and `?stage=` can never disagree.
+  useEffect(() => {
+    if (!searchParams.has('tab') && !searchParams.has('stage')) return;
+    if (selectedStageKey === 'DISPATCH') {
+      const dispatchPath = `/admin/trips/${tripId}/dispatch`;
+      if (location.pathname !== dispatchPath) {
+        navigate(dispatchPath, { replace: true, state: location.state });
+      }
+      return;
+    }
+    const params = new URLSearchParams();
+    for (const [key, value] of searchParams.entries()) {
+      if (key !== 'tab' && key !== 'stage') params.set(key, value);
+    }
+    params.set('tab', activeTab);
+    // Transit is represented by `?tab=transit` alone; other stage previews keep
+    // their owning tab in sync alongside the stage key.
+    if (
+      selectedStageKey
+      && activeTab !== 'transit'
+      && lifecycleStageTab(selectedStageKey) === activeTab
+    ) {
+      params.set('stage', selectedStageKey);
+    }
+    const canonical = params.toString();
+    const current = location.search.replace(/^\?/, '');
+    if (canonical !== current) {
+      navigate(`/admin/trips/${tripId}?${canonical}`, {
+        replace: true,
+        state: location.state,
+      });
+    }
+  }, [
+    activeTab,
+    location.pathname,
+    location.search,
+    location.state,
+    navigate,
+    searchParams,
+    selectedStageKey,
+    tripId,
+  ]);
 
   // ── Shared state: ONE load feeds every tab ──────────────────────────
   const [trip, setTrip] = useState(null);
@@ -227,7 +317,6 @@ export default function TripDetailWorkspace() {
   const [timeline, setTimeline] = useState([]);
   const [delivery, setDelivery] = useState(null);
   const [vehicleAssignment, setVehicleAssignment] = useState(null);
-  const [transitTracking, setTransitTracking] = useState(null);
   const [podData, setPodData] = useState(null);
   const [completionData, setCompletionData] = useState(null);
   const [financials, setFinancials] = useState(null);
@@ -244,6 +333,23 @@ export default function TripDetailWorkspace() {
   // OrderLifecycle expects workflow.stages at top level (like AdminOrderMaster does).
   const wf = useMemo(() => workflow?.stages ? workflow : workflow?.stage, [workflow]);
   const stages = useMemo(() => wf?.stages || [], [wf]);
+  const lifecycle = useMemo(
+    () => resolveLifecycleStages({
+      status: wf?.status || wf?.effective_status || trip?.status || null,
+      currentStageKey: wf?.current_stage || null,
+      stages,
+      nextAction: wf?.next_action || null,
+      tripId: tripId ?? trip?.trip_id ?? trip?.id ?? null,
+      trip,
+    }),
+    [wf, trip, stages, tripId],
+  );
+  const selectedStage = useMemo(
+    () => (selectedStageKey
+      ? lifecycle.stages.find((stage) => stage.key === selectedStageKey) || null
+      : null),
+    [selectedStageKey, lifecycle.stages],
+  );
   const cancellationReason = useMemo(
     () => extractCancellationReason(timeline),
     [timeline]
@@ -303,15 +409,6 @@ export default function TripDetailWorkspace() {
       const assignment = await vehicleHireAPI.getAssignment(tripId).catch(() => null);
       setVehicleAssignment(assignment?.data?.data || null);
 
-      // Transit workspace — the single source for transit tracking,
-      // incidents and vehicle changes (GET /trips/:id/transit).
-      try {
-        const r = await adminAPI.tripOperations.getTransitWorkspace(tripId);
-        setTransitTracking(r?.data?.data || null);
-      } catch {
-        setTransitTracking(null);
-      }
-
       // POD + completion share the delivery endpoint
       const del = deliveryRes?.data?.data || deliveryRes?.data || null;
       setPodData(del);
@@ -369,46 +466,49 @@ export default function TripDetailWorkspace() {
   // Preserve router state (the `from` origin) across tab switches so
   // Back keeps returning to the page the operator came from.
   const goTab = useCallback(
-    (tabId) => navigate(`/admin/trips/${tripId}?tab=${tabId}`, { state: location.state }),
+    (tabId) => {
+      // The Transit tab is a dedicated full-screen route, not a nested tab.
+      if (tabId === 'transit') {
+        navigate(`/admin/trips/${tripId}/transit`, { replace: true, state: location.state });
+        return;
+      }
+      navigate(`/admin/trips/${tripId}?tab=${tabId}`, { state: location.state });
+    },
     [navigate, tripId, location.state]
   );
   const goBack = useCallback(() => navigate(backPath), [navigate, backPath]);
 
-  /** Map lifecycle stage clicks to the correct tab in this workspace. */
+  /**
+   * Open the REAL view for a lifecycle stage — never a no-op and never a
+   * silent fallback to Loading. All URL construction lives in one helper.
+   */
+  const openLifecycleStage = useCallback(
+    (rawKey) => {
+      const key = normalizeLifecycleStageKey(rawKey);
+      const target = lifecycleStageHref(tripId, key, trip);
+      navigate(target, { state: location.state });
+    },
+    [navigate, tripId, trip, location.state],
+  );
+
+  /** Map lifecycle stage clicks and Next Action buttons to their real view. */
   const handleStageSelect = useCallback(
     (stage) => {
-      if (!stage?.goto) return;
-      const kind = stage.goto.kind;
-      const tab = stage.goto.tab;
-      switch (kind) {
-        case 'vehicle_hire':
-          goTab('vehicle');
-          break;
-        case 'trip_tab':
-          // Map backend workflow tabs to TripDetailWorkspace tabs
-          const tabMap = {
-            loading: 'loading',
-            dispatch: 'loading',
-            tracking: 'loading',
-            delivery: 'pod',
-            pod: 'pod',
-            summary: 'pod',
-          };
-          const mappedTab = tabMap[tab] || tab;
-          if (mappedTab) goTab(mappedTab);
-          break;
-        case 'overview':
-          goTab('overview');
-          break;
-        case 'enquiry':
-          // Enquiry navigation would go to a different route; for trips we just go to overview
-          goTab('overview');
-          break;
-        default:
-          break;
+      if (!stage) return;
+      if (stage.action || stage.goto?.kind === 'next_action') {
+        const targetKey = nextActionTargetKey(
+          stage.action,
+          stage.key || lifecycle.currentStageKey,
+        );
+        openLifecycleStage(targetKey);
+        return;
       }
+      const key = stageKeyFromGoto(stage)
+        || normalizeLifecycleStageKey(stage.key)
+        || normalizeLifecycleStageKey(stage.goto?.stage);
+      openLifecycleStage(key);
     },
-    [goTab]
+    [openLifecycleStage, lifecycle.currentStageKey],
   );
 
   if (loading) {
@@ -584,7 +684,13 @@ export default function TripDetailWorkspace() {
 
         {/* ── Lifecycle Rail ───────────────────────────────────────── */}
         <OrderLifecycle
-          workflow={wf}
+          workflow={{
+            ...(wf || {}),
+            trip_id: wf?.trip_id ?? workflow?.trip_id ?? tripId,
+            status: wf?.status || wf?.effective_status || trip?.status || null,
+          }}
+          tripId={tripId}
+          trip={trip}
           onSelect={handleStageSelect}
           className="mb-6"
         />
@@ -620,20 +726,41 @@ export default function TripDetailWorkspace() {
           </nav>
         </div>
 
+        {/* ── Non-blocking preview banner for unmet prerequisites ── */}
+        {selectedStage ? (
+          <StagePreviewBanner
+            stage={selectedStage}
+            requirement={selectedStage.requirement}
+            className="mb-4"
+          />
+        ) : null}
+
         {/* ── Tab content ────────────────────────────────────────── */}
         <div key={activeTab}>
           {activeTab === 'overview' && (
-            <OverviewTab
-              trip={trip}
-              workflow={workflow}
-              documents={documents}
-              timeline={timeline}
-              financials={financials}
-              transactions={transactions}
-              displayName={displayName}
-              onGoTab={goTab}
-              onRefresh={refresh}
-            />
+            <>
+              {selectedStageKey ? (
+                <StageDetailPreview
+                  stageKey={selectedStageKey}
+                  stage={selectedStage}
+                  trip={trip}
+                  displayName={displayName}
+                  financials={financials}
+                  documents={documents}
+                />
+              ) : null}
+              <OverviewTab
+                trip={trip}
+                workflow={workflow}
+                documents={documents}
+                timeline={timeline}
+                financials={financials}
+                transactions={transactions}
+                displayName={displayName}
+                onGoTab={goTab}
+                onRefresh={refresh}
+              />
+            </>
           )}
           {activeTab === 'vehicle' && (
             <ErrorBoundary fallback={({ error }) => (
@@ -662,10 +789,11 @@ export default function TripDetailWorkspace() {
               trip={trip}
               stages={stages}
               documents={documents}
-              transit={transitTracking}
+              timeline={timeline}
               ops={adminAPI.tripOperations}
               busy={busy}
               onRun={onRun}
+              actionError={actionError}
             />
           )}
           {activeTab === 'documents' && (
@@ -710,6 +838,152 @@ export default function TripDetailWorkspace() {
         </div>
       </div>
     </AdminShell>
+  );
+}
+
+/**
+ * Read-only stage panel for the pre-dispatch lifecycle stages that do not have
+ * a dedicated process workspace. Opening them via `?stage=...` always renders
+ * this real view instead of silently falling back to an unrelated screen.
+ */
+function StageDetailPreview({ stageKey, stage, trip, displayName, financials, documents }) {
+  if (!stageKey) return null;
+  const enquiryId = trip?.enquiry_id || trip?.enquiry?.enquiry_id || null;
+  const bookingRef =
+    trip?.booking_number
+    || trip?.booking_reference
+    || trip?.booking?.booking_number
+    || null;
+  const customer = displayName || trip?.customer_name || trip?.booking?.customer_name || '—';
+  const route = `${trip?.pickup_location || '—'} → ${trip?.drop_location || trip?.delivery_location || '—'}`;
+  const label =
+    stage?.label
+    || { ENQUIRY: 'Enquiry', QUOTATION: 'Quote', ORDER_CONFIRMED: 'Confirmed' }[stageKey]
+    || stageKey;
+
+  if (!['ENQUIRY', 'QUOTATION', 'ORDER_CONFIRMED'].includes(stageKey)) {
+    return (
+      <section
+        data-testid="stage-unsupported-panel"
+        className="mb-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+      >
+        <p className="text-[10.5px] font-bold uppercase tracking-[0.16em] text-slate-500">
+          Lifecycle Stage
+        </p>
+        <h3 className="mt-1 text-sm font-semibold text-slate-900">
+          {label} — stage view unavailable
+        </h3>
+        <p className="mt-1 text-xs leading-relaxed text-slate-500">
+          “{stageKey}” is not a recognised lifecycle stage. The trip {trip?.trip_number || `#${trip?.trip_id || ''}`} is still
+          available; use the lifecycle rail, tabs, or the links below to continue.
+        </p>
+        <div className="mt-3 flex flex-wrap gap-2 text-xs font-semibold">
+          <Link
+            to={`/admin/trips/${trip?.trip_id || trip?.id || ''}`}
+            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-slate-700 hover:bg-slate-50"
+          >
+            Open trip overview
+          </Link>
+          {trip?.enquiry_id ? (
+            <Link
+              to={`/admin/enquiries/${encodeURIComponent(trip.enquiry_id)}`}
+              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-slate-700 hover:bg-slate-50"
+            >
+              Open enquiry
+            </Link>
+          ) : null}
+          {bookingRef ? (
+            <Link
+              to={`/admin/bookings/${encodeURIComponent(bookingRef)}`}
+              className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-slate-700 hover:bg-slate-50"
+            >
+              Open order master
+            </Link>
+          ) : null}
+        </div>
+      </section>
+    );
+  }
+
+  const facts = [
+    { label: 'Trip / Order No.', value: trip?.trip_number || bookingRef || `#${trip?.trip_id || trip?.id || ''}` },
+    { label: 'Customer / Party', value: customer },
+    { label: 'Route', value: route },
+    { label: 'Status', value: String(trip?.status || '—').replace(/_/g, ' ') },
+  ];
+
+  if (stageKey === 'ENQUIRY') {
+    facts.push(
+      { label: 'Enquiry ID', value: enquiryId || 'Not linked' },
+      { label: 'Booking Reference', value: bookingRef || 'Not linked' },
+      { label: 'Trip Date', value: trip?.trip_date ? fmtDate(trip.trip_date) : '—' },
+    );
+  } else if (stageKey === 'QUOTATION') {
+    facts.push(
+      { label: 'Quote / Booking Status', value: trip?.quote_status || trip?.booking?.quote_status || trip?.booking?.status || '—' },
+      { label: 'Quoted / Freight Amount', value: financials?.freight != null ? inr(financials.freight) : (trip?.booking?.final_price != null ? inr(trip.booking.final_price) : '—') },
+      { label: 'Enquiry ID', value: enquiryId || 'Not linked' },
+    );
+  } else {
+    facts.push(
+      { label: 'Booking Reference', value: bookingRef || 'Not linked' },
+      { label: 'Confirmed On', value: trip?.created_at ? fmtDate(trip.created_at) : '—' },
+      { label: 'Trip ID', value: trip?.trip_id || trip?.id || '—' },
+    );
+  }
+
+  const canOpenEnquiry = Boolean(enquiryId);
+  const canOpenBooking = Boolean(bookingRef);
+  const hasDocuments = Array.isArray(documents) && documents.length > 0;
+
+  return (
+    <section
+      data-testid="stage-fallback-panel"
+      className="mb-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <p className="text-[10.5px] font-bold uppercase tracking-[0.16em] text-slate-500">
+            Lifecycle Stage
+          </p>
+          <h3 className="mt-1 text-sm font-semibold text-slate-900">
+            {label}
+          </h3>
+          <p className="mt-1 text-xs leading-relaxed text-slate-500">
+            {stageKey === 'ENQUIRY' && 'This trip was raised from an enquiry. Review the enquiry details below.'}
+            {stageKey === 'QUOTATION' && 'The quotation accepted for this consignment and its commercial summary.'}
+            {stageKey === 'ORDER_CONFIRMED' && 'The confirmed order / trip record that operational stages run against.'}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {canOpenEnquiry ? (
+            <Link
+              to={`/admin/enquiries/${encodeURIComponent(enquiryId)}${stageKey === 'QUOTATION' ? '?stage=quote' : ''}`}
+              className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+            >
+              Open enquiry workspace <ChevronRight className="h-3.5 w-3.5" />
+            </Link>
+          ) : null}
+          {canOpenBooking ? (
+            <Link
+              to={`/admin/bookings/${encodeURIComponent(bookingRef)}?stage=${stageKey}`}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Open order master <ChevronRight className="h-3.5 w-3.5" />
+            </Link>
+          ) : null}
+        </div>
+      </div>
+      <div className="mt-3">
+        <Facts items={facts} />
+      </div>
+      {!canOpenEnquiry && !canOpenBooking ? (
+        <p className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500">
+          No separate enquiry or booking record is linked to this trip.
+          {hasDocuments ? ' Related documents remain available in the Documents tab.' : ''}
+        </p>
+      ) : null}
+    </section>
   );
 }
 
@@ -977,7 +1251,7 @@ function OverviewTab({ trip, workflow, documents, timeline, financials, transact
 }
 
 function LoadingTab({
-  tripId, trip, stages, documents, transit, ops, busy, onRun,
+  tripId, trip, stages, documents, timeline, ops, busy, onRun, actionError,
 }) {
   return (
     <div className="space-y-6">
@@ -986,10 +1260,14 @@ function LoadingTab({
         <LoadingWorkspace
           tripId={tripId}
           trip={trip}
+          stages={stages}
+          timeline={timeline}
           ops={ops}
           busy={busy}
           onRun={onRun}
           documents={documents}
+          actionError={actionError}
+          embedded
         />
       </div>
       <div>
@@ -1015,22 +1293,132 @@ function LoadingTab({
           <ChevronRight size={16} className="shrink-0 text-slate-400" aria-hidden="true" />
         </Link>
       </div>
-      <div>
-        <h3 className="mb-2 text-sm font-semibold text-slate-900">Transit & Incidents</h3>
-        <TransitWorkspace
-          tripId={tripId}
-          trip={trip}
-          stages={stages}
-          ops={ops}
-          transit={transit}
-          busy={busy}
-          onRun={onRun}
-        />
-      </div>
     </div>
   );
 }
 
+/**
+ * The unified ten-stage lifecycle bar shown at the top of the Transit tab —
+ * the same bar Loading and Dispatch render, but owned by the Transit stage so
+ * `7 Transit` is highlighted and the header reads "Transit workspace".
+ */
+function TransitLifecycleBar({ stages, status, tripId, trip }) {
+  const lifecycle = useMemo(
+    () => resolveLifecycleStages({
+      status,
+      stages,
+      tripId: tripId ?? trip?.trip_id ?? trip?.id ?? null,
+      trip,
+    }),
+    [status, stages, tripId, trip],
+  );
+  const nodes = lifecycle.stages;
+  const ownStage = nodes.find((node) => node.key === 'TRANSIT') || null;
+
+  return (
+    <>
+      <StagePreviewBanner
+        stage={ownStage}
+        label={ownStage?.label || 'Transit'}
+        requirement={ownStage?.requirement}
+        className="mb-3"
+      />
+      <nav
+        aria-label="Trip lifecycle"
+        className="rounded-2xl border border-slate-200/80 bg-white/95 px-4 py-4 shadow-[0_8px_24px_-18px_rgba(15,23,42,0.45)] backdrop-blur"
+      >
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-[10.5px] font-bold uppercase tracking-[0.18em] text-slate-500">
+            Trip Lifecycle
+          </p>
+          <p className="text-[11px] font-medium text-slate-400">
+            10 stages · Transit workspace
+          </p>
+        </div>
+
+        <div className="-my-2.5 overflow-x-auto px-1 py-2.5">
+          <ol className="flex min-w-max items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-2">
+            {nodes.map((node, idx) => {
+              const isActive = node.state === 'current';
+              const isDone = node.state === 'done';
+              const isAvailable = node.state === 'available';
+              const isBlocked = node.state === 'blocked';
+              const isSkipped = node.state === 'skipped';
+              const isUnavailable = node.state === 'unavailable';
+              const hint = lifecycleStageTooltip(node);
+
+              const base = 'group relative inline-flex items-center gap-1.5 rounded-full px-2.5 py-2 text-[11.5px] font-semibold transition-colors duration-150 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#6366F1]/50';
+              const tone = isActive
+                ? 'rounded-full border-2 border-indigo-600 bg-indigo-50 text-indigo-700 shadow-xs'
+                : isDone
+                  ? 'text-emerald-700 hover:bg-emerald-50'
+                  : isAvailable
+                    ? 'bg-amber-50/60 text-amber-800 ring-1 ring-amber-200 hover:bg-amber-50'
+                    : isBlocked
+                      ? 'bg-rose-50 text-rose-700 ring-1 ring-rose-200 hover:bg-rose-100'
+                      : isSkipped
+                        ? 'bg-amber-50 text-amber-700 ring-1 ring-amber-200 hover:bg-amber-100'
+                        : isUnavailable
+                          ? 'text-slate-400 hover:bg-slate-50'
+                          : 'text-slate-400 hover:bg-slate-50';
+
+              const circle = cx(
+                'flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold',
+                isActive
+                  ? 'bg-[#4F46E5] text-white'
+                  : isDone
+                    ? 'bg-emerald-100 text-emerald-700'
+                    : isAvailable
+                      ? 'bg-amber-100 text-amber-700'
+                      : isBlocked
+                        ? 'bg-rose-100 text-rose-700'
+                        : isSkipped
+                          ? 'bg-amber-100 text-amber-700'
+                          : 'bg-slate-100 text-slate-400',
+              );
+
+              return (
+                <li key={node.key} className="flex items-center gap-1">
+                  <Link
+                    to={node.href}
+                    data-stage-key={node.key}
+                    data-state={node.state}
+                    aria-current={isActive ? 'step' : undefined}
+                    aria-label={`Open ${node.label} stage`}
+                    title={hint}
+                    className={cx(base, tone)}
+                  >
+                    <span
+                      role="tooltip"
+                      className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-1 hidden w-max max-w-[220px] -translate-x-1/2 whitespace-pre-line rounded-md bg-slate-900 px-2 py-1 text-center text-[10.5px] font-medium leading-snug text-white shadow-lg group-hover:block group-focus-visible:block"
+                    >
+                      {hint}
+                    </span>
+                    <span className={circle} aria-hidden="true">
+                      {isActive ? (
+                        <span>{idx + 1}</span>
+                      ) : isDone ? (
+                        <Check size={11} strokeWidth={3} />
+                      ) : isAvailable || isBlocked || isSkipped ? (
+                        <span>{idx + 1}</span>
+                      ) : (
+                        <Lock size={9} />
+                      )}
+                    </span>
+                    <span className="whitespace-nowrap">{node.label}</span>
+                  </Link>
+                  {idx < nodes.length - 1 ? (
+                    <ChevronRight size={14} className="shrink-0 text-slate-300" aria-hidden="true" />
+                  ) : null}
+                </li>
+              );
+            })}
+          </ol>
+        </div>
+      </nav>
+    </>
+  );
+}
 function DocumentsTab({ tripId, trip, documents, ops, onRun, busy, onRefresh }) {
   const [uploadOpen, setUploadOpen] = useState(false);
   const [form, setForm] = useState({

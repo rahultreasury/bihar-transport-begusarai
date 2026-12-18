@@ -129,7 +129,16 @@ before(async () => {
 
   try {
     serverProc = spawn(process.execPath, [require.resolve('../server')], {
-      env: { ...process.env, PORT: String(TEST_PORT), NODE_ENV: 'test' },
+      // The parent already has a real Prisma connection in this suite (it
+      // must, to create fixtures). Spawning the child with NODE_ENV=test would
+      // trip the test-mode Prisma safety guard and make every request a 500.
+      // Inherit the parent's runtime environment, but keep email delivery off.
+      env: {
+        ...process.env,
+        PORT: String(TEST_PORT),
+        NODE_ENV: process.env.NODE_ENV || 'development',
+        EMAIL_MODE: 'test',
+      },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
@@ -271,7 +280,11 @@ describe('Phase B — quotation endpoints over real HTTP', () => {
 
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('content-type'), 'application/pdf');
-    assert.match(res.headers.get('content-disposition') || '', /attachment; filename="QT-.*\.pdf"/);
+    const expectedFilename = `${enquiry.reference_code || enquiry.enquiry_number}-Quotation.pdf`;
+    assert.equal(
+      res.headers.get('content-disposition'),
+      `attachment; filename="${expectedFilename}"`,
+    );
 
     const buf = Buffer.from(await res.arrayBuffer());
     assert.equal(buf.slice(0, 5).toString(), '%PDF-', 'genuine PDF bytes over the wire');

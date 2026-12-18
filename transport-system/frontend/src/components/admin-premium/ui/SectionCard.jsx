@@ -25,6 +25,9 @@ export default function SectionCard({
   title,
   subtitle,
   icon: Icon,
+  iconClassName = '',
+  headerClassName = '',
+  titleClassName = '',
   action,
   right,
   children,
@@ -40,16 +43,16 @@ export default function SectionCard({
   return (
     <section className={`bt-card bt-card-hover overflow-hidden ${className}`}>
       {hasHeader && (
-        <header className="bt-card-header">
+        <header className={`bt-card-header ${headerClassName}`}>
           <div className="flex min-w-0 items-center gap-3">
             {Icon ? (
-              <span className="bt-icon-chip" aria-hidden="true">
+              <span className={`bt-icon-chip ${iconClassName}`} aria-hidden="true">
                 <Icon className="h-[18px] w-[18px]" strokeWidth={2.1} />
               </span>
             ) : null}
             <div className="min-w-0">
               {title ? (
-                <h2 className="bt-section-title truncate uppercase tracking-[0.02em]">{title}</h2>
+                <h2 className={`bt-section-title truncate uppercase tracking-[0.02em] ${titleClassName}`}>{title}</h2>
               ) : null}
               {subtitle ? <p className="bt-section-subtitle">{subtitle}</p> : null}
             </div>

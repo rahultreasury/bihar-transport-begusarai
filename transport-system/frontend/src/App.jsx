@@ -61,6 +61,9 @@ const AdminPartnerProfile = lazy(() => import('./pages/AdminPartnerProfile'));
 const AdminSettlements = lazy(() => import('./pages/AdminSettlements'));
 const AdminTripWorkspace = lazy(() => import('./pages/AdminTripWorkspace'));
 const AdminTripProcess = lazy(() => import('./pages/AdminTripProcess'));
+const AdminTripTransitPage = lazy(() => import('./pages/AdminTripTransitPage'));
+// Vehicles in Transit fleet monitor (/admin/trips/in-transit).
+const AdminInTransit = lazy(() => import('./pages/AdminInTransit'));
 // The ONE Universal Vehicle Hire workspace (hire form + edit + challan).
 const AdminVehicleHire = lazy(() => import('./pages/AdminVehicleHire'));
 const AdminVehicleHireList = lazy(() => import('./pages/AdminVehicleHireList'));
@@ -83,6 +86,7 @@ const EnquiryConfirmation = lazy(() => import('./pages/EnquiryConfirmation'));
 const BookingConfirmed = lazy(() => import('./pages/BookingConfirmed'));
 const AdminEnquiryQueue = lazy(() => import('./pages/AdminEnquiryQueue'));
 const AdminEnquiries = lazy(() => import('./pages/AdminEnquiries'));
+const AdminEnquiryWorkspace = lazy(() => import('./pages/AdminEnquiryWorkspace'));
 const AdminCreateEnquiry = lazy(() => import('./pages/AdminCreateEnquiry'));
 const AdminGiveRate = lazy(() => import('./pages/AdminGiveRate'));
 
@@ -93,17 +97,6 @@ const AdminGiveRate = lazy(() => import('./pages/AdminGiveRate'));
 function LegacyEnquiryRedirect() {
   const { id } = useParams();
   return <Navigate to={`/admin/enquiries/${id}`} replace />;
-}
-
-/**
- * The old Enquiry Details page (/admin/enquiries/:id) is permanently retired.
- * Any visit — bookmark, stale link, browser back — is forwarded straight to the
- * Give Rate quotation builder with `replace`, so the retired URL never renders
- * and never gets stuck in browser back-button history.
- */
-function EnquiryDetailRedirect() {
-  const { id } = useParams();
-  return <Navigate to={`/admin/enquiries/${id}/give-rate`} replace />;
 }
 
 /**
@@ -141,6 +134,15 @@ const RoutesListing = lazy(() => import('./pages/RoutesListing'));
 const NotFound = lazy(() => import('./pages/NotFound'));
 const PrivacyPolicy = lazy(() => import('./pages/PrivacyPolicy'));
 const Terms = lazy(() => import('./pages/Terms'));
+
+/**
+ * Legacy /admin/bookings/in-transit → canonical fleet monitor, preserving
+ * filters (search, route, expectedDate, status, location, page) in the query.
+ */
+function LegacyInTransitRedirect() {
+  const location = useLocation();
+  return <Navigate to={`/admin/trips/in-transit${location.search}${location.hash}`} replace />;
+}
 
 /**
  * Determines if current path is an admin route.
@@ -370,7 +372,9 @@ function AppContent() {
           path="/admin/enquiries/:id"
           element={
             <ProtectedRoute>
-              <EnquiryDetailRedirect />
+              <Suspense fallback={<PageLoader label="Loading enquiry..." />}>
+                <AdminEnquiryWorkspace />
+              </Suspense>
             </ProtectedRoute>
           }
         />
@@ -491,11 +495,12 @@ function AppContent() {
             </ProtectedRoute>
           }
         />
+        {/* Legacy in-transit URL → canonical Vehicles in Transit monitor. */}
         <Route
           path="/admin/bookings/in-transit"
           element={
             <ProtectedRoute>
-              <Suspense fallback={<PageLoader label="Loading..." />}><AdminLifecycleDetail /></Suspense>
+              <LegacyInTransitRedirect />
             </ProtectedRoute>
           }
         />
@@ -520,6 +525,16 @@ function AppContent() {
           element={
             <ProtectedRoute>
               <Suspense fallback={<PageLoader label="Loading..." />}><AdminLifecycleDetail /></Suspense>
+            </ProtectedRoute>
+          }
+        />
+        {/* Vehicles in Transit fleet monitor — declared BEFORE
+            `/admin/trips/:tripId` so `in-transit` is not swallowed as a trip id. */}
+        <Route
+          path="/admin/trips/in-transit"
+          element={
+            <ProtectedRoute>
+              <Suspense fallback={<PageLoader label="Loading Vehicles in Transit..." />}><AdminInTransit /></Suspense>
             </ProtectedRoute>
           }
         />
@@ -581,6 +596,23 @@ function AppContent() {
           element={
             <ProtectedRoute>
               <Suspense fallback={<PageLoader label="Loading Trip Finance..." />}><AdminTripFinance /></Suspense>
+            </ProtectedRoute>
+          }
+        />
+        {/* Dedicated full-screen Transit & Tracking workspace.
+            Renders the TransitWorkspace as a standalone, edge-to-edge page —
+            NOT nested inside the Trip Details timeline wrapper. Every link that
+            previously sent the user to `?tab=transit` inside the central
+            workspace now navigates here instead: from the Transit stage pill,
+            from `?tab=transit` bookmarks, from the OrderLifecycle NEXT ACTION,
+            and from `/admin/bookings/:id`.
+            Declared BEFORE `/admin/trips/:tripId/:process` so that `transit`
+            is never captured as a `:process` segment. */}
+        <Route
+          path="/admin/trips/:tripId/transit"
+          element={
+            <ProtectedRoute>
+              <Suspense fallback={<PageLoader label="Loading Trip Transit..." />}><AdminTripTransitPage /></Suspense>
             </ProtectedRoute>
           }
         />

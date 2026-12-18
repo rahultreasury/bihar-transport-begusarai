@@ -100,9 +100,9 @@ export default function GlobalSearch({
   return (
     <>
       <div className={`relative w-full ${wrapperClassName}`}>
-        <div className="relative">
+        <div className="group relative flex h-10 w-full items-center rounded-xl border border-slate-200/80 bg-slate-100/80 shadow-[inset_0_1px_2px_rgba(15,23,42,0.04)] transition-all duration-150 ease-out hover:bg-slate-100 focus-within:border-[#C7D2FE] focus-within:bg-white focus-within:shadow-none focus-within:ring-2 focus-within:ring-[#4F46E5]/20">
           <Search
-            className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-[#6B7C93]"
+            className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 transition-colors group-focus-within:text-[#4F46E5]"
             strokeWidth={1.9}
             aria-hidden="true"
           />
@@ -116,10 +116,7 @@ export default function GlobalSearch({
             }}
             onFocus={() => setOpen(true)}
             placeholder={placeholder}
-            className={
-              inputClassName ||
-              'h-[38px] w-full rounded-[9px] border border-[#E4E9F1] bg-[#F8FAFD] pl-10 pr-16 text-[13px] text-[#243B5A] outline-none transition-colors placeholder:text-[#7B8CA3] focus:border-[#B9C9DE] focus:bg-white focus:ring-2 focus:ring-[#1764E8]/10 [&::-webkit-search-cancel-button]:hidden'
-            }
+            className={`h-full w-full rounded-xl bg-transparent !pl-10 !pr-16 text-[13px] text-slate-800 outline-none placeholder:text-slate-400 [&::-webkit-search-cancel-button]:hidden ${inputClassName}`}
             aria-label="Global search"
           />
           {query ? (
@@ -129,14 +126,14 @@ export default function GlobalSearch({
                 setQuery('');
                 inputRef.current?.focus();
               }}
-              className="absolute right-2.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-lg text-bt-ink-3 transition-colors hover:bg-bt-orange-light hover:text-bt-navy"
+              className="absolute right-2.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-200/70 hover:text-slate-600"
               aria-label="Clear search"
             >
               <X className="h-3.5 w-3.5" />
             </button>
           ) : (
-            <kbd className="pointer-events-none absolute right-3 top-1/2 hidden -translate-y-1/2 items-center rounded-[5px] border border-[#DDE4EE] bg-white px-1.5 py-0.5 text-[9.5px] font-semibold text-[#8797AB] sm:flex">
-              ⌘ K
+            <kbd className="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 items-center rounded-md border border-slate-200 bg-white px-1.5 py-1 text-[9.5px] font-semibold leading-none tracking-[0.02em] text-slate-500 shadow-[0_1px_0_rgba(15,23,42,0.05)] sm:flex">
+              ⌘K
             </kbd>
           )}
         </div>

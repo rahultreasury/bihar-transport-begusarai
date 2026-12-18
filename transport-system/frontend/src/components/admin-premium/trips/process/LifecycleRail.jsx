@@ -201,7 +201,7 @@ export default function LifecycleRail({
       </div>
 
       {/* ── Rail ── */}
-      <nav aria-label="Shipment lifecycle" className="overflow-x-auto">
+      <nav aria-label="Shipment lifecycle" className="overflow-x-auto py-2.5 px-1 -my-2.5">
         <ol className="flex min-w-max items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-2">
           {stages.map((stage, index) => {
             const serverState = stage.state || 'upcoming';
@@ -236,11 +236,11 @@ export default function LifecycleRail({
             };
 
             const railStyles = {
-              done: 'border-emerald-600 bg-emerald-50 text-emerald-700',
-              current: 'border-amber-600 bg-amber-50 text-amber-700 ring-2 ring-amber-200',
-              available: 'border-amber-600 bg-amber-50 text-amber-700 ring-2 ring-amber-200',
-              upcoming: 'border-slate-300 bg-white text-slate-500',
-              unavailable: 'border-slate-200 bg-slate-50 text-slate-400',
+              done: 'border-emerald-600 bg-emerald-50 text-emerald-700 rounded-lg',
+              current: 'border-2 border-indigo-600 bg-indigo-50/80 text-indigo-700 shadow-xs rounded-full',
+              available: 'border-2 border-indigo-600 bg-indigo-50/80 text-indigo-700 shadow-xs rounded-full',
+              upcoming: 'border-slate-300 bg-white text-slate-500 rounded-lg',
+              unavailable: 'border-slate-200 bg-slate-50 text-slate-400 rounded-lg',
             };
 
             const stateStyles = railStyles[isDone ? 'done' : isCurrent ? 'current' : isAvailable ? 'available' : 'upcoming'];
@@ -248,7 +248,7 @@ export default function LifecycleRail({
             const Icon = ICON_MAP[stage.key] || '📦';
             
             const stageStyles = cx(
-              'flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11.5px] font-semibold transition',
+              'flex items-center gap-1 px-2.5 py-1.5 text-[11.5px] font-semibold transition',
               stateStyles,
               stage.canNavigate ? 'hover:bg-slate-50 cursor-pointer' : 'cursor-not-allowed',
               'transition-colors'

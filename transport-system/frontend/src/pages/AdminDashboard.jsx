@@ -223,7 +223,6 @@ function AdminDashboard() {
         tone: 'emerald',
         icon: Truck,
         watermark: Truck,
-        watermarkClass: 'text-[#DDE7F3]',
         layout: 'operations',
         onClick: () => navigate('/admin/bookings/active-trips'),
         loading: loading || (operationsDataMissing && !operationsError),
@@ -237,9 +236,9 @@ function AdminDashboard() {
         caption: 'Needs attention',
         status: 'Pending',
         tone: 'amber',
+        attention: Number(pendingTrips) > 0,
         icon: FileWarning,
         watermark: AlertTriangle,
-        watermarkClass: 'text-[#DDE7F3]',
         layout: 'operations',
         onClick: () => navigate('/admin/bookings'),
         loading: loading || (operationsDataMissing && !pendingError),
@@ -255,7 +254,6 @@ function AdminDashboard() {
         tone: 'blue',
         icon: Package,
         watermark: Package,
-        watermarkClass: 'text-[#DDE7F3]',
         layout: 'operations',
         onClick: () => navigate('/admin/bookings'),
         loading: loading || (dashboard == null && !bookingsError),
@@ -288,7 +286,6 @@ function AdminDashboard() {
         tone: 'amber',
         icon: Truck,
         watermark: '₹',
-        watermarkClass: 'text-[#DDE7F3]',
         layout: 'financial',
         onClick: () => navigate('/admin/financials'),
         loading: loading || (financialDataMissing && !freightError),
@@ -303,7 +300,6 @@ function AdminDashboard() {
         tone: 'red',
         icon: UsersRound,
         watermark: UsersRound,
-        watermarkClass: 'text-[#DDE7F3]',
         layout: 'financial',
         onClick: () => navigate('/admin/financials/client-receivables'),
         loading: loading || (financialDataMissing && !customerDueError),
@@ -318,7 +314,6 @@ function AdminDashboard() {
         tone: 'blue',
         icon: UserRound,
         watermark: UserRound,
-        watermarkClass: 'text-[#DDE7F3]',
         layout: 'financial',
         onClick: () => navigate('/admin/financials/provider-payables'),
         loading: loading || (financialDataMissing && !ownerOutstandingError),
@@ -333,7 +328,6 @@ function AdminDashboard() {
         tone: 'green',
         icon: BarChart3,
         watermark: BarChart3,
-        watermarkClass: 'text-[#DDE7F3]',
         layout: 'financial',
         onClick: () => navigate('/admin/financials'),
         loading: loading || (financialDataMissing && !netProfitError),
@@ -368,7 +362,7 @@ function AdminDashboard() {
         icon: Truck,
         watermark: Truck,
         layout: 'resources',
-        onClick: () => navigate('/admin/vehicles'),
+        onClick: () => navigate('/admin/vehicles?status=available'),
         loading: loading || (vehicleStats == null && !vehicleError),
         error: vehicleError,
         sparkVariant: 2,
@@ -382,7 +376,7 @@ function AdminDashboard() {
         icon: UserCheck,
         watermark: UserRound,
         layout: 'resources',
-        onClick: () => navigate('/admin/drivers'),
+        onClick: () => navigate('/admin/drivers?status=available'),
         loading: loading || (driverStats == null && !driverError),
         error: driverError,
         sparkVariant: 0,
@@ -531,15 +525,19 @@ function AdminDashboard() {
   // Initial load: a premium skeleton that mirrors the final composition.
   if (loading) {
     return (
-      <AdminShell navItems={DEFAULT_NAV_ITEMS} activeKey="dashboard">
-        <div className="bt-dash -mt-4 lg:-mt-5" aria-busy="true" aria-label="Loading dashboard">
-          <div className="relative -mx-4 min-h-[206px] overflow-hidden bg-[#F7FBFF] px-4 py-5 sm:-mx-6 sm:px-6 lg:-mx-8 lg:px-10">
-            <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_20%_0%,#FFFFFF_0%,#F5FAFF_48%,#EAF4FF_100%)]" />
-            <div className="relative">
+      <AdminShell navItems={DEFAULT_NAV_ITEMS} activeKey="dashboard" fullBleed>
+        <div
+          className="bt-dash min-h-[calc(100vh-4rem)] w-full bg-[#EEF2F6]"
+          aria-busy="true"
+          aria-label="Loading dashboard"
+        >
+          <div className="relative overflow-hidden">
+            <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_18%_0%,rgba(255,255,255,0.9)_0%,rgba(238,242,246,0.4)_48%,rgba(238,242,246,0)_78%)]" />
+            <div className="relative mx-auto w-full max-w-[1680px] px-4 pb-5 pt-4 sm:px-6 sm:pb-6 sm:pt-5 lg:px-8 lg:pb-5 lg:pt-5">
               <div className="h-3 w-32 bt-skeleton rounded" />
-              <div className="mt-3 h-11 w-56 max-w-full bt-skeleton rounded-lg" />
+              <div className="mt-2.5 h-8 w-48 max-w-full bt-skeleton rounded-lg" />
               <div className="mt-3 h-4 w-80 max-w-full bt-skeleton rounded" />
-              <div className="mt-5 flex flex-wrap gap-2">
+              <div className="mt-4 flex flex-wrap gap-2">
                 <div className="h-9 w-32 bt-skeleton rounded-full" />
                 <div className="h-9 w-28 bt-skeleton rounded-full" />
                 <div className="h-9 w-40 bt-skeleton rounded-full" />
@@ -547,21 +545,21 @@ function AdminDashboard() {
             </div>
           </div>
 
-          <div className="space-y-3.5">
+          <div className="mx-auto w-full max-w-[1680px] space-y-4 px-4 pb-10 sm:space-y-5 sm:px-6 lg:px-8">
             {[3, 4, 3].map((count, index) => (
               <div
                 key={index}
-                className="overflow-hidden rounded-[18px] border border-[#E4ECF7] bg-white shadow-[0_2px_18px_rgba(16,43,76,0.045)]"
+                className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white/70 p-5 shadow-[0_1px_3px_rgba(15,23,42,0.03)] backdrop-blur-sm sm:p-6"
               >
-                <div className="flex items-start gap-3 px-4 pb-3.5 pt-4 sm:px-5 sm:pb-4 sm:pt-5">
-                  <div className="h-11 w-11 shrink-0 bt-skeleton rounded-[12px]" />
-                  <div className="min-w-0 pt-1">
-                    <div className="h-5 w-40 bt-skeleton rounded" />
+                <div className="flex items-start gap-3">
+                  <div className="h-9 w-9 shrink-0 bt-skeleton rounded-xl" />
+                  <div className="min-w-0 pt-0.5">
+                    <div className="h-4 w-36 bt-skeleton rounded" />
                     <div className="mt-2 h-3.5 w-72 max-w-full bt-skeleton rounded" />
                   </div>
                 </div>
                 <div
-                  className={`grid gap-3 px-4 pb-4 sm:px-5 ${
+                  className={`mt-4 grid gap-4 sm:gap-5 ${
                     index === 1
                       ? 'sm:grid-cols-2 xl:grid-cols-4'
                       : 'sm:grid-cols-2 lg:grid-cols-3'
@@ -570,11 +568,13 @@ function AdminDashboard() {
                   {Array.from({ length: count }).map((_, cardIndex) => (
                     <div
                       key={cardIndex}
-                      className="min-h-[146px] rounded-[12px] border border-[#E6EDF6] bg-[#FBFDFF] p-4"
+                      className={`rounded-xl border border-slate-200/80 bg-white p-5 ${
+                        index === 2 ? 'min-h-[100px]' : 'min-h-[150px]'
+                      }`}
                     >
                       <div className="flex items-start gap-3">
-                        <div className="h-[38px] w-[38px] bt-skeleton rounded-[10px]" />
-                        <div className="min-w-0 pt-1">
+                        <div className="h-11 w-11 bt-skeleton rounded-xl" />
+                        <div className="min-w-0 pt-0.5">
                           <div className="h-3.5 w-28 bt-skeleton rounded" />
                           <div className="mt-2 h-3 w-20 bt-skeleton rounded" />
                         </div>
@@ -592,8 +592,11 @@ function AdminDashboard() {
   }
 
   return (
-    <AdminShell navItems={DEFAULT_NAV_ITEMS} activeKey="dashboard">
-      <div className="bt-dash" aria-busy={refreshing || undefined}>
+    <AdminShell navItems={DEFAULT_NAV_ITEMS} activeKey="dashboard" fullBleed>
+      <div
+        className="bt-dash min-h-[calc(100vh-4rem)] w-full bg-[#EEF2F6]"
+        aria-busy={refreshing || undefined}
+      >
         <DashboardHero
           dateLabel={dateLabel}
           dateChip={dateChip}
@@ -605,16 +608,17 @@ function AdminDashboard() {
           refreshing={refreshing}
         />
 
-        <div className="space-y-3.5">
+        <div className="mx-auto w-full max-w-[1680px] space-y-4 px-4 pb-10 sm:space-y-5 sm:px-6 lg:px-8">
           <DashboardSection
             title="Operations"
             icon={Layers3}
             subtitle="What is happening across transport operations right now."
             actionLabel="View All Operations"
             onAction={() => navigate('/admin/bookings')}
-            bodyClassName="px-4 pb-6 sm:px-5 sm:pb-[22px]"
+            className="bt-dash-reveal"
+            style={{ animationDelay: '50ms' }}
           >
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-5 lg:grid-cols-3">
               {opsCards.map(({ key, ...card }) => (
                 <DashboardMetricCard key={key} {...card} />
               ))}
@@ -627,9 +631,10 @@ function AdminDashboard() {
             subtitle="Freight, receivables, payables and net position across all trips."
             actionLabel="View Financial Reports"
             onAction={() => navigate('/admin/financials')}
-            bodyClassName="px-4 pb-4 sm:px-5 sm:pb-3.5"
+            className="bt-dash-reveal"
+            style={{ animationDelay: '100ms' }}
           >
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-5 xl:grid-cols-4">
               {finCards.map(({ key, ...card }) => (
                 <DashboardMetricCard key={key} {...card} />
               ))}
@@ -642,9 +647,10 @@ function AdminDashboard() {
             subtitle="Whether the fleet, drivers and owners on record can carry today's load."
             actionLabel="View Resource Details"
             onAction={() => navigate('/admin/vehicles')}
-            bodyClassName="px-4 pb-4 sm:px-5 sm:pb-[15px]"
+            className="bt-dash-reveal"
+            style={{ animationDelay: '150ms' }}
           >
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-5 lg:grid-cols-3">
               {resCards.map(({ key, ...card }) => (
                 <DashboardMetricCard key={key} {...card} />
               ))}
@@ -658,18 +664,20 @@ function AdminDashboard() {
               subtitle="Trips currently stalled and waiting on an operator."
               actionLabel="View Bookings"
               onAction={() => navigate('/admin/bookings')}
+              className="bt-dash-reveal"
+              style={{ animationDelay: '200ms' }}
             >
-              <div className="flex flex-col gap-3 rounded-[12px] border border-[#FDE7C3] bg-[#FFF9EE] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-col gap-3 rounded-xl border border-amber-200/80 bg-amber-50/70 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
                 <div className="flex min-w-0 items-center gap-3">
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#FFF1D6] text-[#D98900]">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-600 ring-1 ring-inset ring-amber-600/10">
                     <AlertTriangle className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
                   </span>
                   <div className="min-w-0">
-                    <p className="text-[13px] font-semibold text-[#0B2B52]">
+                    <p className="text-[13px] font-semibold text-slate-900">
                       {needsAttentionCount} trip{needsAttentionCount !== 1 ? 's' : ''} require
                       attention
                     </p>
-                    <p className="text-[12px] text-[#7A6A4A]">
+                    <p className="text-[12px] text-slate-500">
                       Stalled trips are waiting on an operator.
                     </p>
                   </div>
@@ -677,7 +685,7 @@ function AdminDashboard() {
                 <button
                   type="button"
                   onClick={() => navigate('/admin/bookings')}
-                  className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-[9px] border border-[#F3D39A] bg-white px-3 py-2 text-[12px] font-semibold text-[#8C5600] transition-colors hover:border-[#E7B95E] hover:bg-[#FFFDF8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A000]/30 sm:self-auto"
+                  className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-lg border border-amber-200 bg-white px-3 py-2 text-[12px] font-semibold text-amber-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-all duration-150 hover:-translate-y-0.5 hover:border-amber-300 hover:shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/30 sm:self-auto"
                 >
                   Review now
                   <ArrowRight className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
@@ -692,6 +700,8 @@ function AdminDashboard() {
             subtitle="The latest operational activity across the network."
             actionLabel="View All Trips"
             onAction={() => navigate('/admin/bookings')}
+            className="bt-dash-reveal"
+            style={{ animationDelay: '250ms' }}
           >
             {tripRows.length ? (
               <PremiumTable

@@ -174,6 +174,12 @@ router.patch('/:id/dispatch', protect, adminOnly, async (req, res) => {
     if (req.body.insurance) {
       sections.push(await dispatchService.saveInsurance(tripId, req.body.insurance, req.user));
     }
+    if (req.body.company_charges !== undefined || req.body.vendor_charges !== undefined) {
+      sections.push(await dispatchService.saveChargeLedgers(tripId, {
+        ...(req.body.company_charges !== undefined ? { company_charges: req.body.company_charges } : {}),
+        ...(req.body.vendor_charges !== undefined ? { vendor_charges: req.body.vendor_charges } : {}),
+      }, req.user));
+    }
 
     const readiness = await dispatchService.getReadiness(tripId);
     return res.json({

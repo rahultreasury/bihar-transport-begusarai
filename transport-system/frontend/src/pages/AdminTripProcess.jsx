@@ -7,7 +7,7 @@
  *   /admin/trips/:tripId/vehicle    → Vehicle Workspace
  *   /admin/trips/:tripId/loading    → Loading Workspace
  *   /admin/trips/:tripId/dispatch   → Dispatch Workspace
- *   /admin/trips/:tripId/transit    → redirects to the central workspace Loading tab
+ *   /admin/trips/:tripId/transit    → dedicated Transit tab in the central workspace
  *   /admin/trips/:tripId/delivery   → redirects to the central workspace POD tab
  *   /admin/trips/:tripId/pod        → redirects to the central workspace POD tab
  *   /admin/trips/:tripId/completed  → redirects to the central workspace POD tab
@@ -68,6 +68,11 @@ export default function AdminTripProcess() {
   // trip row does not have (blockers, the e-way bill, the LR/GR record).
   const [dispatchWorkspace, setDispatchWorkspace] = useState(null);
   const [dispatchError, setDispatchError] = useState(null);
+  // The Loading workspace payload (header, shipment, vehicle, driver, loading
+  // facts and the real document checklist) from GET /trips/:id/loading. Kept
+  // separate from the trip row exactly like the dispatch workspace.
+  const [loadingWorkspace, setLoadingWorkspace] = useState(null);
+  const [loadingWorkspaceError, setLoadingWorkspaceError] = useState(null);
   // The Vehicle stage reads the SAME canonical assignment the hire workspace
   // writes, through TripVehicleAssignmentService — so the stage summary and the
   // form can never disagree about who is engaged.
@@ -101,9 +106,27 @@ export default function AdminTripProcess() {
         tripOperations.getTimeline(tripId).catch(() => null),
       ]);
 
-      setTrip(tripRes?.data?.data || tripRes?.data || null);
-      setWorkflow(workflowRes?.data?.data || null);
-      setDocuments(docsRes?.data?.documents || docsRes?.data?.data?.documents || []);
+      const loadedTrip = tripRes?.data?.data || tripRes?.data || null;
+      setTrip(loadedTrip);
+      // `GET /trips/:id/workflow` returns the stage projection nested under
+      // `stage`, while older callers read `workflow.stages` directly. Normalise
+      // once so the 10-stage cycle always reads the server's rail.
+      const workflowPayload = workflowRes?.data?.data || null;
+      setWorkflow(
+        workflowPayload?.stages
+          ? workflowPayload
+          : (workflowPayload?.stage || workflowPayload),
+      );
+      // GET /trips/:id/documents → { success, data: checklist.items, checklist }
+      const docsPayload = docsRes?.data || null;
+      const docsList = Array.isArray(docsPayload?.data)
+        ? docsPayload.data
+        : Array.isArray(docsPayload?.checklist?.items)
+          ? docsPayload.checklist.items
+          : Array.isArray(docsPayload?.documents)
+            ? docsPayload.documents
+            : [];
+      setDocuments(docsList);
       setTimeline(timelineRes?.data?.data || timelineRes?.data || []);
 
       // §13 — resolve the customer name. The trip row answers for itself when it
@@ -111,7 +134,6 @@ export default function AdminTripProcess() {
       // enquiry it was raised from, and that is read through the existing admin
       // enquiry endpoint. A failure here leaves the header as "—", which is the
       // honest state; it must never be swallowed into a wrong name.
-      const loadedTrip = tripRes?.data?.data || tripRes?.data || null;
       const inlineName =
         loadedTrip?.booking?.customer_name || loadedTrip?.customer_name || null;
       if (inlineName) {
@@ -131,6 +153,22 @@ export default function AdminTripProcess() {
       }
 
       // Process-specific reads, fetched only for the process on screen.
+      if (key === 'loading') {
+        try {
+          const r = await tripOperations.getLoadingWorkspace(tripId);
+          setLoadingWorkspace(r?.data?.data || null);
+          setLoadingWorkspaceError(null);
+        } catch (err) {
+          setLoadingWorkspace(null);
+          setLoadingWorkspaceError(
+            err?.response?.data?.message || 'The loading workspace could not be loaded.',
+          );
+        }
+      } else {
+        setLoadingWorkspace(null);
+        setLoadingWorkspaceError(null);
+      }
+
       if (key === 'dispatch') {
         // ONE call returns the whole workspace. A failure is NOT swallowed into
         // an empty object: the screen must be able to say it could not verify
@@ -144,7 +182,11 @@ export default function AdminTripProcess() {
           setDispatchError(err?.response?.data?.message || 'The dispatch workspace could not be loaded.');
         }
         const ready = await tripOperations.getDispatchReadiness(tripId).catch(() => null);
-        setReadiness(ready?.data || null);
+        // GET /dispatch/readiness → { success, data: { ready, checks, ... } }.
+        // Axios wraps that in `response.data`, so unwrap both layers; reading
+        // only `ready.data` left the page holding the envelope (`ready.ready`
+        // undefined) and rendered a false "BLOCKED · 0 pending".
+        setReadiness(ready?.data?.data || ready?.data || null);
       } else {
         setDispatchWorkspace(null);
         setDispatchError(null);
@@ -209,6 +251,33 @@ export default function AdminTripProcess() {
   const stages = useMemo(() => workflow?.stages || [], [workflow]);
 
   /**
+   * Deduplicate movement-history entries on render. The backend timeline is
+   * append-only, but retries or overlapping writes can surface the same event
+   * twice (same row id, or the same eventType + timestamp + description).
+   * Identity is the unique event id when present; otherwise the composite.
+   */
+  const dedupeHistory = useCallback((entries) => {
+    const list = Array.isArray(entries) ? entries : [];
+    const seenIds = new Set();
+    const seenComposite = new Set();
+    const out = [];
+    for (const e of list) {
+      const eventId = e?.timeline_id ?? e?.event_id ?? e?.id ?? null;
+      const composite = [
+        e?.event_type ?? e?.eventType ?? e?.type ?? '',
+        e?.created_at ?? e?.occurred_at ?? e?.timestamp ?? '',
+        e?.description ?? e?.notes ?? '',
+      ].join('|');
+      if (eventId !== null && seenIds.has(eventId)) continue;
+      if (seenComposite.has(composite)) continue;
+      if (eventId !== null) seenIds.add(eventId);
+      seenComposite.add(composite);
+      out.push(e);
+    }
+    return out;
+  }, []);
+
+  /**
    * Which movement history the aside shows.
    *
    * Dispatch carries its own inside its workspace payload, where "what happened
@@ -218,26 +287,36 @@ export default function AdminTripProcess() {
    */
   const asideHistory = useMemo(() => {
     if (key === 'dispatch' && Array.isArray(dispatchWorkspace?.movement_history)) {
-      return dispatchWorkspace.movement_history;
+      return dedupeHistory(dispatchWorkspace.movement_history);
     }
-    return timeline;
-  }, [key, dispatchWorkspace, timeline]);
+    return dedupeHistory(timeline);
+  }, [key, dispatchWorkspace, timeline, dedupeHistory]);
 
   /* ══ downstream phases live in the central Trip Detail Workspace ═══════
    *
    * Transit, Delivery, POD and Completion are phases of the central
-   * workspace at /admin/trips/:tripId (its Loading and POD tabs), not
+   * workspace at /admin/trips/:tripId (its Transit and POD tabs), not
    * separate process pages. This page is the L/D/V boundary only, so a
    * request for one of those phases is redirected to the workspace tab
    * that owns it — never rendered here, never a blank screen, and the
    * process rail's links to those segments keep working.
    */
-  const phaseTab =
-    { transit: 'loading', delivery: 'pod', pod: 'pod', completed: 'pod' }[key];
+  const phaseTarget =
+    {
+      transit: { tab: 'transit', stage: 'TRANSIT' },
+      delivery: { tab: 'pod', stage: 'DELIVERY' },
+      pod: { tab: 'pod', stage: 'POD' },
+      completed: { tab: 'pod', stage: 'COMPLETED' },
+    }[key];
   useEffect(() => {
-    if (phaseTab) navigate(`/admin/trips/${tripId}?tab=${phaseTab}`, { replace: true });
-  }, [phaseTab, tripId, navigate]);
-  if (phaseTab) return null;
+    if (phaseTarget) {
+      navigate(
+        `/admin/trips/${tripId}?tab=${phaseTarget.tab}&stage=${phaseTarget.stage}`,
+        { replace: true },
+      );
+    }
+  }, [phaseTarget?.tab, phaseTarget?.stage, tripId, navigate]);
+  if (phaseTarget) return null;
 
   /* ══ §25 — an unknown process is an error, never a silent redirect ═══════ */
   if (!isKnownProcess(key) || !LOADING_AND_DISPATCH_ONLY.has(key)) {
@@ -313,11 +392,16 @@ export default function AdminTripProcess() {
       <LoadingWorkspace
         tripId={tripId}
         trip={trip}
+        workspace={loadingWorkspace}
+        workspaceError={loadingWorkspaceError}
         stages={stages}
         ops={tripOperations}
         documents={documents}
+        timeline={timeline}
         busy={busy}
         onRun={onRun}
+        actionError={actionError}
+        onRefresh={load}
       />
     ),
     dispatch: () => (
@@ -330,12 +414,32 @@ export default function AdminTripProcess() {
         workspaceError={dispatchError}
         readiness={readiness}
         documents={documents}
+        timeline={timeline}
+        customerName={customerName}
+        actionError={actionError}
         busy={busy}
         onRun={onRun}
         onRefresh={load}
       />
     ),
   }[key];
+
+  // Loading and Dispatch are full-width operational workspaces: each carries
+  // its own 10-stage cycle, navy hero, readiness sidebar and sticky action bar.
+  // Wrapping either in the generic process shell would add a second, competing
+  // rail and duplicate Movement History panel, so both render edge-to-edge.
+  if (key === 'loading' || key === 'dispatch') {
+    return (
+      <AdminShell
+        navItems={NAV_ITEMS}
+        activeKey="bookings"
+        onNav={() => navigate('/admin/bookings')}
+        fullBleed
+      >
+        {workspace()}
+      </AdminShell>
+    );
+  }
 
   return (
     <AdminShell navItems={NAV_ITEMS} activeKey="bookings" onNav={() => navigate('/admin/bookings')}>
@@ -359,10 +463,10 @@ export default function AdminTripProcess() {
               changes a status, so this list can never drift from the status it
               describes, and it is read-only here.
 
-              The Dispatch and Transit workspaces carry their OWN movement
-              history inside their payload, because those are the two processes
-              where the question "what happened to this load?" is actually
-              asked. The plain timeline is used everywhere else.
+              The Dispatch workspace carries its OWN movement history inside its
+              payload, where the question "what happened to this load?" is
+              genuinely being asked. The plain deduplicated trip timeline is
+              used everywhere else.
               */}
             <section className="rounded-lg border border-border bg-white p-3.5">
               <p className="text-[10.5px] font-bold uppercase tracking-[0.14em] text-muted">
@@ -394,59 +498,6 @@ export default function AdminTripProcess() {
                   ))}
                 </ol>
               )}
-            </section>
-
-            {/* §19 / O — the workspaces for this trip, reachable from every process. */}
-            <section className="rounded-lg border border-border bg-white p-3.5">
-              <p className="text-[10.5px] font-bold uppercase tracking-[0.14em] text-muted">
-                Quick Links
-              </p>
-              <div className="mt-2 flex flex-col gap-1">
-                <Link
-                  to={`/admin/trips/${tripId}`}
-                  className="text-[12px] font-semibold text-amber-700 hover:underline"
-                >
-                  Trip Overview
-                </Link>
-                {/* `vehicle-hire` IS the canonical hire workspace — it is where a vehicle is
-                    engaged. The legacy `/vehicle` route redirects here. */}
-                <Link
-                  to={`/admin/trips/${tripId}/vehicle-hire`}
-                  className="text-[12px] font-semibold text-amber-700 hover:underline"
-                >
-                  Vehicle Hire
-                </Link>
-                <Link
-                  to={`/admin/trips/${tripId}/loading`}
-                  className="text-[12px] font-semibold text-amber-700 hover:underline"
-                >
-                  Loading
-                </Link>
-                <Link
-                  to={`/admin/trips/${tripId}/transit`}
-                  className="text-[12px] font-semibold text-amber-700 hover:underline"
-                >
-                  Transit
-                </Link>
-                <Link
-                  to={`/admin/trips/${tripId}/delivery`}
-                  className="text-[12px] font-semibold text-amber-700 hover:underline"
-                >
-                  Delivery
-                </Link>
-                <Link
-                  to={`/admin/trips/${tripId}/pod`}
-                  className="text-[12px] font-semibold text-amber-700 hover:underline"
-                >
-                  POD
-                </Link>
-                <Link
-                  to={`/admin/trips/${tripId}/finance`}
-                  className="text-[12px] font-semibold text-amber-700 hover:underline"
-                >
-                  Finance
-                </Link>
-              </div>
             </section>
           </>
         }

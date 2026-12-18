@@ -1049,80 +1049,82 @@ export default function AdminVehicleHireList() {
 
   /* ── RENDER ───────────────────────────────────────────────────────────── */
   return (
-    <AdminShell activeKey="vehicle-hire" workspace navItems={DEFAULT_NAV_ITEMS}>
-      <div className="bt-vh w-full min-w-0 px-4 pb-2 pt-3 sm:px-6 lg:px-8">
+    <AdminShell navItems={DEFAULT_NAV_ITEMS} activeKey="vehicle-hire" onNav={(k) => {}} fullBleed>
+      <div className="bt-vh w-full h-[calc(100vh-64px)] overflow-hidden flex flex-col bg-slate-100 m-0 p-0">
 
-        {/* ── Breadcrumb ─────────────────────────────────────────────────── */}
-        <nav aria-label="Breadcrumb" className="mb-1.5 flex items-center gap-1.5 text-[10.5px] text-[#7C8CA3]">
-          <button
-            type="button"
-            onClick={() => navigate('/admin')}
-            className="flex h-5 w-5 items-center justify-center rounded text-[#7C8CA3] transition-colors hover:bg-white hover:text-[#0B2B52]"
-            aria-label="Back to dashboard"
+        {/* ── HERO BANNER ── flush edge-to-edge, 0px gap below header */}
+        <section className="shrink-0 relative h-[165px] overflow-hidden bg-[#09152b]">
+          {/* Left-only gradient protects copy for typography */}
+          <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-slate-950/90 via-slate-900/50 via-45% to-transparent" />
+
+          {/* Right-aligned truck visual lifted clear of sky, brightness & contrast preserved */}
+          <div
+            className="absolute right-0 inset-y-0 h-full max-w-[58%] -mr-8 flex items-center justify-center"
+            style={{
+              WebkitMaskImage: "linear-gradient(to_right, transparent_0%, rgba(0,0,0,0.35) 18%, black 42%, black 100%)",
+              maskImage: "linear-gradient(to_right, transparent_0%, rgba(0,0,0,0.35) 18%, black 42%, black 100%)",
+            }}
           >
-            <ArrowLeft className="h-3 w-3" strokeWidth={2} aria-hidden="true" />
-          </button>
-          <span>Operations</span>
-          <ChevronRight className="h-3 w-3 text-[#B6C2D2]" strokeWidth={2} aria-hidden="true" />
-          <span className="font-semibold text-[#0B2B52]">Vehicle Hire</span>
-        </nav>
-
-        {/* ── HERO ─────────────────────────────────────────────────────────
-            Full workspace width. The existing Order / Trip Master artwork is
-            right-anchored and fades into the page surface, so the heading keeps
-            a protected reading column at every desktop width. */}
-        <section className="relative mb-1 h-[148px] overflow-hidden rounded-[16px] bg-[#F6FAFF] sm:h-[156px]">
-          <img
-            src="/assets/bihar-transport-operations-hero.webp"
-            srcSet="/assets/bihar-transport-operations-hero.webp 1x, /assets/bihar-transport-operations-hero@2x.webp 2x"
-            alt=""
-            className="pointer-events-none absolute inset-0 h-full w-full max-w-none object-cover object-[58%_45%] opacity-30 sm:left-auto sm:right-0 sm:top-1/2 sm:h-full sm:w-[60%] sm:-translate-y-1/2 sm:object-[50%_45%] sm:opacity-100 lg:w-[62%] xl:w-[min(1166px,80%)]"
+            <img
+              src="/images/vehicle-hire-hero.png"
+              alt="Bihar Transport truck"
+              className="h-full w-auto max-w-full object-cover object-center brightness-105 contrast-105"
+            />
+          </div>
+          {/* Blend the truck image's left grey seam into the exact dark-blue base */}
+          <div
+            className="absolute right-0 inset-y-0 h-full max-w-[58%] -mr-8 pointer-events-none"
+            style={{
+              backgroundImage:
+                "linear-gradient(to right, #09152b, #09152b/75 30%, #09152b/75 30%, transparent)",
+            }}
           />
-          <div className="pointer-events-none absolute inset-y-0 left-0 w-[94%] bg-gradient-to-r from-[#F8FBFE] via-[#F8FBFE]/95 to-transparent sm:w-[56%]" />
-          <div className="pointer-events-none absolute inset-y-0 right-0 w-[26%] bg-gradient-to-l from-[#F8FBFE]/80 via-[#F8FBFE]/20 to-transparent" />
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-[#F8FBFE] to-transparent" />
+          {/* Top-edge blend so pale sky above fades into dark navy theme */}
+          <div
+            className="absolute top-0 right-0 h-[25%] max-w-[58%] -mr-8 pointer-events-none"
+            style={{
+              backgroundImage:
+                "linear-gradient(to bottom, #09152b/45, transparent)",
+            }}
+          />
 
-          <div className="relative z-10 flex h-full items-center px-4 sm:px-6 lg:px-8">
-            <div className="flex min-w-0 items-center gap-3 sm:gap-4">
-              <Truck className="h-8 w-8 shrink-0 text-[#0B2B52] sm:h-10 sm:w-10" strokeWidth={1.6} aria-hidden="true" />
-              <div className="min-w-0">
-                <h1 className="text-[30px] font-extrabold leading-none tracking-[-0.03em] text-[#0B2B52] sm:text-[36px] lg:text-[38px]">
-                  Vehicle Hire
-                </h1>
-                <p className="mt-1.5 max-w-[280px] text-[11px] leading-snug text-[#5B6B82] sm:max-w-[320px] sm:text-[13px] lg:max-w-[380px] xl:max-w-[520px]">
-                  Hire vehicles for confirmed orders. Manage contract and commission hiring in one place.
-                </p>
+          {/* Left: breadcrumb + title + subtitle (no logo box) */}
+          <div className="relative z-10 h-full px-4 flex items-start gap-3 pt-4">
+            <div className="min-w-0 flex flex-col gap-2">
+              <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-[10px] text-slate-100">
+                <span className="font-medium">Operations</span>
+                <ChevronRight className="h-3 w-3 text-slate-300" strokeWidth={2} aria-hidden="true" />
+                <span className="font-semibold text-white">Vehicle Hire</span>
+              </nav>
+              <div className="flex items-center gap-3">
+                <div className="flex flex-col">
+                  <h1 className="text-xl font-extrabold leading-none text-white">Vehicle Hire</h1>
+                  <p className="mt-0.5 text-xs text-slate-100">Hire vehicles for confirmed orders. Manage contract and commission hiring in one place.</p>
+                </div>
               </div>
             </div>
           </div>
 
-          <div className="absolute right-4 top-4 z-10 hidden items-start gap-5 lg:flex lg:right-8 lg:top-5">
-            <p className="text-right text-[17px] font-bold leading-[1.25] text-[#0B2B52] lg:text-[19px]">
-              Moving
-              <br />
-              Bihar Forward
-            </p>
-            <ul className="space-y-1.5">
-              {TRUST_INDICATORS.map((indicator) => {
-                const Icon = indicator.icon;
-                return (
-                  <li key={indicator.label} className="flex items-center gap-2 text-[10px] font-medium text-[#3E516B] lg:text-[11px]">
-                    <span className="flex h-4 w-4 items-center justify-center rounded-full bg-white/80 shadow-[0_1px_2px_rgba(16,43,76,0.08)]">
-                      <Icon className="h-2.5 w-2.5 text-[#1764E8]" strokeWidth={2} aria-hidden="true" />
-                    </span>
-                    {indicator.label}
-                  </li>
-                );
-              })}
-            </ul>
+          {/* Top-right glass badge */}
+          <div className="absolute top-3 right-3 flex items-center gap-2 bg-slate-950/60 backdrop-blur-md border border-white/20 rounded-xl px-3 py-1.5 text-xs text-white">
+            Moving Bihar Forward • Verified Fleet • Live Dispatch
           </div>
         </section>
 
-        {/* ── SIX KPI CARDS ──────────────────────────────────────────────── */}
-        <div className="mb-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3 xl:grid-cols-6">
+        {/* ── KPI STRIP ── below banner, zero coverage of truck branding */}
+        <div className="shrink-0 relative z-10 grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2.5 px-4 mt-2">
           {KPI_CARDS.map((card) => {
             const Icon = card.icon;
             const active = statusFilter === kpiFilter(card);
+            const cardStyles = {
+              'waiting-for-vehicle': { bg: 'bg-gradient-to-br from-amber-50 to-orange-100', border: 'border-amber-300 border-t-amber-500', iconBg: 'bg-amber-100 text-amber-600' },
+              'vehicle-hired': { bg: 'bg-gradient-to-br from-emerald-50 to-teal-100', border: 'border-emerald-300 border-t-emerald-500', iconBg: 'bg-emerald-100 text-emerald-600' },
+              'to-loading': { bg: 'bg-gradient-to-br from-sky-50 to-blue-100', border: 'border-sky-300 border-t-sky-500', iconBg: 'bg-sky-100 text-sky-600' },
+              'gross-vehicle-hire': { bg: 'bg-gradient-to-br from-indigo-50 to-blue-100', border: 'border-indigo-300 border-t-indigo-600', iconBg: 'bg-indigo-100 text-indigo-600' },
+              'commission': { bg: 'bg-gradient-to-br from-purple-50 to-fuchsia-100', border: 'border-purple-300 border-t-purple-600', iconBg: 'bg-purple-100 text-purple-600' },
+              'net-vendor-payable': { bg: 'bg-gradient-to-br from-teal-50 to-cyan-100', border: 'border-teal-300 border-t-teal-600', iconBg: 'bg-teal-100 text-teal-600' },
+            };
+            const style = cardStyles[card.key] || cardStyles['vehicle-hired'];
 
             return (
               <button
@@ -1131,32 +1133,23 @@ export default function AdminVehicleHireList() {
                 onClick={() => applyStatusFilter(kpiFilter(card))}
                 aria-pressed={active}
                 className={[
-                  'group flex h-[112px] min-w-0 flex-col justify-between rounded-[13px] border px-3 py-2.5 text-left transition-all duration-150 sm:h-[122px] sm:px-3.5 sm:py-3 xl:h-[128px]',
-                  card.bg,
-                  card.border,
-                  active ? 'ring-2 ring-[#1764E8]/15' : 'hover:-translate-y-0.5 hover:shadow-[0_10px_24px_-18px_rgba(16,43,76,0.35)]',
+                  'group flex flex-col items-center justify-between rounded-xl p-3.5 shadow-sm border border-t-4 bg-slate-200/80 rounded-xl',
+                  style.bg, style.border,
+                  active ? 'ring-1 ring-slate-900/20 shadow-md' : 'hover:-translate-y-0.5 hover:shadow-md',
                 ].join(' ')}
               >
-                <div className="flex min-w-0 items-start gap-2 sm:gap-2.5">
-                  <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] sm:h-[33px] sm:w-[33px] sm:rounded-[9px] ${card.iconBg} ${card.iconColor}`}>
-                    <Icon className="h-4 w-4 sm:h-[17px] sm:w-[17px]" strokeWidth={2} aria-hidden="true" />
+                <div className="flex w-full items-center gap-2 mb-1">
+                  <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg ${style.iconBg}`}>
+                    <Icon className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
                   </span>
-                  <span className="min-w-0">
-                    <span className="block text-[11px] font-bold leading-tight text-[#0B2B52] sm:text-[12.5px]">
-                      {card.label}
-                    </span>
-                    <span className="mt-0.5 block text-[8.5px] leading-tight text-[#7C8CA3] sm:text-[9.5px]">
-                      {card.sub}
-                    </span>
+                  <span className="min-w-0 flex-1 text-[10px] font-bold leading-tight text-slate-900 truncate text-center">
+                    {card.label}
                   </span>
                 </div>
-
-                <div className="flex items-end justify-between gap-2">
-                  <span className="block whitespace-nowrap text-[21px] font-extrabold leading-none tracking-[-0.03em] text-[#0B2B52] tabular-nums sm:text-[26px] xl:text-[27px]">
+                <div className="flex flex-col items-center gap-0.5 pt-0.5">
+                  <span className="text-[10px] font-medium text-slate-400">{card.sub}</span>
+                  <span className="text-xl font-extrabold leading-none tracking-[-0.03em] text-slate-700 tabular-nums sm:text-[20px] xl:text-[22px] text-center">
                     {kpiValue(card.key)}
-                  </span>
-                  <span className={`hidden h-[20px] w-[20px] shrink-0 items-center justify-center rounded-full sm:flex ${card.iconBg} ${card.iconColor} transition-transform group-hover:translate-x-0.5`}>
-                    <ChevronRight className="h-3 w-3" strokeWidth={2.2} aria-hidden="true" />
                   </span>
                 </div>
               </button>
@@ -1164,12 +1157,13 @@ export default function AdminVehicleHireList() {
           })}
         </div>
 
-        {/* ── FILTER PANEL ───────────────────────────────────────────────── */}
-        <section className="mb-5 rounded-[14px] border border-[#E7EDF5] bg-white p-4 shadow-[0_1px_2px_rgba(16,43,76,0.04)]">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="relative w-full min-w-0 sm:w-[480px] sm:flex-none xl:w-[520px]">
+        {/* ── FILTER & ACTION BAR ── one compact control strip */}
+        <div className="shrink-0 mx-3 mt-2.5 px-3 py-2 bg-white rounded-xl border border-slate-200 shadow-sm">
+          {/* Row 1: Search + Date + Status + Model + Vehicle Type + Actions */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex-1 min-w-[200px]">
               <Search
-                className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#94A3B8]"
+                className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-slate-400"
                 strokeWidth={2}
                 aria-hidden="true"
               />
@@ -1180,15 +1174,15 @@ export default function AdminVehicleHireList() {
                   setSearch(event.target.value);
                   resetToFirstPage();
                 }}
-                placeholder="Search trip/order, customer, route, vehicle or driver..."
+                placeholder="Search trip/order, customer, route or vehicle..."
                 aria-label="Search vehicle hires"
-                className="bt-vh-field bt-vh-field-icon h-[36px] w-full rounded-[8px] border border-[#E4E9F1] bg-white pl-9 pr-3 text-[11.5px] text-[#0B2B52] outline-none transition-colors placeholder:text-[#9AA9BC] focus:border-[#B9C9DE] focus:ring-2 focus:ring-[#1764E8]/10 [&::-webkit-search-cancel-button]:hidden"
+                className="bt-vh-field bt-vh-field-icon h-8 w-full rounded-lg border border-slate-200 bg-slate-50/80 pl-8 pr-3 text-[11px] text-slate-900 outline-none transition-colors placeholder:text-slate-400 hover:border-slate-300 focus:border-indigo-300 focus:bg-white focus:ring-2 focus:ring-indigo-500/10 [&::-webkit-search-cancel-button]:hidden"
               />
             </div>
 
-            <div className="relative w-full sm:w-[158px]">
+            <div className="relative w-[140px]">
               <CalendarDays
-                className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#94A3B8]"
+                className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-slate-400"
                 strokeWidth={2}
                 aria-hidden="true"
               />
@@ -1201,16 +1195,16 @@ export default function AdminVehicleHireList() {
                   resetToFirstPage();
                 }}
                 aria-label="Filter by trip date"
-                className="bt-vh-date bt-vh-field bt-vh-field-icon h-[36px] w-full rounded-[8px] border border-[#E4E9F1] bg-white pl-9 pr-2 text-[11.5px] text-[#0B2B52] outline-none transition-colors focus:border-[#B9C9DE] focus:ring-2 focus:ring-[#1764E8]/10"
+                className="bt-vh-date bt-vh-field bt-vh-field-icon h-8 w-full rounded-lg border border-slate-200 bg-slate-50/80 pl-8 pr-2 text-[11px] text-slate-900 outline-none transition-colors hover:border-slate-300 focus:border-indigo-300 focus:bg-white focus:ring-2 focus:ring-indigo-500/10"
               />
             </div>
 
-            <div className="relative w-full sm:w-[158px]">
+            <div className="relative w-[130px]">
               <select
                 value={statusFilter}
                 onChange={(event) => applyStatusFilter(event.target.value)}
                 aria-label="Filter by status"
-                className="bt-vh-select bt-vh-field bt-vh-field-select h-[36px] w-full appearance-none rounded-[8px] border border-[#E4E9F1] bg-white pl-3 pr-8 text-[11.5px] text-[#334155] outline-none transition-colors focus:border-[#B9C9DE] focus:ring-2 focus:ring-[#1764E8]/10"
+                className="bt-vh-select bt-vh-field bt-vh-field-select h-8 w-full appearance-none rounded-lg border border-slate-200 bg-slate-50/80 pl-2 pr-8 text-[11px] text-slate-700 outline-none transition-colors hover:border-slate-300 focus:border-indigo-300 focus:bg-white focus:ring-2 focus:ring-indigo-500/10"
               >
                 <option value="ALL">All Status</option>
                 <option value="WAITING">Waiting</option>
@@ -1221,10 +1215,10 @@ export default function AdminVehicleHireList() {
                 <option value="DELIVERED">Delivered</option>
                 <option value="COMPLETED">Completed</option>
               </select>
-              <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#94A3B8]" strokeWidth={2} aria-hidden="true" />
+              <ChevronDown className="pointer-events-none absolute right-1 top-1/2 h-2 w-2 -translate-y-1/2 text-slate-400" strokeWidth={2} aria-hidden="true" />
             </div>
 
-            <div className="relative w-full sm:w-[158px]">
+            <div className="relative w-[120px]">
               <select
                 value={businessModel}
                 onChange={(event) => {
@@ -1232,16 +1226,16 @@ export default function AdminVehicleHireList() {
                   resetToFirstPage();
                 }}
                 aria-label="Filter by billing model"
-                className="bt-vh-select bt-vh-field bt-vh-field-select h-[36px] w-full appearance-none rounded-[8px] border border-[#E4E9F1] bg-white pl-3 pr-8 text-[11.5px] text-[#334155] outline-none transition-colors focus:border-[#B9C9DE] focus:ring-2 focus:ring-[#1764E8]/10"
+                className="bt-vh-select bt-vh-field bt-vh-field-select h-8 w-full appearance-none rounded-lg border border-slate-200 bg-slate-50/80 pl-2 pr-8 text-[11px] text-slate-700 outline-none transition-colors hover:border-slate-300 focus:border-indigo-300 focus:bg-white focus:ring-2 focus:ring-indigo-500/10"
               >
                 <option value="">All Models</option>
                 <option value="CONTRACT">Contract</option>
                 <option value="COMMISSION">Commission</option>
               </select>
-              <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#94A3B8]" strokeWidth={2} aria-hidden="true" />
+              <ChevronDown className="pointer-events-none absolute right-1 top-1/2 h-2 w-2 -translate-y-1/2 text-slate-400" strokeWidth={2} aria-hidden="true" />
             </div>
 
-            <div className="relative w-full sm:w-[158px]">
+            <div className="relative w-[120px]">
               <select
                 value={vehicleType}
                 onChange={(event) => {
@@ -1249,7 +1243,7 @@ export default function AdminVehicleHireList() {
                   resetToFirstPage();
                 }}
                 aria-label="Filter by vehicle type"
-                className="bt-vh-select bt-vh-field bt-vh-field-select h-[36px] w-full appearance-none rounded-[8px] border border-[#E4E9F1] bg-white pl-3 pr-8 text-[11.5px] text-[#334155] outline-none transition-colors focus:border-[#B9C9DE] focus:ring-2 focus:ring-[#1764E8]/10"
+                className="bt-vh-select bt-vh-field bt-vh-field-select h-8 w-full appearance-none rounded-lg border border-slate-200 bg-slate-50/80 pl-2 pr-8 text-[11px] text-slate-700 outline-none transition-colors hover:border-slate-300 focus:border-indigo-300 focus:bg-white focus:ring-2 focus:ring-indigo-500/10"
               >
                 <option value="">Vehicle Type</option>
                 <option value="Truck">Truck</option>
@@ -1259,20 +1253,47 @@ export default function AdminVehicleHireList() {
                 <option value="Container">Container</option>
                 <option value="17 ft">17 ft Truck</option>
               </select>
-              <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#94A3B8]" strokeWidth={2} aria-hidden="true" />
+              <ChevronDown className="pointer-events-none absolute right-1 top-1/2 h-2 w-2 -translate-y-1/2 text-slate-400" strokeWidth={2} aria-hidden="true" />
             </div>
 
             <button
               type="button"
               onClick={clearFilters}
-              className="inline-flex h-[36px] w-full shrink-0 items-center justify-center gap-1.5 rounded-[8px] border border-[#E4E9F1] bg-white px-3.5 text-[11px] font-semibold text-[#42526B] transition-colors hover:border-[#CBD5E1] hover:bg-[#F8FAFD] hover:text-[#0B2B52] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1764E8]/25 sm:ml-auto sm:w-auto"
+              className="h-8 flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-[10px] font-semibold text-slate-600 transition-colors hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/25"
             >
               <Filter className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
-              Clear Filters
+              Clear
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExport}
+              disabled={exporting}
+              className="h-8 flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-[10px] font-semibold text-slate-600 transition-colors hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/25"
+            >
+              {exporting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} aria-hidden="true" />
+              ) : (
+                <Download className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+              )}
+              Export
+            </button>
+
+            <button
+              type="button"
+              onClick={openHirePicker}
+              className="h-8 flex items-center justify-center gap-1.5 rounded-lg bg-amber-500 px-3 text-[11px] font-semibold text-white shadow-[0_6px_16px_-10px_rgba(245,158,11,0.5)] transition-colors hover:bg-amber-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/40"
+            >
+              <Truck className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
+              + Hire Vehicle
             </button>
           </div>
 
-          <div className="mt-3 flex flex-wrap items-center gap-1.5">
+          {/* Row 2: Status pills */}
+          <div className="mt-2 flex flex-wrap items-center gap-1">
+            <span className="mr-1 text-[9px] font-bold uppercase tracking-[0.12em] text-slate-400">
+              Status
+            </span>
             {STATUS_CHIPS.map((chip) => (
               <StatusChip
                 key={chip.key}
@@ -1282,152 +1303,44 @@ export default function AdminVehicleHireList() {
                 onClick={() => applyStatusFilter(chip.key)}
               />
             ))}
-
-            <div className="flex w-full flex-wrap items-center gap-2 sm:ml-auto sm:w-auto">
-              <button
-                type="button"
-                onClick={handleExport}
-                disabled={exporting}
-                className="inline-flex h-[36px] flex-1 items-center justify-center gap-1.5 rounded-[8px] border border-[#DCE3ED] bg-white px-3.5 text-[11.5px] font-semibold text-[#334155] transition-colors hover:border-[#CBD5E1] hover:bg-[#F8FAFD] disabled:cursor-not-allowed disabled:opacity-60 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1764E8]/25 sm:flex-none"
-              >
-                {exporting ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} aria-hidden="true" />
-                ) : (
-                  <Download className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
-                )}
-                Export
-              </button>
-
-              <button
-                type="button"
-                onClick={openHirePicker}
-                className="inline-flex h-[36px] flex-1 items-center justify-center gap-1.5 rounded-[9px] bg-[#0B2B52] px-4 text-[11.5px] font-semibold text-white shadow-[0_6px_16px_-10px_rgba(11,43,82,0.7)] transition-colors hover:bg-[#123A6B] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1764E8]/40 sm:flex-none"
-              >
-                <Truck className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
-                Hire Vehicle
-              </button>
-            </div>
           </div>
-        </section>
+        </div>
 
-        {/* ── TABLE ──────────────────────────────────────────────────────── */}
-        {error ? (
-          <ErrorState
-            title="Could not load vehicle hires"
-            message={error}
-            onRetry={load}
-            retryLabel="Retry"
-          />
-        ) : !loading && rows.length === 0 ? (
-          <BlankState
-            title="No trips match these filters"
-            subtitle="Widen the search or clear the filters to return to the full vehicle-hire queue."
-            action={(
-              <Button variant="secondary" onClick={clearFilters}>
-                Clear Filters
-              </Button>
-            )}
-          />
-        ) : (
-          <div className="overflow-hidden rounded-[14px] border border-[#E7EDF5] bg-white shadow-[0_1px_2px_rgba(16,43,76,0.04)]">
-            <PremiumTable
-              className="bt-vh-table"
-              columns={columns}
-              rows={rows}
-              loading={loading}
-              selectedIds={selectedIds}
-              onSelect={toggleRow}
-              onSelectAll={toggleAll}
-              isAllSelected={isAllSelected}
-              isIndeterminate={isIndeterminate}
-              getRowId={(row) => row.trip_id}
-            />
-
-            {/* ── PAGINATION FOOTER ─────────────────────────────────────── */}
-            <div className="flex flex-col gap-3 border-t border-[#EDF1F7] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-              <p className="text-[10.5px] text-[#64748B]">
-                Showing <span className="font-semibold text-[#334155]">{startRecord}</span> to{' '}
-                <span className="font-semibold text-[#334155]">{endRecord}</span> of{' '}
-                <span className="font-semibold text-[#334155]">{pagination.total}</span> results
-              </p>
-
-              <div className="flex flex-wrap items-center gap-3">
-                <label className="relative">
-                  <span className="sr-only">Rows per page</span>
-                  <select
-                    value={pagination.limit}
-                    onChange={(event) => changePageSize(Number(event.target.value))}
-                    className="bt-vh-select bt-vh-field bt-vh-pagesize h-8 w-[118px] appearance-none rounded-[7px] border border-[#E4E9F1] bg-white pl-2.5 pr-7 text-[10.5px] font-medium text-[#334155] outline-none transition-colors focus:border-[#B9C9DE] focus:ring-2 focus:ring-[#1764E8]/10"
-                  >
-                    {[5, 10, 25, 50, 100].map((size) => (
-                      <option key={size} value={size}>{size} per page</option>
-                    ))}
-                  </select>
-                  <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3 w-3 -translate-y-1/2 text-[#94A3B8]" strokeWidth={2} aria-hidden="true" />
-                </label>
-
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => changePage(pagination.page - 1)}
-                    disabled={pagination.page <= 1}
-                    className="flex h-7 w-7 items-center justify-center rounded-[7px] border border-[#E4E9F1] bg-white text-[#64748B] transition-colors hover:border-[#CBD5E1] hover:bg-[#F8FAFD] disabled:cursor-not-allowed disabled:opacity-40"
-                    aria-label="Previous page"
-                  >
-                    <ChevronLeft className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
-                  </button>
-
-                  {pages.map((page) =>
-                    typeof page === 'number' ? (
-                      <button
-                        key={page}
-                        type="button"
-                        onClick={() => changePage(page)}
-                        aria-current={page === pagination.page ? 'page' : undefined}
-                        className={`flex h-7 min-w-[28px] items-center justify-center rounded-[7px] border px-1.5 text-[10.5px] font-semibold transition-colors ${
-                          page === pagination.page
-                            ? 'border-[#1764E8] bg-[#1764E8] text-white shadow-[0_4px_10px_rgba(23,100,232,0.24)]'
-                            : 'border-[#E4E9F1] bg-white text-[#475569] hover:border-[#CBD5E1] hover:bg-[#F8FAFD]'
-                        }`}
-                      >
-                        {page}
-                      </button>
-                    ) : (
-                      <span key={page} className="flex h-7 w-6 items-center justify-center text-[10.5px] text-[#94A3B8]">
-                        …
-                      </span>
-                    )
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => changePage(pagination.page + 1)}
-                    disabled={pagination.page >= totalPages}
-                    className="flex h-7 w-7 items-center justify-center rounded-[7px] border border-[#E4E9F1] bg-white text-[#64748B] transition-colors hover:border-[#CBD5E1] hover:bg-[#F8FAFD] disabled:cursor-not-allowed disabled:opacity-40"
-                    aria-label="Next page"
-                  >
-                    <ChevronRight className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />
-                  </button>
-                </div>
+        {/* ── TABLE ── full-height, scrollable body with sticky header */}
+        <div className="mx-3 mb-2.5 flex-1 min-h-0 flex flex-col bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="flex-1 min-h-0 overflow-y-auto">
+            {error ? (
+              <div className="flex flex-col items-center justify-center p-10">
+                <ErrorState title="Could not load vehicle hires" message={error} onRetry={load} retryLabel="Retry" />
               </div>
-            </div>
+            ) : !loading && rows.length === 0 ? (
+              <div className="flex flex-col items-center justify-center p-10">
+                <BlankState
+                  title="No trips match these filters"
+                  subtitle="Widen the search or clear the filters to return to the full vehicle-hire queue."
+                  action={(
+                    <Button variant="secondary" onClick={clearFilters}>Clear Filters</Button>
+                  )}
+                />
+              </div>
+            ) : (
+              <PremiumTable
+                className="bt-vh-table"
+                columns={columns}
+                rows={rows}
+                loading={loading}
+                selectedIds={selectedIds}
+                onSelect={toggleRow}
+                onSelectAll={toggleAll}
+                isAllSelected={isAllSelected}
+                isIndeterminate={isIndeterminate}
+                getRowId={(row) => row.trip_id}
+              />
+            )}
           </div>
-        )}
-
-        {/* ── TOAST ──────────────────────────────────────────────────────── */}
-        {toast ? (
-          <div className="pointer-events-none fixed inset-x-0 bottom-6 z-50 flex justify-center px-4">
-            <div
-              role="status"
-              className={`pointer-events-auto rounded-xl px-4 py-2.5 text-[12.5px] font-medium text-white shadow-lg ${
-                toast.type === 'error' ? 'bg-red-500' : 'bg-emerald-600'
-              }`}
-            >
-              {toast.message}
-            </div>
-          </div>
-        ) : null}
+        </div>
       </div>
+      
 
       {/* ── REAL HIRE PICKER ─────────────────────────────────────────────── */}
       <AdminModal

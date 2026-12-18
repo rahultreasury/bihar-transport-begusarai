@@ -109,6 +109,33 @@ export default function TransitWorkspace({ tripId, trip, stages, ops, tracking, 
   const actions = transit.available_actions || [];
   const can = (id) => actions.some((a) => a.id === id);
 
+  // Customer name: prefer the transit record, fall back to the trip record.
+  const customerName =
+    transit.customer?.name
+    || transit.trip?.customer_name
+    || transit.trip?.customer?.name
+    || trip?.customer_name
+    || trip?.customer?.name
+    || '—';
+
+  // Route: deduplicate any repeated pincode/city in pickup and drop fields.
+  // Common pattern: "City, State PINCODE" appears twice in concatenated strings.
+  function dedupeLocation(str) {
+    const s = String(str || '');
+    // Split by comma, trim each part, and remove duplicate consecutive parts
+    const parts = s.split(',').map((p) => p.trim());
+    const unique = [];
+    for (const p of parts) {
+      if (unique.length === 0 || unique[unique.length - 1].toLowerCase() !== p.toLowerCase()) {
+        unique.push(p);
+      }
+    }
+    return unique.join(', ');
+  }
+  const pickupRaw = transit.trip?.pickup || trip?.pickup_location || '—';
+  const dropRaw = transit.trip?.drop || trip?.drop_location || '—';
+  const route = `${dedupeLocation(pickupRaw)} → ${dedupeLocation(dropRaw)}`;
+
   return (
     <div className="space-y-4">
       {/* ══ A. THE LOAD ═══════════════════════════════════════════════════ */}
@@ -116,8 +143,8 @@ export default function TransitWorkspace({ tripId, trip, stages, ops, tracking, 
         <Facts
           items={[
             { label: 'Trip', value: transit.trip_number },
-            { label: 'Customer', value: transit.customer?.name },
-            { label: 'Route', value: `${transit.trip?.pickup} → ${transit.trip?.drop}` },
+            { label: 'Customer', value: customerName },
+            { label: 'Route', value: route },
             { label: 'Distance', value: transit.trip?.distance_km ? `${transit.trip.distance_km} km` : null },
             { label: 'Current Vehicle', value: transit.current_vehicle?.vehicle_number },
             { label: 'Driver', value: transit.driver?.driver_name },

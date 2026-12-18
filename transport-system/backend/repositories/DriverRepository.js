@@ -332,11 +332,26 @@ class DriverRepository {
       if (status === 'on_trip') {
         where.trips = operationalActiveTripWhere.trips;
       } else if (status === 'available') {
-        where.status = 'available';
-        // Also ensure no operationally active trips
-        where.trips = {
-          none: operationalActiveTripWhere.trips.some,
-        };
+        // Match stats endpoint: not inactive, no active trip, has vehicle on either side
+        where.AND = [
+          {
+            OR: [
+              { status: { not: 'inactive' } },
+              { status: null },
+            ],
+          },
+          {
+            trips: {
+              none: operationalActiveTripWhere.trips.some,
+            },
+          },
+          {
+            OR: [
+              { current_vehicle_id: { not: null } },
+              { currentVehicle: { driver_id: { not: null } } },
+            ],
+          },
+        ];
       } else {
         where.status = status;
       }
@@ -382,15 +397,41 @@ class DriverRepository {
     // Quick filters from the UI
     if (quick_filter) {
       if (quick_filter === 'available') {
-        where.status = 'available';
-        where.trips = {
-          none: operationalActiveTripWhere.trips.some,
-        };
+        // Match stats endpoint: not inactive, no active trip, has vehicle on either side
+        where.AND = [
+          {
+            OR: [
+              { status: { not: 'inactive' } },
+              { status: null },
+            ],
+          },
+          {
+            trips: {
+              none: operationalActiveTripWhere.trips.some,
+            },
+          },
+          {
+            OR: [
+              { current_vehicle_id: { not: null } },
+              { currentVehicle: { driver_id: { not: null } } },
+            ],
+          },
+        ];
       } else if (quick_filter === 'on_trip') {
         where.trips = operationalActiveTripWhere.trips;
       } else if (quick_filter === 'inactive') where.status = 'inactive';
-      else if (quick_filter === 'assigned') where.currentVehicle = { not: null };
-      else if (quick_filter === 'unassigned') where.currentVehicle = null;
+      else if (quick_filter === 'assigned') {
+        where.OR = [
+          { current_vehicle_id: { not: null } },
+          { currentVehicle: { driver_id: { not: null } } },
+        ];
+      }
+      else if (quick_filter === 'unassigned') {
+        where.AND = [
+          { current_vehicle_id: null },
+          { currentVehicle: { driver_id: null } },
+        ];
+      }
       else if (quick_filter === 'today_active') {
         const todayStart = new Date();
         todayStart.setHours(0, 0, 0, 0);
@@ -1010,6 +1051,9 @@ const drivers = result.drivers.map((d) => {
    * Get driver KPIs for dashboard (simplified - no employee finance).
    * Uses the authoritative operational trip definition to ensure consistency
    * with Order/Trip Master active trip counts.
+   * Buckets are mutually exclusive and exhaustive:
+   *   TOTAL = AVAILABLE + ON_TRIP + NO_VEHICLE + INACTIVE
+   * Priority: INACTIVE > ON_TRIP > AVAILABLE > NO_VEHICLE
    */
   async getDashboardStats() {
     const { getDriverWithOperationalActiveTripsWhere } = require('../utils/operationalTripStatus');
@@ -1019,39 +1063,85 @@ const drivers = result.drivers.map((d) => {
     // does not break the entire dashboard stats endpoint.
     const total = await db().driver.count().catch(() => 0);
 
-    const available = await db().driver.count({
-      where: {
-        status: 'available',
-        trips: {
-          none: operationalActiveTripWhere.trips.some,
-        },
+    // { status: { not: 'inactive' } } excludes NULL status rows in SQL, so we
+    // explicitly include null status rows to guarantee that every driver
+    // lands in exactly one bucket (mutually exclusive, exhaustive).
+    const nonInactiveStatusWhere = {
+      OR: [
+        { status: { not: 'inactive' } },
+        { status: null },
+      ],
+    };
+
+    // Exclude legacy null-status rows with is_available=false, which belong
+    // to the INACTIVE bucket.
+    const excludeInactivePatterns = {
+      NOT: {
+        OR: [
+          { status: null, is_available: false },
+        ],
       },
-    }).catch(() => null);
+    };
 
-    const onTrip = await db().driver.count({
-      where: operationalActiveTripWhere,
-    }).catch(() => null);
-
-    const inactive = await db().driver.count({ where: { status: 'inactive' } }).catch(() => 0);
-
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-    const todayEnd = new Date();
-    todayEnd.setHours(23, 59, 59, 999);
-
-    const todaysTrips = await db().booking.count({
+    // INACTIVE: status='inactive' (highest priority - explicit admin action)
+    // plus legacy rows with null/empty status and is_available=false.
+    const inactive = await db().driver.count({
       where: {
-        driver_id: { not: null },
-        created_at: { gte: todayStart, lte: todayEnd },
+        OR: [
+          { status: 'inactive' },
+          { status: null, is_available: false },
+        ],
       },
     }).catch(() => 0);
+
+    // ON_TRIP: has operational active trip (and not inactive)
+    const onTrip = await db().driver.count({
+      where: {
+        AND: [nonInactiveStatusWhere, excludeInactivePatterns, operationalActiveTripWhere],
+      },
+    }).catch(() => null);
+
+    // AVAILABLE: not inactive, no active trip, has vehicle assigned
+    // Check BOTH sides of the relation: driver.current_vehicle_id OR vehicle.driver_id
+    const available = await db().driver.count({
+      where: {
+        AND: [
+          nonInactiveStatusWhere,
+          excludeInactivePatterns,
+          { trips: { none: operationalActiveTripWhere.trips.some } },
+          {
+            OR: [
+              { current_vehicle_id: { not: null } },
+              { currentVehicle: { driver_id: { not: null } } },
+            ],
+          },
+        ],
+      },
+    }).catch(() => null);
+
+    // NO_VEHICLE: not inactive, no active trip, no vehicle assigned on either side
+    const noVehicle = await db().driver.count({
+      where: {
+        AND: [
+          nonInactiveStatusWhere,
+          excludeInactivePatterns,
+          { trips: { none: operationalActiveTripWhere.trips.some } },
+          {
+            AND: [
+              { current_vehicle_id: null },
+              { currentVehicle: { driver_id: null } },
+            ],
+          },
+        ],
+      },
+    }).catch(() => null);
 
     return {
       total,
       available,
       onTrip,
+      noVehicle,
       inactive,
-      todaysTrips,
     };
   }
 

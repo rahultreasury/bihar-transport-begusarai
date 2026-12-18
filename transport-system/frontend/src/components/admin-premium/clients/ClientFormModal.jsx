@@ -1,247 +1,394 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Building2, UserPlus } from 'lucide-react';
 import { clientAPI } from '../../../services/api';
+import { AdminModal, Button, FormField } from '../ui/AdminUI';
+
+const PAYMENT_TERMS = [
+  { value: 'TO_PAY_POD', label: 'To-Pay on POD' },
+  { value: 'ADVANCE', label: 'Advance' },
+  { value: 'NET_7', label: 'Net 7 days' },
+  { value: 'NET_15', label: 'Net 15 days' },
+  { value: 'NET_30', label: 'Net 30 days' },
+];
+
+const SOURCES = [
+  { value: 'OFFLINE_MANUAL', label: 'Offline / direct' },
+  { value: 'ONLINE_PORTAL', label: 'Online portal' },
+  { value: 'ENQUIRY', label: 'Enquiry' },
+  { value: 'OMNICHANNEL', label: 'Omnichannel' },
+];
+
+const PAYMENT_TERM_ALIASES = {
+  Advance: 'ADVANCE',
+  'To-Pay on POD': 'TO_PAY_POD',
+  '7 Days': 'NET_7',
+  '15 Days': 'NET_15',
+  '30 Days': 'NET_30',
+};
+
+const SOURCE_ALIASES = {
+  MANUAL: 'OFFLINE_MANUAL',
+  ONLINE: 'ONLINE_PORTAL',
+  HYBRID: 'OMNICHANNEL',
+};
+
+function canonicalTerm(value) {
+  if (!value) return 'TO_PAY_POD';
+  return PAYMENT_TERM_ALIASES[value] || value;
+}
+
+function canonicalSource(value) {
+  if (!value) return 'OFFLINE_MANUAL';
+  return SOURCE_ALIASES[value] || value;
+}
+
+function initialForm(initialData = {}) {
+  const data = initialData || {};
+  return {
+    company_name: data.company_name || data.name || '',
+    contact_person: data.contact_person || data.contactPerson || '',
+    phone: data.phone || data.mobile || '',
+    email: data.email || '',
+    city: data.city || '',
+    state: data.state || 'Bihar',
+    gst_number: data.gst_number || data.gstin || '',
+    pan_number: data.pan_number || data.pan || '',
+    billing_address: data.billing_address || data.billingAddress || '',
+    credit_limit: data.credit_limit ?? data.creditLimit ?? 0,
+    payment_terms: canonicalTerm(data.payment_terms || data.paymentTerms),
+    source: canonicalSource(data.source),
+    status: data.status || 'active',
+    notes: data.notes || '',
+  };
+}
 
 /**
- * Reusable client creation modal.
- *
- * Used by both /admin/clients and /admin/trips/create so that client
- * creation logic is never duplicated.
+ * Create / edit a client account.
  *
  * Props:
- *   isOpen        – boolean
- *   onClose       – () => void  (cancel / close)
- *   onSuccess     – (createdClient) => void
- *   initialData   – optional partial client object to pre-fill (for editing)
+ *   isOpen       – boolean
+ *   onClose      – () => void
+ *   onSuccess    – (client) => void
+ *   initialData  – directory row or profile object (create when omitted)
+ *   isEditing    – force edit mode (auto-detected from `client_id` otherwise)
  */
-export default function ClientFormModal({ isOpen, onClose, onSuccess, initialData = {} }) {
-  const [formData, setFormData] = useState({
-    company_name: initialData.company_name || '',
-    contact_person: initialData.contact_person || '',
-    phone: initialData.phone || '',
-    email: initialData.email || '',
-    address: initialData.address || '',
-    city: initialData.city || '',
-    state: initialData.state || 'Bihar',
-    gst_number: initialData.gst_number || '',
-    pan_number: initialData.pan_number || '',
-    bank_account: initialData.bank_account || '',
-    bank_ifsc: initialData.bank_ifsc || '',
-    bank_name: initialData.bank_name || '',
-    upi_id: initialData.upi_id || '',
-    status: initialData.status || 'active',
-    notes: initialData.notes || '',
-  });
+export default function ClientFormModal({
+  isOpen,
+  onClose,
+  onSuccess,
+  initialData = {},
+  isEditing,
+}) {
+  const clientId = initialData?.client_id ?? initialData?.id ?? initialData?.clientId ?? null;
+  const editing = isEditing ?? Boolean(clientId);
+  const [formData, setFormData] = useState(() => initialForm(initialData));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
+  const [fieldErrors, setFieldErrors] = useState({});
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setFormData(initialForm(initialData));
+    setError(null);
+    setFieldErrors({});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, clientId]);
+
+  const title = useMemo(() => (editing ? 'Edit Client' : 'Add Client'), [editing]);
 
   const handleChange = (e) => {
     const { name, value } = e.target;
     setFormData((prev) => ({ ...prev, [name]: value }));
+    setFieldErrors((prev) => (prev[name] ? { ...prev, [name]: undefined } : prev));
+  };
+
+  const validate = () => {
+    const errors = {};
+    if (!formData.company_name.trim()) errors.company_name = 'Client name is required';
+    const digits = String(formData.phone || '').replace(/\D/g, '').slice(-10);
+    if (!/^[6-9]\d{9}$/.test(digits)) {
+      errors.phone = 'Enter a valid 10-digit Indian mobile starting with 6-9';
+    }
+    const gstin = String(formData.gst_number || '').trim().toUpperCase();
+    if (gstin && !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(gstin)) {
+      errors.gst_number = 'GSTIN must be 15 characters (e.g. 10ABCDE1234F1Z5)';
+    }
+    const pan = String(formData.pan_number || '').trim().toUpperCase();
+    if (pan && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(pan)) {
+      errors.pan_number = 'PAN must be 10 characters (e.g. ABCDE1234F)';
+    }
+    if (formData.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(formData.email).trim())) {
+      errors.email = 'Enter a valid email address';
+    }
+    const limit = Number(formData.credit_limit);
+    if (formData.credit_limit !== '' && (!Number.isFinite(limit) || limit < 0)) {
+      errors.credit_limit = 'Credit limit must be zero or a positive number';
+    }
+    return errors;
   };
 
   const handleSubmit = async (e) => {
-    e.preventDefault();
-    if (!formData.company_name || !formData.phone) {
-      setError('Company name and phone are required');
+    e?.preventDefault?.();
+    const errors = validate();
+    if (Object.keys(errors).length) {
+      setFieldErrors(errors);
+      setError('Please correct the highlighted fields.');
       return;
     }
+
+    const phone = String(formData.phone || '').replace(/\D/g, '').slice(-10);
+    const payload = {
+      company_name: formData.company_name.trim(),
+      contact_person: String(formData.contact_person || '').trim(),
+      phone,
+      email: String(formData.email || '').trim(),
+      city: String(formData.city || '').trim(),
+      state: String(formData.state || '').trim(),
+      gst_number: String(formData.gst_number || '').trim().toUpperCase(),
+      pan_number: String(formData.pan_number || '').trim().toUpperCase(),
+      billing_address: String(formData.billing_address || '').trim(),
+      credit_limit: Number(formData.credit_limit) || 0,
+      payment_terms: formData.payment_terms,
+      source: formData.source,
+      status: formData.status,
+      notes: String(formData.notes || '').trim(),
+    };
+
     setSaving(true);
     setError(null);
     try {
-      const response = await clientAPI.create(formData);
+      const response = editing && clientId
+        ? await clientAPI.update(clientId, payload)
+        : await clientAPI.create(payload);
       if (response.data?.success) {
-        const createdClient = response.data.data;
-        onSuccess?.(createdClient);
-        onClose();
+        onSuccess?.(response.data.data);
+        onClose?.();
       } else {
-        throw new Error(response.data?.message || 'Failed to create client');
+        throw new Error(response.data?.message || 'Failed to save client');
       }
     } catch (err) {
-      setError(err.response?.data?.message || err.message || 'Failed to create client');
+      const data = err?.response?.data;
+      const firstValidation = Array.isArray(data?.errors) ? data.errors[0]?.msg : null;
+      setError(data?.message || firstValidation || err.message || 'Failed to save client');
     } finally {
       setSaving(false);
     }
   };
 
-  if (!isOpen) return null;
-
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50"
-      onClick={onClose}
-    >
-      <div
-        className="bg-surface border border-border/60 rounded-2xl w-full max-w-2xl max-h-[90vh] overflow-y-auto"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div className="p-6 border-b border-border/60 flex items-center justify-between">
-          <h3 className="text-lg font-semibold">Create New Client</h3>
-          <button
-            type="button"
-            onClick={onClose}
-            className="text-muted hover:text-text text-xl leading-none"
+    <AdminModal
+      open={isOpen}
+      onClose={onClose}
+      title={title}
+      description={
+        editing
+          ? 'Update identity, credit terms and billing details used across every order.'
+          : 'Create a commercial account for portal bookings, offline orders and enquiries.'
+      }
+      icon={editing ? Building2 : UserPlus}
+      size="md"
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose} disabled={saving}>
+            Cancel
+          </Button>
+          <Button
+            variant="accent"
+            type="submit"
+            form="client-form"
+            loading={saving}
+            disabled={saving || !formData.company_name || !formData.phone}
           >
-            ×
-          </button>
+            {editing ? 'Save Changes' : 'Create Client'}
+          </Button>
+        </>
+      }
+    >
+      <form id="client-form" onSubmit={handleSubmit} className="space-y-4" noValidate>
+        {error ? (
+          <div className="bt-badge bt-badge-danger w-full justify-start whitespace-normal" role="alert">
+            {error}
+          </div>
+        ) : null}
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <FormField label="Client / company name" required htmlFor="client-company-name" error={fieldErrors.company_name}>
+            <input
+              id="client-company-name"
+              type="text"
+              name="company_name"
+              value={formData.company_name}
+              onChange={handleChange}
+              className="bt-input"
+              placeholder="e.g. Chandigarh University"
+              autoFocus
+            />
+          </FormField>
+          <FormField label="Contact person" htmlFor="client-contact-person">
+            <input
+              id="client-contact-person"
+              type="text"
+              name="contact_person"
+              value={formData.contact_person}
+              onChange={handleChange}
+              className="bt-input"
+              placeholder="e.g. Rahul raj"
+            />
+          </FormField>
+          <FormField label="Mobile" required htmlFor="client-phone" error={fieldErrors.phone} hint="10-digit Indian mobile (6-9) — links bookings and enquiries automatically.">
+            <input
+              id="client-phone"
+              type="tel"
+              name="phone"
+              value={formData.phone}
+              onChange={handleChange}
+              className="bt-input"
+              placeholder="9709907415"
+              maxLength={14}
+            />
+          </FormField>
+          <FormField label="Email" htmlFor="client-email" error={fieldErrors.email}>
+            <input
+              id="client-email"
+              type="email"
+              name="email"
+              value={formData.email}
+              onChange={handleChange}
+              className="bt-input"
+              placeholder="accounts@company.com"
+            />
+          </FormField>
+          <FormField label="City" htmlFor="client-city">
+            <input
+              id="client-city"
+              type="text"
+              name="city"
+              value={formData.city}
+              onChange={handleChange}
+              className="bt-input"
+              placeholder="Begusarai"
+            />
+          </FormField>
+          <FormField label="State" htmlFor="client-state">
+            <input
+              id="client-state"
+              type="text"
+              name="state"
+              value={formData.state}
+              onChange={handleChange}
+              className="bt-input"
+              placeholder="Bihar"
+            />
+          </FormField>
+          <FormField label="GSTIN" htmlFor="client-gstin" error={fieldErrors.gst_number}>
+            <input
+              id="client-gstin"
+              type="text"
+              name="gst_number"
+              value={formData.gst_number}
+              onChange={handleChange}
+              className="bt-input font-mono uppercase"
+              placeholder="10ABCDE1234F1Z5"
+              maxLength={15}
+            />
+          </FormField>
+          <FormField label="PAN" htmlFor="client-pan" error={fieldErrors.pan_number}>
+            <input
+              id="client-pan"
+              type="text"
+              name="pan_number"
+              value={formData.pan_number}
+              onChange={handleChange}
+              className="bt-input font-mono uppercase"
+              placeholder="ABCDE1234F"
+              maxLength={10}
+            />
+          </FormField>
         </div>
 
-        {/* Form */}
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
-          {error && (
-            <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-sm text-red-600">
-              {error}
-            </div>
-          )}
-
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium text-muted mb-1">Company Name *</label>
-              <input
-                type="text"
-                name="company_name"
-                value={formData.company_name}
+        <div className="rounded-2xl border border-bt-border bg-bt-surface-soft p-4">
+          <p className="text-[11px] font-bold uppercase tracking-[0.1em] text-bt-ink-3">Commercial terms</p>
+          <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <FormField label="Source" htmlFor="client-source">
+              <select
+                id="client-source"
+                name="source"
+                value={formData.source}
                 onChange={handleChange}
-                className="w-full px-3 py-2.5 bg-surface border border-border/60 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-colors"
-                required
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-muted mb-1">Phone *</label>
-              <input
-                type="tel"
-                name="phone"
-                value={formData.phone}
+                className="bt-select"
+              >
+                {SOURCES.map((option) => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
+              </select>
+            </FormField>
+            <FormField label="Payment terms" htmlFor="client-payment-terms">
+              <select
+                id="client-payment-terms"
+                name="payment_terms"
+                value={formData.payment_terms}
                 onChange={handleChange}
-                className="w-full px-3 py-2.5 bg-surface border border-border/60 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-colors"
-                required
+                className="bt-select"
+              >
+                {PAYMENT_TERMS.map((option) => (
+                  <option key={option.value} value={option.value}>{option.label}</option>
+                ))}
+              </select>
+            </FormField>
+            <FormField label="Credit limit (₹)" htmlFor="client-credit-limit" error={fieldErrors.credit_limit}>
+              <input
+                id="client-credit-limit"
+                type="number"
+                name="credit_limit"
+                min="0"
+                step="1"
+                value={formData.credit_limit}
+                onChange={handleChange}
+                className="bt-input tabular-nums"
               />
-            </div>
+            </FormField>
           </div>
+        </div>
 
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium text-muted mb-1">Contact Person</label>
-              <input
-                type="text"
-                name="contact_person"
-                value={formData.contact_person}
-                onChange={handleChange}
-                className="w-full px-3 py-2.5 bg-surface border border-border/60 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-colors"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-muted mb-1">Email</label>
-              <input
-                type="email"
-                name="email"
-                value={formData.email}
-                onChange={handleChange}
-                className="w-full px-3 py-2.5 bg-surface border border-border/60 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-colors"
-              />
-            </div>
-          </div>
+        <FormField label="Billing address" htmlFor="client-billing-address">
+          <textarea
+            id="client-billing-address"
+            name="billing_address"
+            value={formData.billing_address}
+            onChange={handleChange}
+            rows={2}
+            className="bt-textarea"
+            placeholder="Registered billing address for invoices"
+          />
+        </FormField>
 
-          <div>
-            <label className="block text-sm font-medium text-muted mb-1">Address</label>
-            <input
-              type="text"
-              name="address"
-              value={formData.address}
-              onChange={handleChange}
-              className="w-full px-3 py-2.5 bg-surface border border-border/60 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-colors"
-            />
-          </div>
-
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium text-muted mb-1">City</label>
-              <input
-                type="text"
-                name="city"
-                value={formData.city}
-                onChange={handleChange}
-                className="w-full px-3 py-2.5 bg-surface border border-border/60 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-colors"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-muted mb-1">State</label>
-              <input
-                type="text"
-                name="state"
-                value={formData.state}
-                onChange={handleChange}
-                className="w-full px-3 py-2.5 bg-surface border border-border/60 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-colors"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium text-muted mb-1">GST Number</label>
-              <input
-                type="text"
-                name="gst_number"
-                value={formData.gst_number}
-                onChange={handleChange}
-                className="w-full px-3 py-2.5 bg-surface border border-border/60 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-colors"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-muted mb-1">PAN Number</label>
-              <input
-                type="text"
-                name="pan_number"
-                value={formData.pan_number}
-                onChange={handleChange}
-                className="w-full px-3 py-2.5 bg-surface border border-border/60 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-colors"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-muted mb-1">Status</label>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <FormField label="Account status" htmlFor="client-status">
             <select
+              id="client-status"
               name="status"
               value={formData.status}
               onChange={handleChange}
-              className="w-full px-3 py-2.5 bg-surface border border-border/60 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-colors"
+              className="bt-select"
             >
               <option value="active">Active</option>
               <option value="inactive">Inactive</option>
               <option value="suspended">Suspended</option>
             </select>
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-muted mb-1">Notes</label>
+          </FormField>
+          <FormField label="Internal notes" htmlFor="client-notes">
             <textarea
+              id="client-notes"
               name="notes"
               value={formData.notes}
               onChange={handleChange}
-              rows={3}
-              className="w-full px-3 py-2.5 bg-surface border border-border/60 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-colors"
+              rows={2}
+              className="bt-textarea"
+              placeholder="Credit instructions, escalation contact, etc."
             />
-          </div>
-
-          <div className="flex gap-3 pt-4">
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex-1 px-4 py-2.5 border border-border/60 rounded-xl text-sm font-medium text-muted hover:bg-hover/60 transition-colors"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={saving || !formData.company_name || !formData.phone}
-              className="flex-1 px-4 py-2.5 bg-amber-500 text-white rounded-xl text-sm font-medium hover:bg-amber-600 disabled:opacity-50 transition-colors"
-            >
-              {saving ? 'Creating...' : 'Create Client'}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
+          </FormField>
+        </div>
+      </form>
+    </AdminModal>
   );
 }

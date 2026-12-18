@@ -33,6 +33,25 @@ api.interceptors.request.use(
 api.interceptors.response.use(
   (response) => response,
   (error) => {
+    // HTTP 304 (Not Modified) is normally consumed by the browser's HTTP cache,
+    // which merges the cached body and exposes a 200 to XHR. Some proxies/dev
+    // setups surface the raw 304 with an empty body, which axios rejects and
+    // callers would then see `undefined` data. Retry the GET once with a unique
+    // query param to force a full 200 payload.
+    if (error.response?.status === 304 && error.config) {
+      const method = String(error.config.method || 'get').toLowerCase();
+      if (method === 'get' && !error.config._bt304Retry) {
+        return api.request({
+          ...error.config,
+          _bt304Retry: true,
+          params: {
+            ...(error.config.params || {}),
+            _bt_cache_bust: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          },
+        });
+      }
+    }
+
     // Normalize timeout / network errors so the UI can show meaningful messages.
     if (!error.response) {
       if (error.code === 'ECONNABORTED' || error.message?.includes('timeout')) {
@@ -141,6 +160,9 @@ export const driverAPI = {
 // Admin APIs
 export const adminAPI = {
   getDashboard: () => api.get('/admin/dashboard'),
+  // Vehicles in Transit fleet monitor — real DISPATCHED + IN_TRANSIT trips only.
+  // Filters: search, route, expectedDate (YYYY-MM-DD), status, location, page, limit.
+  getInTransitTrips: (params) => api.get('/admin/trips/in-transit', { params }),
   getUsers: (params) => api.get('/admin/users', { params }),
   getDrivers: (params) => api.get('/admin/drivers', { params }),
   getDriver: (id) => api.get(`/admin/drivers/${id}`),
@@ -338,6 +360,10 @@ updateDriver: (id, data) => api.put(`/admin/drivers/${id}`, data),
    */
   tripOperations: {
     // ── LOADING ───────────────────────────────────────────────────────────
+    // `getLoadingWorkspace` is the ONE read the Loading page makes on load:
+    // header, readiness, shipment, assigned vehicle/driver, loading facts and
+    // the real document checklist, all from the database (no placeholders).
+    getLoadingWorkspace: (tripId) => api.get(`/trips/${tripId}/loading`),
     sendToLoading: (tripId, data) => api.post(`/trips/${tripId}/loading/send`, data),
     arriveAtLoading: (tripId, data) => api.post(`/trips/${tripId}/loading/arrive`, data),
     saveLoadingFacts: (tripId, data) => api.post(`/trips/${tripId}/loading/facts`, data),
@@ -651,10 +677,11 @@ export const financeAPI = {
 
 // Client APIs (with financial summary)
 export const clientAPI = {
-  getAll: (params) => api.get('/admin/clients', { params }),
+  getAll: (params) => api.get('/admin/clients', { params, timeout: 30000 }),
   getById: (id) => api.get(`/admin/clients/${id}`),
   create: (data) => api.post('/admin/clients', data),
-  update: (id, data) => api.put(`/admin/clients/${id}`, data),
+  update: (id, data) => api.patch(`/admin/clients/${id}`, data),
+  getHistory: (id) => api.get(`/admin/clients/${id}/history`, { timeout: 30000 }),
   deactivate: (id) => api.patch(`/admin/clients/${id}/deactivate`),
   reactivate: (id) => api.patch(`/admin/clients/${id}/reactivate`),
   getStatement: (id) => api.get(`/admin/clients/${id}/statement`),

@@ -3,11 +3,11 @@
  * ---------------------------------------------------------------------------
  * The sticky global header, shared by every admin module.
  *
- *   height 72px · white surface · 1px bottom border (--bt-border)
+ *   height 64px (h-16) · frosted white surface · 1px bottom border
  *   default layout
- *     left    : [☰] BT logo → Bihar Transport branding → divider → OPERATIONS
- *     centre  : global search → Vehicle Hire | Bookings | Financials
- *     right   : notifications · divider · authenticated user
+ *     left    : [☰] BT logo → Bihar Transport branding → divider → module badge
+ *     centre  : global search
+ *     right   : Vehicle Hire | Bookings | Financials · notifications · avatar
  *
  *   workspace layout (full-screen Vehicle Hire)
  *     left    : [☰ overflow menu] BT logo → branding → module name
@@ -165,15 +165,17 @@ export default function AdminTopHeader({
     navigate(`/admin/vehicle-hire?search=${encodeURIComponent(term)}`);
   };
 
-  // Compact control weights matching the reference header.
+  // Refined console header control tokens.
   const plainIconButton =
-    'flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] text-bt-navy transition-colors duration-150 hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-bt-orange';
+    'flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-500 transition-all duration-150 ease-out hover:bg-slate-100 hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#4F46E5]/30';
   const borderedIconButton =
-    'relative flex h-10 w-10 shrink-0 items-center justify-center rounded-[9px] border border-slate-200 bg-white text-bt-navy shadow-[0_1px_2px_rgba(16,43,76,0.05)] transition-colors duration-150 hover:border-slate-300 hover:bg-slate-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-bt-orange';
-  const headerAction =
-    'h-10 rounded-[9px] px-4 text-[13px] [&>svg]:h-4 [&>svg]:w-4';
-  const workspaceHeaderAction =
-    'h-10 rounded-[9px] px-5 text-[13px] [&>svg]:h-4 [&>svg]:w-4';
+    'relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200/80 bg-white text-slate-600 shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-all duration-150 ease-out hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#4F46E5]/30';
+  const navPill =
+    'h-9 rounded-[10px] border px-3.5 text-[12.5px] font-medium transition-all duration-150 ease-out hover:-translate-y-0.5 hover:shadow-sm active:translate-y-0 active:scale-[0.99] [&>svg]:h-4 [&>svg]:w-4';
+  const navPillActive =
+    '!border-[#0F172A] !bg-[#0F172A] !text-white !shadow-[0_1px_2px_rgba(15,23,42,0.10)] enabled:hover:!bg-[#1E293B] enabled:hover:!text-white enabled:hover:!shadow-md';
+  const navPillIdle =
+    '!border-slate-200/80 !bg-slate-50 !text-slate-700 enabled:hover:!border-slate-300 enabled:hover:!bg-slate-100 enabled:hover:!text-slate-900';
 
   // Map current route to target module label
   const getModuleLabel = (pathname) => {
@@ -194,18 +196,20 @@ export default function AdminTopHeader({
   };
 
   const currentModule = getModuleLabel(location.pathname);
+  const isVehicleHireActive =
+    location.pathname.startsWith('/admin/vehicle-hire') ||
+    /^\/admin\/trips\/[^/]+\/(vehicle-hire|vehicle)(\/|$)/.test(location.pathname);
+  const isBookingsActive = location.pathname.startsWith('/admin/bookings');
+  const isFinancialsActive = location.pathname.startsWith('/admin/financials');
 
   return (
     <header
-      className={`sticky top-0 z-40 border-b bg-white ${
-        permanentSidebar || workspace ? 'border-[#E8EDF5]' : 'border-bt-border'
-      }`}
-      style={{ height: permanentSidebar || workspace ? '70px' : 'var(--bt-header-height, 72px)' }}
+      className="sticky top-0 z-40 h-16 w-full border-b border-slate-200/90 bg-white/90 backdrop-blur-md"
       role="banner"
     >
       <div
-        className={`flex h-full w-full max-w-full items-center ${
-          permanentSidebar || workspace ? 'gap-3 px-4 sm:px-6' : 'gap-2 px-4 sm:px-5 lg:px-6'
+        className={`flex h-full w-full items-center ${
+          permanentSidebar || workspace ? 'gap-2.5 px-4 sm:px-6' : 'gap-2 px-3 sm:px-5 lg:px-6'
         }`}
       >
         {permanentSidebar ? (
@@ -302,33 +306,33 @@ export default function AdminTopHeader({
             {/* Brand */}
             <a
               href="/admin"
-              className="flex min-w-0 items-center gap-3.5"
+              className="flex min-w-0 items-center gap-2.5 rounded-xl py-1 pr-1 transition-opacity duration-150 hover:opacity-95"
               aria-label="Bihar Transport admin home"
             >
               <span
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px] bg-bt-navy text-[15px] font-bold tracking-tight text-white shadow-[0_4px_12px_-6px_rgba(21,52,91,0.5)]"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#0F172A] text-[14.5px] font-bold tracking-tight text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.14),0_4px_12px_-6px_rgba(15,23,42,0.55)] ring-1 ring-inset ring-white/10"
                 aria-hidden="true"
               >
                 BT
               </span>
               <div className="hidden min-w-0 flex-col sm:flex">
-                <span className="block truncate text-[16px] font-bold leading-[1.15] tracking-[-0.015em] text-bt-navy xl:text-[16.5px]">
+                <span className="block truncate text-[15px] font-bold leading-[1.15] tracking-[-0.015em] text-slate-900 xl:text-[15.5px]">
                   Bihar Transport
                 </span>
-                <span className="block truncate text-[8.5px] font-semibold uppercase tracking-[0.08em] text-bt-orange-dark xl:text-[9px]">
+                <span className="mt-0.5 block truncate text-[8.5px] font-semibold uppercase tracking-[0.14em] text-slate-500 xl:text-[9px]">
                   OPERATIONS CONSOLE
                 </span>
               </div>
             </a>
 
             <div
-              className={`ml-2 hidden h-8 w-px shrink-0 bg-bt-border ${workspace ? 'lg:block' : 'xl:block'}`}
+              className={`ml-1 hidden h-6 w-px shrink-0 bg-slate-200 ${workspace ? 'lg:block' : 'xl:block'}`}
               aria-hidden="true"
             />
 
             <span
-              className={`ml-2 hidden font-semibold tracking-[0.03em] text-bt-navy ${
-                workspace ? 'text-[13px] lg:inline-block' : 'text-[13px] xl:inline-block xl:text-[14px]'
+              className={`ml-1 hidden items-center rounded-md border border-slate-200/90 bg-slate-50 px-2 py-1 text-[10px] font-bold uppercase leading-none tracking-[0.12em] text-slate-600 ${
+                workspace ? 'lg:inline-flex' : 'xl:inline-flex'
               }`}
             >
               {currentModule}
@@ -339,12 +343,12 @@ export default function AdminTopHeader({
         {/* ── Global search ── */}
         <div
           className={`flex min-w-0 items-center ${
-            permanentSidebar ? 'flex-1' : workspace ? 'ml-2 flex-1 sm:ml-4' : 'ml-3.5 flex-1'
+            permanentSidebar ? 'flex-1' : workspace ? 'ml-2 flex-1 sm:ml-4' : 'ml-2 flex-1 sm:ml-4'
           }`}
         >
           <div
             className={`w-full ${
-              permanentSidebar ? 'max-w-[700px]' : workspace ? 'max-w-[460px]' : 'max-w-[508px]'
+              permanentSidebar ? 'max-w-[680px]' : workspace ? 'max-w-[500px]' : 'max-w-[560px]'
             }`}
           >
             <GlobalSearch
@@ -353,13 +357,6 @@ export default function AdminTopHeader({
                   ? 'Search orders...'
                   : 'Search anything across Bihar Transport...'
               }
-              inputClassName={
-                permanentSidebar || workspace
-                  ? `h-10 w-full rounded-[9px] border border-[#E4E9F1] bg-[#EEF2F7] pl-10 pr-16 text-[12.5px] text-[#243B5A] outline-none transition-colors placeholder:text-[#7B8CA3] focus:border-[#B9C9DE] focus:bg-white focus:ring-2 focus:ring-[#1764E8]/10 [&::-webkit-search-cancel-button]:hidden ${
-                      workspace ? 'bt-workspace-search' : ''
-                    }`
-                  : 'h-[38px] w-full rounded-[9px] border border-[#E4E9F1] bg-[#F8FAFD] pl-10 pr-16 text-[13px] text-[#243B5A] outline-none transition-colors placeholder:text-[#7B8CA3] focus:border-[#B9C9DE] focus:bg-white focus:ring-2 focus:ring-[#1764E8]/10 [&::-webkit-search-cancel-button]:hidden'
-              }
             />
           </div>
         </div>
@@ -367,28 +364,51 @@ export default function AdminTopHeader({
         {/* ── Right cluster: quick actions (default), notifications, profile ── */}
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {!permanentSidebar ? (
-            <div className="hidden items-center gap-2 xl:flex">
+            <div className="hidden items-center gap-1.5 xl:flex">
               <Button
+                variant="ghost"
                 icon={Truck}
                 onClick={() => navigate('/admin/vehicle-hire')}
-                aria-current={location.pathname.startsWith('/admin/vehicle-hire') ? 'page' : undefined}
-                className={`bt-btn-header-vehicle-hire ${workspace ? workspaceHeaderAction : headerAction} ${location.pathname.startsWith('/admin/vehicle-hire') ? 'active' : ''}`}
+                aria-current={isVehicleHireActive ? 'page' : undefined}
+                className={`${navPill} ${
+                  isVehicleHireActive
+                    ? `${navPillActive} [&>svg]:text-white`
+                    : `${navPillIdle} [&>svg]:text-[#4F46E5]`
+                }`}
               >
-                Vehicle Hire
+                <span className="inline-flex items-center gap-1.5">
+                  Vehicle Hire
+                  {isVehicleHireActive ? (
+                    <span
+                      className="h-1.5 w-1.5 rounded-full bg-[#FBBF24] shadow-[0_0_0_2px_rgba(251,191,36,0.18)]"
+                      aria-hidden="true"
+                    />
+                  ) : null}
+                </span>
               </Button>
               <Button
+                variant="ghost"
                 icon={CalendarDays}
                 onClick={() => navigate('/admin/bookings')}
-                aria-current={location.pathname.startsWith('/admin/bookings') ? 'page' : undefined}
-                className={`bt-btn-header-bookings ${workspace ? workspaceHeaderAction : `${headerAction} !px-[13px]`} ${location.pathname.startsWith('/admin/bookings') ? 'active' : ''}`}
+                aria-current={isBookingsActive ? 'page' : undefined}
+                className={`${navPill} ${
+                  isBookingsActive
+                    ? `${navPillActive} [&>svg]:text-white`
+                    : `${navPillIdle} [&>svg]:text-[#059669]`
+                }`}
               >
                 Bookings
               </Button>
               <Button
+                variant="ghost"
                 icon={BarChart3}
                 onClick={() => navigate('/admin/financials')}
-                aria-current={location.pathname.startsWith('/admin/financials') ? 'page' : undefined}
-                className={`bt-btn-header-financials ${workspace ? workspaceHeaderAction : headerAction} ${location.pathname.startsWith('/admin/financials') ? 'active' : ''}`}
+                aria-current={isFinancialsActive ? 'page' : undefined}
+                className={`${navPill} ${
+                  isFinancialsActive
+                    ? `${navPillActive} [&>svg]:text-white`
+                    : `${navPillIdle} [&>svg]:text-[#2563EB]`
+                }`}
               >
                 Financials
               </Button>
@@ -415,7 +435,7 @@ export default function AdminTopHeader({
             <Bell className="h-[18px] w-[18px]" strokeWidth={1.9} aria-hidden="true" />
             {hasPending && (
               <span
-                className="absolute right-1 top-1 min-w-[15px] rounded-full bg-[#EF4444] px-1 text-center text-[8.5px] font-bold leading-[15px] text-white ring-2 ring-white"
+                className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#EF4444] px-1 text-[9px] font-bold leading-none text-white ring-2 ring-white"
                 aria-hidden="true"
               >
                 {pendingEnquiries > 99 ? '99+' : pendingEnquiries}
@@ -423,7 +443,7 @@ export default function AdminTopHeader({
             )}
           </button>
 
-          <div className="hidden h-6 w-px bg-[#E5EAF2] sm:block" aria-hidden="true" />
+          <div className="mx-0.5 hidden h-6 w-px bg-slate-200 sm:block" aria-hidden="true" />
 
           <div ref={profileRef} className="relative block">
             <button
@@ -433,16 +453,16 @@ export default function AdminTopHeader({
               aria-label="System Administrator"
               aria-haspopup="menu"
               aria-expanded={profileOpen}
-              className="inline-flex items-center gap-1.5 shrink-0 rounded-full transition-[box-shadow,background-color] duration-150 hover:bg-slate-50 hover:ring-2 hover:ring-slate-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-bt-orange"
+              className="group inline-flex items-center gap-1.5 rounded-full p-0.5 pr-1 transition-colors duration-150 hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#4F46E5]/30"
             >
               <span
-                className="w-9 h-9 min-w-[36px] min-h-[36px] aspect-square rounded-full shrink-0 p-0 flex items-center justify-center bg-[#0F2942] text-xs font-bold leading-none text-white ring-2 ring-white"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#0F172A] text-[11.5px] font-bold leading-none text-white shadow-[0_0_0_1px_rgba(15,23,42,0.08),0_2px_6px_rgba(15,23,42,0.14)] ring-2 ring-white"
                 aria-hidden="true"
               >
                 {adminInitials}
               </span>
               <ChevronDown
-                className={`h-3 w-3 shrink-0 text-slate-500 transition-transform ${profileOpen ? 'rotate-180' : ''}`}
+                className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-all duration-150 group-hover:text-slate-600 ${profileOpen ? 'rotate-180' : ''}`}
                 strokeWidth={2.2}
                 aria-hidden="true"
               />

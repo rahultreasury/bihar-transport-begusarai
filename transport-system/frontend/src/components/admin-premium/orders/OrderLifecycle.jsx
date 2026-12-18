@@ -29,6 +29,7 @@
 import React from 'react';
 import { Check, CircleDot, X, Circle, ArrowRight } from 'lucide-react';
 import { BRAND } from './orderUi';
+import { lifecycleStageTooltip, resolveLifecycleStages } from '../trips/process/tripProcessModel';
 
 /**
  * Icon + colour per state. `available` is deliberately styled as an action so
@@ -80,53 +81,27 @@ const LABEL = {
   unavailable: 'text-slate-300',
 };
 
-export default function OrderLifecycle({ resolved, workflow, onSelect, className = '' }) {
+export default function OrderLifecycle({ resolved, workflow, onSelect, tripId = null, trip = null, className = '' }) {
   if (!resolved && !workflow) return null;
 
-  const gotoFor = (key) => {
-    const k = String(key || '').toUpperCase();
-    switch (k) {
-      case 'ENQUIRY':
-        return { kind: 'enquiry' };
-      case 'QUOTATION':
-        return { kind: 'enquiry', anchor: 'quote' };
-      case 'ORDER_CONFIRMED':
-        return { kind: 'overview' };
-      case 'VEHICLE_HIRED':
-        return { kind: 'vehicle_hire' };
-      case 'LOADING':
-        return { kind: 'trip_tab', tab: 'loading' };
-      case 'DISPATCH':
-        return { kind: 'trip_tab', tab: 'dispatch' };
-      case 'TRANSIT':
-        return { kind: 'trip_tab', tab: 'tracking' };
-      case 'DELIVERY':
-        return { kind: 'trip_tab', tab: 'delivery' };
-      case 'POD':
-        return { kind: 'trip_tab', tab: 'pod' };
-      case 'COMPLETED':
-        return { kind: 'trip_tab', tab: 'summary' };
-      default:
-        return null;
-    }
-  };
+  // BOTH timelines read the same status→stage projection. The server's
+  // canonical workflow is the starting point; the shared helper normalises
+  // DISPATCHED → Dispatch done + Transit active/ready and fills defaults for
+  // any stage/goto the server omitted.
+  const lifecycle = resolveLifecycleStages({
+    status: workflow?.status || workflow?.effective_status || trip?.status || resolved?.status || null,
+    currentStageKey: workflow?.current_stage || resolved?.stageKey || null,
+    stages: workflow?.stages || null,
+    resolvedStages: resolved?.stages || null,
+    nextAction: workflow?.next_action || null,
+    tripId: tripId ?? resolved?.tripId ?? workflow?.trip_id ?? null,
+    trip: trip ?? resolved?.trip ?? null,
+    blocked: resolved?.state === 'blocked',
+    currentStageLabel: workflow?.current_stage_label || resolved?.stageLabel || null,
+  });
 
-  // Prefer the SERVER projection. `stages` from the backend already carry the
-  // four states and the click destination, so nothing is recomputed here.
-  const stages = workflow?.stages?.length
-    ? workflow.stages.map((s) => ({
-        key: s.key,
-        label: s.label,
-        short: s.label,
-        state: s.state,
-        goto: s.goto || gotoFor(s.key),
-        requirement: s.requirement,
-      }))
-    : (resolved?.stages || []).map((s) => ({ ...s, goto: gotoFor(s.key), requirement: null }));
-
-  console.log('[OrderLifecycle] Rendering stages:', stages.map(s => ({ key: s.key, state: s.state, goto: s.goto })));
-
-  const stageLabel = workflow?.current_stage_label || resolved?.stageLabel || '';
+  const stages = lifecycle.stages;
+  const stageLabel = lifecycle.currentStageLabel || workflow?.current_stage_label || resolved?.stageLabel || '';
   const state = resolved?.state || 'current';
   const nextAction = workflow?.next_action || null;
   const blockedReason = resolved?.blockedReason || null;
@@ -135,10 +110,7 @@ export default function OrderLifecycle({ resolved, workflow, onSelect, className
    * The tooltip a future stage shows on hover: what it is, and what must be
    * true before it can begin. It explains the rail rather than just muting it.
    */
-  const hintFor = (stage) =>
-    stage.requirement
-      ? `${stage.label}\nRequired before starting: ${stage.requirement}`
-      : stage.label;
+  const hintFor = (stage) => lifecycleStageTooltip(stage);
 
   return (
     <div
@@ -159,8 +131,13 @@ export default function OrderLifecycle({ resolved, workflow, onSelect, className
         {nextAction ? (
           <button
             type="button"
-            onClick={() => onSelect?.({ key: nextAction.stage, goto: { kind: 'next_action' }, action: nextAction })}
-            title={nextAction.endpoint ? `${nextAction.method} ${nextAction.endpoint}` : 'No action required'}
+            onClick={() => onSelect?.({
+              key: nextAction.stage || lifecycle.currentStageKey || 'COMPLETED',
+              goto: { kind: 'next_action' },
+              action: nextAction,
+            })}
+            data-testid="next-action-button"
+            title={nextAction.endpoint ? `${nextAction.method} ${nextAction.endpoint}` : 'Open the next stage'}
             className="inline-flex min-w-0 items-center gap-1.5 rounded-md border border-[#F5A000]/40 bg-amber-50 px-2.5 py-1 text-[12px] font-semibold text-[#15345B] transition hover:border-[#F5A000] hover:bg-amber-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A000]/50"
           >
             <span className="font-bold uppercase tracking-wide text-[10.5px] text-slate-500">
@@ -199,14 +176,19 @@ export default function OrderLifecycle({ resolved, workflow, onSelect, className
                 <li key={stage.key} className="flex flex-col items-center relative flex-shrink-0 px-2">
                   <button
                     type="button"
-                    onClick={() => {
-                      console.log('[OrderLifecycle] stage clicked:', stage.key, stage.state);
-                      onSelect?.(stage);
-                    }}
+                    data-stage-key={stage.key}
+                    data-state={stage.state}
+                    onClick={() => onSelect?.(stage)}
+                    aria-label={`Open ${stage.label} stage`}
                     aria-current={isCurrent ? 'step' : undefined}
-                    title={hintFor(stage)}
-                    className={`flex flex-col items-center gap-2 p-2 rounded-lg transition-all duration-200 ${isCurrent ? 'bg-amber-50/60' : 'hover:bg-slate-100'} ${isCurrent ? 'z-20' : ''}`}
+                    className={`group relative flex flex-col items-center gap-2 p-2 rounded-lg transition-all duration-200 cursor-pointer ${isCurrent ? 'bg-amber-50/60' : 'hover:bg-slate-100'} ${isCurrent ? 'z-20' : ''}`}
                   >
+                    <span
+                      role="tooltip"
+                      className="pointer-events-none absolute bottom-full left-1/2 z-30 mb-1 hidden w-max max-w-[220px] -translate-x-1/2 whitespace-pre-line rounded-md bg-slate-900 px-2 py-1 text-center text-[10.5px] font-medium leading-snug text-white shadow-lg group-hover:block group-focus-visible:block"
+                    >
+                      {hintFor(stage)}
+                    </span>
                     <span
                       className={`flex h-10 w-10 items-center justify-center rounded-full ring-1 ring-inset transition-all duration-200 ${isCurrent ? 'bg-amber-50 ring-[#F5A000]/30 scale-110' : isDone ? 'bg-emerald-50 ring-emerald-600/20' : isAvailable ? 'bg-amber-50 ring-[#F5A000]/20' : isBlocked ? 'bg-red-50 ring-red-600/20' : isSkipped ? 'bg-amber-50 ring-amber-600/20' : isUpcoming || isLocked ? 'bg-slate-50 ring-slate-300/40' : isUnavailable ? 'bg-slate-50 ring-slate-200/30' : 'bg-slate-50 ring-slate-300/40'}`}
                     >
@@ -218,7 +200,7 @@ export default function OrderLifecycle({ resolved, workflow, onSelect, className
                     <span
                       className={`text-[11px] font-semibold leading-tight whitespace-nowrap ${isCurrent ? 'text-[#15345B]' : isDone ? 'text-slate-700' : isAvailable ? 'text-[#F5A000]' : isBlocked ? 'text-red-700' : isSkipped ? 'text-amber-700' : isUpcoming || isLocked ? 'text-slate-400' : isUnavailable ? 'text-slate-300' : 'text-slate-400'}`}
                     >
-                      {stage.short}
+                      {stage.short || stage.label}
                     </span>
                   </button>
                 </li>

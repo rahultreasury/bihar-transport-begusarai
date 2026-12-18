@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { CheckCircle2, Percent, Building2, Truck, AlertTriangle, FileText, ShieldAlert, Download, Share2, ArrowLeft } from 'lucide-react';
+import { Check, CheckCircle2, Percent, Building2, Truck, AlertTriangle, FileText, ShieldAlert, Download, Share2, ArrowLeft } from 'lucide-react';
 
 import { FormField } from '../../../ui';
 
@@ -51,39 +51,53 @@ export function humanize(value) {
    FormField use, so it needs no new styling to look native.
    ═══════════════════════════════════════════════════════════════════════════ */
 
-export function SegmentedControl({ name, value, options, onChange, columns = 2, disabled = false, className = '' }) {
+export function SegmentedControl({ name, value, options = [], onChange, columns = 2, disabled = false, className = '' }) {
   const gridCols = {
     2: 'grid-cols-2',
     3: 'grid-cols-3',
-    4: 'sm:grid-cols-4',
+    4: 'grid-cols-2 sm:grid-cols-4',
   }[columns] || 'grid-cols-2';
+  const optionList = Array.isArray(options) ? options.filter(Boolean) : [];
 
   return (
     <div
       role="radiogroup"
       aria-label={name}
-      className={`grid gap-1.5 ${gridCols} ${className}`}
+      className={`grid gap-2 ${gridCols} ${className}`}
     >
-      {options.map((opt) => {
-        const selected = String(value) === String(opt.value);
+      {optionList.map((opt, index) => {
+        const selected = String(value) === String(opt?.value);
         return (
           <button
-            key={opt.value}
+            key={opt?.value ?? index}
             type="button"
             role="radio"
             aria-checked={selected}
             disabled={disabled}
-            onClick={() => onChange(opt.value)}
+            title={opt?.label ?? opt?.value ?? ''}
+            onClick={() => {
+              if (typeof onChange === 'function') onChange(opt?.value);
+            }}
             className={[
-              'flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-center text-[13px] font-semibold transition-all',
-              'disabled:cursor-not-allowed disabled:opacity-60',
+              'flex h-10 w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border px-2 text-center text-[11px] font-semibold transition-all duration-150 ease-out xl:text-[12px]',
+              'hover:-translate-y-0.5 active:scale-[0.99]',
+              'disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:translate-y-0',
               selected
-                ? 'border-bt-orange bg-bt-orange-light/60 text-bt-navy ring-1 ring-bt-orange/25'
-                : 'border-bt-border bg-white text-bt-ink-2 hover:bg-bt-surface-soft hover:text-bt-navy',
+                ? 'border-[#4F46E5] bg-[#EEF2FF] text-[#312E81] shadow-sm shadow-[rgba(79,70,229,0.14)] ring-1 ring-[#4F46E5]/20'
+                : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900',
             ].join(' ')}
           >
-            {opt.icon ? <opt.icon className="h-3.5 w-3.5 shrink-0" strokeWidth={2.2} /> : null}
-            <span>{opt.label}</span>
+            {selected ? (
+              <span
+                className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#4F46E5] text-white"
+                aria-hidden="true"
+              >
+                <Check className="h-2.5 w-2.5" strokeWidth={3} />
+              </span>
+            ) : opt?.icon ? (
+              <opt.icon className="h-3.5 w-3.5 shrink-0" strokeWidth={2.2} />
+            ) : null}
+            <span className="truncate">{opt?.label ?? opt?.value ?? ''}</span>
           </button>
         );
       })}
@@ -108,7 +122,7 @@ export function SearchableSelect({
   error,
   required,
   value,
-  options,
+  options = [],
   loading,
   onSearch,
   onSelect,
@@ -122,12 +136,21 @@ export function SearchableSelect({
   const [term, setTerm] = useState('');
   const boxRef = useRef(null);
 
-  const selected = options.find((o) => String(o.id) === String(value));
+  const optionList = Array.isArray(options) ? options : [];
+  const selected = optionList.find((o) => String(o?.id) === String(value));
+  const selectedLabel = selected && typeof formatSelected === 'function'
+    ? formatSelected(selected)
+    : '';
+  const renderOption = (opt) => (
+    typeof formatOption === 'function'
+      ? formatOption(opt)
+      : String(opt?.label ?? opt?.vehicle_number ?? opt?.owner_name ?? opt?.driver_name ?? opt?.id ?? '')
+  );
 
   // Debounced search — the operator types a vehicle number and the list narrows
   // without one request per keystroke.
   useEffect(() => {
-    if (!open) return undefined;
+    if (!open || typeof onSearch !== 'function') return undefined;
     const handle = setTimeout(() => onSearch(term), 250);
     return () => clearTimeout(handle);
   }, [term, open, onSearch]);
@@ -153,60 +176,65 @@ export function SearchableSelect({
             aria-controls={`${id}-listbox`}
             autoComplete="off"
             disabled={disabled}
-            value={open ? term : (selected ? formatSelected(selected) : '')}
+            value={open ? term : (selected ? selectedLabel : '')}
             onChange={(e) => setTerm(e.target.value)}
             onFocus={() => setOpen(true)}
-            placeholder={selected ? formatSelected(selected) : placeholder}
-            className={`bt-input bt-input-sm ${error ? 'border-bt-danger' : ''}`}
+            placeholder={selected ? selectedLabel : placeholder}
+            className={[
+              'bt-input bt-input-sm w-full rounded-[10px] border bg-white pr-9 text-[13px] text-slate-900 transition-all duration-150 ease-out',
+              error
+                ? '!border-rose-400 focus:!border-rose-500 focus:!ring-4 focus:!ring-rose-500/15'
+                : '!border-slate-300 hover:!border-slate-400 focus:!border-[#4F46E5] focus:!outline-none focus:!ring-4 focus:!ring-[#4F46E5]/10',
+            ].join(' ')}
           />
           {loading ? (
-            <span className="pointer-events-none absolute right-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 animate-spin rounded-full border-2 border-bt-ink-3 border-t-transparent" />
+            <span className="pointer-events-none absolute right-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 animate-spin rounded-full border-2 border-slate-300 border-t-[#4F46E5]" />
           ) : null}
           {open ? (
             <div
               id={`${id}-listbox`}
               role="listbox"
-              className="absolute z-30 mt-1.5 max-h-64 w-full overflow-y-auto rounded-lg border border-bt-border bg-white py-1 shadow-lg"
+              className="absolute z-30 mt-2 max-h-64 w-full overflow-y-auto rounded-xl border border-slate-200 bg-white py-1.5 shadow-[0_16px_40px_-16px_rgba(15,23,42,0.28)]"
             >
-              {options.length === 0 ? (
+              {optionList.length === 0 ? (
                 <p className="px-3 py-2.5 text-[13px] text-bt-ink-2">{emptyLabel}</p>
               ) : (
-                options.map((opt) => {
-                  const isSelected = String(opt.id) === String(value);
+                optionList.map((opt, index) => {
+                  const isSelected = String(opt?.id) === String(value);
                   // The server ranked these vacant-first and labelled each one for
                   // THIS consignment's pickup. A resource that cannot be used is
                   // shown, labelled, and NOT selectable — so the operator can see
                   // why something is unavailable instead of wondering where it
                   // went, and cannot pick it and be rejected by the server.
-                  const availability = opt.availability || null;
+                  const availability = opt?.availability || null;
                   const pickable = availability === null
                     || availability === 'AVAILABLE'
                     || availability === 'CONFLICT';
                   return (
                     <button
-                      key={opt.id}
+                      key={opt?.id ?? index}
                       type="button"
                       role="option"
                       aria-selected={isSelected}
                       aria-disabled={pickable ? undefined : 'true'}
                       disabled={!pickable}
-                      title={opt.availability_reason || undefined}
+                      title={opt?.availability_reason || undefined}
                       data-availability={availability || undefined}
                       onClick={() => {
                         if (!pickable) return;
-                        onSelect(opt);
+                        if (typeof onSelect === 'function') onSelect(opt);
                         setOpen(false);
                         setTerm('');
                       }}
                       className={`flex w-full items-center justify-between gap-2.5 px-3 py-2 text-left text-[13px] transition-colors ${
                         !pickable
-                          ? 'cursor-not-allowed text-bt-ink-3'
+                          ? 'cursor-not-allowed text-slate-400'
                           : isSelected
-                            ? 'bg-bt-orange-light/60 font-semibold text-bt-navy'
-                            : 'text-bt-navy hover:bg-bt-surface-soft'
+                            ? 'bg-[#EEF2FF] font-semibold text-[#312E81]'
+                            : 'text-slate-700 hover:bg-slate-50'
                       }`}
                     >
-                      <span className="min-w-0 truncate">{formatOption(opt)}</span>
+                      <span className="min-w-0 truncate">{renderOption(opt)}</span>
                       <span className="flex shrink-0 items-center gap-1">
                         {availability ? (
                           <span
@@ -221,7 +249,7 @@ export function SearchableSelect({
                             {availability === 'AVAILABLE' ? 'Available' : availability === 'CONFLICT' ? 'Assigned' : availability === 'BUSY' ? 'Busy' : 'Unavailable'}
                           </span>
                         ) : null}
-                        {isSelected ? <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-bt-orange" /> : null}
+                        {isSelected ? <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#4F46E5]" /> : null}
                       </span>
                     </button>
                   );
@@ -309,7 +337,8 @@ export function docStatus(status) {
    ═══════════════════════════════════════════════════════════════════════════ */
 
 export function DocumentIconTile({ doc, warningDays }) {
-  const tone = docStatus(doc.status);
+  const safeDoc = doc || {};
+  const tone = docStatus(safeDoc.status);
   const Icon = tone.icon;
   return (
     <div
@@ -317,10 +346,10 @@ export function DocumentIconTile({ doc, warningDays }) {
     >
       <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${tone.dot}`} aria-hidden="true" />
       <p className="text-[12px] font-bold text-bt-navy leading-tight">
-        {doc.label}
+        {safeDoc.label || 'Document'}
       </p>
       <p className="text-[11px] text-bt-ink-2">
-        {doc.expiry_date ? doc.expiry_date : 'No date'}
+        {safeDoc.expiry_date ? safeDoc.expiry_date : 'No date'}
       </p>
       <span
         className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[9.5px] font-bold ${tone.chip}`}

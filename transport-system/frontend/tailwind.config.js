@@ -140,6 +140,7 @@ export default {
           700: '#1E4166',
           800: '#15345B',
           900: '#102B4C',
+          950: '#1E1B4B',
         },
         /* Purple was used for "in transit" chips. Collapsing it into the navy
            family removes the last non-semantic colour from the console; genuine

@@ -13,7 +13,7 @@
  *
  *   Error: Loader must not be called again with different options.
  *   {libraries:["places","geometry"]}
- *   !== {libraries:["places","geometry","distanceMatrix"]}
+ *   !== {libraries:["places","geometry"]}
  *
  * That throw happens DURING RENDER of whichever component mounted second, so the
  * app-level <ErrorBoundary> caught it and replaced the whole page with
@@ -33,9 +33,11 @@
  * singleton comparison can never fail.
  *
  * NOTE: the `libraries` array is the SUPERSET every consumer needs
- * (places for autocomplete, geometry for PolylineF/DirectionsService, and
- * distanceMatrix for the booking page's distance calculation). Loading a superset
- * costs a little bandwidth once and removes an entire class of runtime crash.
+ * (places for autocomplete and geometry for PolylineF/route helpers).
+ * `DistanceMatrixService` ships in the Maps core and is NOT a valid
+ * `importLibrary()` name — listing `distanceMatrix` here made the shared
+ * loader reject every library load and log retry errors, so it is omitted.
+ * Loading the real superset once removes an entire class of runtime crash.
  */
 
 import { useJsApiLoader } from '@react-google-maps/api';
@@ -44,7 +46,7 @@ import { useJsApiLoader } from '@react-google-maps/api';
  * The one and only library list. `Object.freeze` guarantees no call site can
  * mutate it into a different set and re-trigger the Loader comparison.
  */
-export const GOOGLE_MAPS_LIBRARIES = Object.freeze(['places', 'geometry', 'distanceMatrix']);
+export const GOOGLE_MAPS_LIBRARIES = Object.freeze(['places', 'geometry']);
 
 /** Raw key from the build environment. May be undefined in a misconfigured deploy. */
 export const GOOGLE_MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';

@@ -585,6 +585,15 @@ async function initialDatabaseWarmup() {
         if (!dbReady) {
           dbReady = true;
           console.log('[db] Prisma client connected to PostgreSQL successfully');
+          
+          // Run fleet link reconciliation after successful DB connection
+          // This fixes one-sided FKs and syncs status fields for paired vehicles/drivers
+          try {
+            const { runFleetReconciliation } = require('./utils/fleetLinkReconciliation');
+            await runFleetReconciliation();
+          } catch (reconErr) {
+            console.warn('[FleetReconciliation] Non-blocking reconciliation failed:', reconErr.message);
+          }
         }
       } else {
         if (dbReady) {

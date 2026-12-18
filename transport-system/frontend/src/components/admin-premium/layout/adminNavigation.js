@@ -106,7 +106,7 @@ export const PERMANENT_NAV_GROUPS = Object.freeze([
       { key: 'bookings', label: 'Bookings', icon: CalendarCheck, path: '/admin/bookings/overview', hasChildren: true },
       { key: 'vehicle-hire', label: 'Vehicle Hire', icon: Truck, path: '/admin/vehicle-hire' },
       { key: 'trips', label: 'Order / Trip Master', icon: ClipboardList, path: '/admin/bookings' },
-      { key: 'live-tracking', label: 'Live Tracking', icon: MapPinned, path: '/admin/bookings/in-transit' },
+      { key: 'live-tracking', label: 'Live Tracking', icon: MapPinned, path: '/admin/trips/in-transit' },
       { key: 'pod-management', label: 'POD Management', icon: PackageCheck, path: '/admin/bookings/pod-pending' },
     ],
   },

@@ -354,12 +354,21 @@ export default function AdminVehicles() {
       render: (v) => {
         if (v.driver_id) {
           const driver = drivers.find(d => String(d.driver_id) === String(v.driver_id));
+          const driverName = driver?.driver_name || v.driver_name || `Driver #${v.driver_id}`;
+          const driverPhone = driver?.mobile || v.driver_phone || null;
           return (
             <button
               onClick={() => navigate(`/admin/drivers/${v.driver_id}`)}
               className="text-left text-sm text-slate-600 dark:text-slate-400 hover:text-amber-600 dark:hover:text-amber-400 transition-colors"
             >
-              {driver?.driver_name || v.driver_name || `Driver #${v.driver_id}`}
+              <div className="flex items-center gap-1.5">
+                <span className="font-medium">{driverName}</span>
+                {driverPhone && (
+                  <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                    {driverPhone}
+                  </span>
+                )}
+              </div>
             </button>
           );
         }

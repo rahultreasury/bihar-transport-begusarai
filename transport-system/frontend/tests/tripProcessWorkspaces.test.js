@@ -265,6 +265,7 @@ describe('14. process-specific actions only', () => {
       'dispatchVehicle',
       'documentFileUrl',
       'saveDeliveryInfo',
+      'saveDispatchDetails',
       'saveEwayBill',
       'saveInsurance',
       'saveLrGr',
