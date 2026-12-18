@@ -108,7 +108,7 @@ export default function OverviewTab({
   const shipment = [
     { label: 'Orders', value: stats.orders || 0, icon: Package, hint: 'Total orders', onClick: () => navigate('/admin/bookings') },
     { label: 'Completed', value: stats.completed || 0, icon: CheckCircle2, hint: 'Completed trips', onClick: () => navigate('/admin/bookings/completed') },
-    { label: 'In Transit', value: stats.inTransit || 0, icon: Truck, hint: 'Active transit', onClick: () => navigate('/admin/bookings/in-transit') },
+    { label: 'In Transit', value: stats.inTransit || 0, icon: Truck, hint: 'Active transit', onClick: () => navigate('/admin/trips/in-transit') },
     { label: 'Pending POD', value: stats.pendingPod || 0, icon: FileText, hint: 'Awaiting POD', onClick: () => navigate('/admin/bookings/pod-pending') },
   ];
 

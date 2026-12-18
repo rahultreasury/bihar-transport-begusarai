@@ -134,6 +134,55 @@ function placeLine(location, city) {
   return loc.toLowerCase().includes(cty.toLowerCase()) ? loc : `${loc}, ${cty}`;
 }
 
+/**
+ * Normalise a charge ledger (`[{ id, label, amount }]`) into:
+ *   • finite, non-negative amounts rounded to paise,
+ *   • non-empty labels,
+ *   • NO duplicate line items (same normalised label + amount), so a retried
+ *     save can never double-count a charge at settlement time.
+ *
+ * Company charges (billed to the customer) and vendor charges (owed to the
+ * vehicle vendor) are passed through this function SEPARATELY — they are two
+ * independent ledgers and are never merged into one array.
+ *
+ * @param {Array|string|null|undefined} raw
+ * @param {string} prefix stable id prefix when the caller supplied no id
+ * @returns {Array<{id:string,label:string,amount:number}>|null}
+ */
+function normalizeChargeLedger(raw, prefix) {
+  let list = raw;
+  if (typeof list === 'string') {
+    try { list = JSON.parse(list); } catch { return []; }
+  }
+  if (list === null || list === undefined) return null;
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const label = String(item.label ?? item.name ?? item.charge_name ?? '').trim();
+    if (!label) continue;
+    const amount = Number(item.amount ?? item.value ?? item.rate ?? 0);
+    if (!Number.isFinite(amount) || amount < 0) continue;
+    const rounded = Math.round(amount * 100) / 100;
+    const signature = `${label.toLowerCase()}|${rounded.toFixed(2)}`;
+    if (seen.has(signature)) continue;
+    seen.add(signature);
+    out.push({
+      id: String(item.id ?? `${prefix}-${out.length + 1}`),
+      label,
+      amount: rounded,
+    });
+    if (out.length >= 200) break;
+  }
+  return out;
+}
+
+function ledgerTotal(ledger) {
+  return (Array.isArray(ledger) ? ledger : [])
+    .reduce((sum, item) => Math.round((sum + Number(item?.amount || 0)) * 100) / 100, 0);
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 
 class TripDispatchService {
@@ -209,7 +258,20 @@ class TripDispatchService {
       })
       : null;
 
-    return { trip, dispatch, ewayBill, insurance, invoice };
+    // The order identifier is the Booking row; the enquiry identifier lives on
+    // the Enquiry raised before it. Both are looked up defensively because a
+    // legacy test client may not expose every model.
+    const enquiryId = trip.enquiry_id ?? trip.booking?.enquiry_id ?? null;
+    let enquiry = null;
+    if (enquiryId && this.prisma.enquiry && typeof this.prisma.enquiry.findUnique === 'function') {
+      try {
+        enquiry = await this.prisma.enquiry.findUnique({ where: { enquiry_id: enquiryId } });
+      } catch {
+        enquiry = null;
+      }
+    }
+
+    return { trip, dispatch, ewayBill, insurance, invoice, enquiry };
   }
 
   /**
@@ -282,17 +344,153 @@ class TripDispatchService {
     const blockers = [];
     const now = new Date();
 
+    /**
+     * Canonical metadata for every blocker code. The UI reads this map —
+     * never a switch statement — so adding a new blocker is a compatible
+     * change: just add an entry here and the screen picks up the new key/section/label/hint.
+     */
+    const BLOCKER_METADATA = Object.freeze({
+      [dispatchPolicy.BLOCKER.TRIP_CANCELLED]: {
+        key: 'trip_cancelled',
+        section: 'Dispatch Details',
+        label: 'Consignment cancelled',
+        hint: 'Resolve consignment status before dispatching.',
+        fieldId: null,
+        severity: 'blocker',
+      },
+      [dispatchPolicy.BLOCKER.TRIP_NOT_LOADED]: {
+        key: 'trip_not_loaded',
+        section: 'Dispatch Details',
+        label: 'Loading not completed',
+        hint: 'Complete all loading requirements and record loading completion.',
+        fieldId: 'loading_completed',
+        severity: 'blocker',
+      },
+      [dispatchPolicy.BLOCKER.LOADING_NOT_COMPLETED]: {
+        key: 'loading_not_completed',
+        section: 'Dispatch Details',
+        label: 'Loading not completed',
+        hint: 'Record loading completion before dispatching.',
+        fieldId: 'loading_completed',
+        severity: 'blocker',
+      },
+      [dispatchPolicy.BLOCKER.NO_VEHICLE]: {
+        key: 'no_vehicle',
+        section: 'Vehicle & Driver',
+        label: 'Vehicle not assigned',
+        hint: 'Hire a vehicle from the Vehicle Hire workspace.',
+        fieldId: 'vehicle_assigned',
+        severity: 'blocker',
+      },
+      [dispatchPolicy.BLOCKER.VEHICLE_UNAVAILABLE]: {
+        key: 'vehicle_unavailable',
+        section: 'Vehicle & Driver',
+        label: 'Vehicle not available',
+        hint: 'Ensure the assigned vehicle is marked as available for this trip.',
+        fieldId: 'vehicle_status',
+        severity: 'blocker',
+      },
+      [dispatchPolicy.BLOCKER.VEHICLE_DOCUMENT_EXPIRED]: {
+        key: 'vehicle_document_expired',
+        section: 'Vehicle & Driver',
+        label: 'Vehicle document expired',
+        hint: 'Renew the expired vehicle document to proceed with dispatch.',
+        fieldId: 'vehicle_documents',
+        severity: 'blocker',
+      },
+      [dispatchPolicy.BLOCKER.NO_DRIVER]: {
+        key: 'no_driver',
+        section: 'Vehicle & Driver',
+        label: 'Driver not assigned',
+        hint: 'Assign a driver from the Vehicle Hire workspace.',
+        fieldId: 'driver_assigned',
+        severity: 'blocker',
+      },
+      [dispatchPolicy.BLOCKER.DRIVER_UNAVAILABLE]: {
+        key: 'driver_unavailable',
+        section: 'Vehicle & Driver',
+        label: 'Driver not available',
+        hint: 'Ensure the assigned driver is marked as available.',
+        fieldId: 'driver_status',
+        severity: 'blocker',
+      },
+      [dispatchPolicy.BLOCKER.DOCUMENT_MISSING]: {
+        key: 'document_missing',
+        section: 'Transit Documents',
+        label: 'Required document missing',
+        hint: 'Upload or link the required document for this consignment.',
+        fieldId: 'document_upload',
+        severity: 'blocker',
+      },
+      [dispatchPolicy.BLOCKER.EWAY_BILL_REQUIRED]: {
+        key: 'eway_bill_required',
+        section: 'E-Way Bill',
+        label: 'E-Way Bill required',
+        hint: 'Record an E-Way Bill for this consignment (value exceeds ₹50,000 threshold).',
+        fieldId: 'eway_bill_number',
+        severity: 'blocker',
+      },
+      [dispatchPolicy.BLOCKER.EWAY_BILL_EXPIRED]: {
+        key: 'eway_bill_expiry',
+        section: 'E-Way Bill',
+        label: 'E-Way Bill expired',
+        hint: 'Update the E-Way Bill with a valid expiry date.',
+        fieldId: 'eway_bill_expiry',
+        severity: 'blocker',
+      },
+      [dispatchPolicy.BLOCKER.LR_GR_REQUIRED]: {
+        key: 'lr_gr_number',
+        section: 'Dispatch Details',
+        label: 'LR/GR required',
+        hint: 'Record the LR/GR number before dispatching.',
+        fieldId: 'lr_gr_number',
+        severity: 'blocker',
+      },
+      [dispatchPolicy.BLOCKER.INSURANCE_REQUIRED]: {
+        key: 'insurance_required',
+        section: 'Transit Insurance',
+        label: 'Transit insurance required',
+        hint: 'Record transit insurance policy details.',
+        fieldId: 'insurance_company',
+        severity: 'blocker',
+      },
+      [dispatchPolicy.BLOCKER.INSURANCE_EXPIRED]: {
+        key: 'insurance_certificate',
+        section: 'Transit Insurance',
+        label: 'Transit insurance expired',
+        hint: 'Renew or update the expired insurance policy.',
+        fieldId: 'insurance_valid_to',
+        severity: 'blocker',
+      },
+      [dispatchPolicy.BLOCKER.DELIVERY_INFORMATION_INCOMPLETE]: {
+        key: 'delivery_information_incomplete',
+        section: 'Dispatch Details',
+        label: 'Delivery information incomplete',
+        hint: 'Record consignee name and contact before dispatch.',
+        fieldId: 'consignee_name',
+        severity: 'blocker',
+      },
+    });
+
     const addCheck = (check) => {
       checks.push(check);
       if (check.state === 'failed' && check.blocking) {
+        const meta = BLOCKER_METADATA[check.code] || {
+          key: check.code,
+          section: 'Dispatch Details',
+          label: check.label || check.code,
+          hint: check.message || 'Resolve this requirement before dispatching.',
+          fieldId: null,
+          severity: 'blocker',
+        };
         blockers.push({
+          key: meta.key,
+          section: meta.section,
+          label: meta.label,
+          hint: meta.hint,
+          fieldId: meta.fieldId,
+          severity: meta.severity,
           code: check.code,
-          // The BLOCKER's own wording is the headline, not the check's. A
-          // blocker list reading "Trip status is LOADED" tells an operator
-          // nothing; "Loading not completed" tells them exactly what to go and
-          // do. The check keeps its precise label; the blocker gets the plain
-          // one from config/dispatchPolicy.js.
-          label: dispatchPolicy.BLOCKER_META[check.code]?.label || check.label,
           message: check.message,
           ...(check.context ? { context: check.context } : {}),
         });
@@ -504,7 +702,7 @@ class TripDispatchService {
     });
 
     // ── F. E-WAY BILL — INTERNAL record, honestly labelled ─────────────────
-    const eway = this.evaluateEwayBill(trip, ewayBill, now);
+    const eway = this.evaluateEwayBill(trip, ewayBill, now, dispatch);
     if (eway.required) {
       addCheck({
         key: 'eway_bill',
@@ -624,15 +822,29 @@ class TripDispatchService {
    * @param {Object} trip
    * @param {Object|null} ewayBill
    * @param {Date} [now]
+   * @param {Object|null} [dispatch] the draft/dispatch row (per-trip override)
    * @returns {Object}
    */
-  evaluateEwayBill(trip, ewayBill, now = new Date()) {
-    const required = dispatchPolicy.isEwayBillRequired(trip);
+  evaluateEwayBill(trip, ewayBill, now = new Date(), dispatch = null) {
+    // The repository default (true) means "follow the statutory threshold"
+    // unless an operator explicitly overrides it for this trip. `null` and
+    // `undefined` are therefore treated as "use the policy", which is what
+    // keeps a small consignment exempt while letting the Dispatch checkbox
+    // force the requirement on when it is ticked.
+    const policyRequired = dispatchPolicy.isEwayBillRequired(trip);
+    const override = dispatch?.eway_bill_mandatory;
+    const required = override === true
+      ? true
+      : override === false
+        ? false
+        : policyRequired;
     const value = dispatchPolicy.consignmentValueFor(trip);
     const vehicleNumber = trip.vehicle?.vehicle_number || null;
 
     const context = {
       required,
+      policy_required: policyRequired,
+      mandatory_override: typeof override === 'boolean' ? override : null,
       integration_notice: EWAY_BILL_INTEGRATION_NOTICE,
       consignment_value: value.value,
       consignment_value_source: value.source,
@@ -642,8 +854,12 @@ class TripDispatchService {
       return {
         required,
         state: required ? 'missing' : 'not_applicable',
+        // The wording names the override separately from the statutory
+        // threshold so the screen can explain WHY it is required.
         message: required
-          ? `An E-Way Bill is required for a consignment valued above ₹${dispatchPolicy.E_WAY_BILL_REQUIRED_ABOVE.toLocaleString('en-IN')} and none has been recorded.`
+          ? (override === true
+            ? 'An E-Way Bill is marked mandatory for this dispatch and none has been recorded.'
+            : `An E-Way Bill is required for a consignment valued above ₹${dispatchPolicy.E_WAY_BILL_REQUIRED_ABOVE.toLocaleString('en-IN')} and none has been recorded.`)
           : `An E-Way Bill is not required for a consignment valued at ₹${value.value.toLocaleString('en-IN')}.`,
         detail: EWAY_BILL_INTEGRATION_NOTICE,
         context,
@@ -820,6 +1036,8 @@ class TripDispatchService {
 
     const customer = this._resolveCustomer(trip);
     const charges = await this._resolveCharges(trip);
+    const companyCharges = normalizeChargeLedger(dispatch?.company_charges, 'company');
+    const vendorCharges = normalizeChargeLedger(dispatch?.vendor_charges, 'vendor');
     const billing = await this._resolveBilling(trip, invoice);
 
     return {
@@ -971,7 +1189,13 @@ class TripDispatchService {
 
       billing,
 
-      charges,
+      charges: {
+        ...charges,
+        company_charges: companyCharges,
+        vendor_charges: vendorCharges,
+        company_charges_total: ledgerTotal(companyCharges || []),
+        vendor_charges_total: ledgerTotal(vendorCharges || []),
+      },
 
       dispatch: dispatch
         ? {
@@ -1374,6 +1598,34 @@ class TripDispatchService {
     }
 
     return dispatch;
+  }
+
+  /**
+   * Save the two dispatch charge ledgers WITHOUT dispatching.
+   *
+   * Company charges (billed to the customer) and vendor charges (owed to the
+   * vehicle vendor) are two independent ledgers: each is normalised on its own
+   * and neither is ever merged into the other. Reuses `_upsertDraftDispatch`
+   * so saving a draft never changes the Trip stage.
+   *
+   * @param {number} tripId
+   * @param {Object} input
+   * @param {Object|null} user
+   * @returns {Promise<Object>}
+   */
+  async saveChargeLedgers(tripId, input = {}, user = null) {
+    const trip = await this._loadTrip(tripId);
+    const patch = {};
+    if (input.company_charges !== undefined) {
+      patch.company_charges = normalizeChargeLedger(input.company_charges, 'company') ?? [];
+    }
+    if (input.vendor_charges !== undefined) {
+      patch.vendor_charges = normalizeChargeLedger(input.vendor_charges, 'vendor') ?? [];
+    }
+    if (!Object.keys(patch).length) {
+      throw new ValidationError('No charge ledger was supplied');
+    }
+    return this._upsertDraftDispatch(trip, patch, user, null, { allowClear: true });
   }
 
   // =========================================================================

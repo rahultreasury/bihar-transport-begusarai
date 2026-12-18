@@ -9,88 +9,97 @@
  * are hidden from assistive technology.
  */
 
+import { useId } from 'react';
 import { ArrowRight, ChevronRight } from 'lucide-react';
 
 const TONES = {
   emerald: {
-    accent: 'bg-emerald-500',
-    iconBg: 'bg-[#EAF9F1]',
-    iconColor: 'text-[#0E8A57]',
-    pillBg: 'bg-[#EAF9F1]',
-    pillText: 'text-[#0E8A57]',
+    accentBar: 'bg-gradient-to-r from-emerald-500 via-emerald-400 to-teal-300',
+    iconBg: 'bg-emerald-50',
+    iconColor: 'text-emerald-600',
+    pillBg: 'bg-emerald-50',
+    pillText: 'text-emerald-700',
+    pillRing: 'ring-emerald-600/10',
     dot: 'bg-emerald-500',
     spark: '#16A36A',
-    watermark: 'text-[#CFE8DB]',
+    watermark: 'text-emerald-600',
   },
   green: {
-    accent: 'bg-emerald-500',
-    iconBg: 'bg-[#EAF9F1]',
-    iconColor: 'text-[#0E8A57]',
-    pillBg: 'bg-[#EAF9F1]',
-    pillText: 'text-[#0E8A57]',
+    accentBar: 'bg-gradient-to-r from-emerald-500 via-emerald-400 to-teal-300',
+    iconBg: 'bg-emerald-50',
+    iconColor: 'text-emerald-600',
+    pillBg: 'bg-emerald-50',
+    pillText: 'text-emerald-700',
+    pillRing: 'ring-emerald-600/10',
     dot: 'bg-emerald-500',
     spark: '#16A36A',
-    watermark: 'text-[#CFE8DB]',
+    watermark: 'text-emerald-600',
   },
   amber: {
-    accent: 'bg-[#F5A000]',
-    iconBg: 'bg-[#FFF4DD]',
-    iconColor: 'text-[#D98900]',
-    pillBg: 'bg-[#FFF6E5]',
-    pillText: 'text-[#B77900]',
-    dot: 'bg-[#F5A000]',
+    accentBar: 'bg-gradient-to-r from-amber-500 via-amber-400 to-orange-300',
+    iconBg: 'bg-amber-50',
+    iconColor: 'text-amber-600',
+    pillBg: 'bg-amber-50',
+    pillText: 'text-amber-700',
+    pillRing: 'ring-amber-600/10',
+    dot: 'bg-amber-500',
     spark: '#F5A000',
-    watermark: 'text-[#F3DFB8]',
+    watermark: 'text-amber-600',
   },
   orange: {
-    accent: 'bg-[#F5A000]',
-    iconBg: 'bg-[#FFF4DD]',
-    iconColor: 'text-[#D98900]',
-    pillBg: 'bg-[#FFF6E5]',
-    pillText: 'text-[#B77900]',
-    dot: 'bg-[#F5A000]',
+    accentBar: 'bg-gradient-to-r from-amber-500 via-amber-400 to-orange-300',
+    iconBg: 'bg-amber-50',
+    iconColor: 'text-amber-600',
+    pillBg: 'bg-amber-50',
+    pillText: 'text-amber-700',
+    pillRing: 'ring-amber-600/10',
+    dot: 'bg-amber-500',
     spark: '#F5A000',
-    watermark: 'text-[#F3DFB8]',
+    watermark: 'text-amber-600',
   },
   blue: {
-    accent: 'bg-[#2563EB]',
-    iconBg: 'bg-[#EAF2FF]',
-    iconColor: 'text-[#1764E8]',
-    pillBg: 'bg-[#EAF2FF]',
-    pillText: 'text-[#1764E8]',
+    accentBar: 'bg-gradient-to-r from-[#1D4ED8] via-[#2563EB] to-[#60A5FA]',
+    iconBg: 'bg-[#EFF6FF]',
+    iconColor: 'text-[#2563EB]',
+    pillBg: 'bg-[#EFF6FF]',
+    pillText: 'text-[#1D4ED8]',
+    pillRing: 'ring-[#2563EB]/10',
     dot: 'bg-[#2563EB]',
     spark: '#2563EB',
-    watermark: 'text-[#CFE0F6]',
+    watermark: 'text-[#2563EB]',
   },
   sky: {
-    accent: 'bg-[#1683C7]',
-    iconBg: 'bg-[#EAF6FF]',
-    iconColor: 'text-[#1683C7]',
-    pillBg: 'bg-[#EAF6FF]',
-    pillText: 'text-[#12689F]',
-    dot: 'bg-[#1683C7]',
+    accentBar: 'bg-gradient-to-r from-sky-500 via-sky-400 to-cyan-300',
+    iconBg: 'bg-sky-50',
+    iconColor: 'text-sky-600',
+    pillBg: 'bg-sky-50',
+    pillText: 'text-sky-700',
+    pillRing: 'ring-sky-600/10',
+    dot: 'bg-sky-500',
     spark: '#1683C7',
-    watermark: 'text-[#CFE6F4]',
+    watermark: 'text-sky-600',
   },
   red: {
-    accent: 'bg-[#E5484D]',
-    iconBg: 'bg-[#FFF1F2]',
-    iconColor: 'text-[#C93A3F]',
-    pillBg: 'bg-[#FFF1F2]',
-    pillText: 'text-[#C93A3F]',
-    dot: 'bg-[#E5484D]',
+    accentBar: 'bg-gradient-to-r from-rose-500 via-rose-400 to-rose-300',
+    iconBg: 'bg-rose-50',
+    iconColor: 'text-rose-600',
+    pillBg: 'bg-rose-50',
+    pillText: 'text-rose-700',
+    pillRing: 'ring-rose-600/10',
+    dot: 'bg-rose-500',
     spark: '#E5484D',
-    watermark: 'text-[#F1D2D4]',
+    watermark: 'text-rose-600',
   },
   danger: {
-    accent: 'bg-[#E5484D]',
-    iconBg: 'bg-[#FFF1F2]',
-    iconColor: 'text-[#C93A3F]',
-    pillBg: 'bg-[#FFF1F2]',
-    pillText: 'text-[#C93A3F]',
-    dot: 'bg-[#E5484D]',
+    accentBar: 'bg-gradient-to-r from-rose-500 via-rose-400 to-rose-300',
+    iconBg: 'bg-rose-50',
+    iconColor: 'text-rose-600',
+    pillBg: 'bg-rose-50',
+    pillText: 'text-rose-700',
+    pillRing: 'ring-rose-600/10',
+    dot: 'bg-rose-500',
     spark: '#E5484D',
-    watermark: 'text-[#F1D2D4]',
+    watermark: 'text-rose-600',
   },
 };
 
@@ -102,15 +111,15 @@ const SPARK_PATHS = [
 ];
 
 const VALUE_SIZE = {
-  operations: 'text-[40px] xl:text-[42px]',
-  financial: 'text-[30px] xl:text-[32px]',
-  resources: 'text-[26px] sm:text-[28px] xl:text-[30px]',
+  operations: 'text-[32px] sm:text-[34px] xl:text-[36px]',
+  financial: 'text-[26px] sm:text-[28px] xl:text-[30px]',
+  resources: 'text-[24px] sm:text-[26px] xl:text-[28px]',
 };
 
 const CARD_HEIGHT = {
-  operations: 'min-h-[152px]',
-  financial: 'min-h-[144px]',
-  resources: 'min-h-[88px]',
+  operations: 'min-h-[154px]',
+  financial: 'min-h-[136px]',
+  resources: 'min-h-[100px]',
 };
 
 /**
@@ -124,6 +133,7 @@ const CARD_HEIGHT = {
 export function DashboardSparkline({ tone = 'blue', variant = 0, className = '' }) {
   const palette = TONES[tone] || TONES.blue;
   const path = SPARK_PATHS[variant % SPARK_PATHS.length];
+  const gradientId = `bt-spark-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
 
   return (
     <svg
@@ -134,12 +144,18 @@ export function DashboardSparkline({ tone = 'blue', variant = 0, className = '' 
       data-decorative="true"
       preserveAspectRatio="none"
     >
-      <path d={`${path} L94 30 L2 30 Z`} fill={palette.spark} opacity="0.07" />
+      <defs>
+        <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={palette.spark} stopOpacity="0.22" />
+          <stop offset="100%" stopColor={palette.spark} stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <path d={`${path} L94 30 L2 30 Z`} fill={`url(#${gradientId})`} />
       <path
         d={path}
         fill="none"
         stroke={palette.spark}
-        strokeWidth="1.8"
+        strokeWidth="2"
         strokeLinecap="round"
         strokeLinejoin="round"
         vectorEffect="non-scaling-stroke"
@@ -148,11 +164,118 @@ export function DashboardSparkline({ tone = 'blue', variant = 0, className = '' 
   );
 }
 
+function CardChrome({ palette, watermark, watermarkClass, compact = false }) {
+  const isTextWatermark = typeof watermark === 'string';
+  const Watermark = !isTextWatermark && watermark ? watermark : null;
+
+  return (
+    <>
+      <span
+        className={`absolute inset-x-0 top-0 h-[3px] rounded-t-xl ${palette.accentBar}`}
+        aria-hidden="true"
+      />
+      <span
+        className={`pointer-events-none absolute -right-1.5 -top-1.5 select-none opacity-[0.06] transition-transform duration-300 ease-out group-hover:rotate-3 group-hover:scale-110 ${
+          watermarkClass || palette.watermark
+        }`}
+        aria-hidden="true"
+      >
+        {Watermark ? (
+          <Watermark
+            className={compact ? 'h-[48px] w-[48px]' : 'h-[64px] w-[64px]'}
+            strokeWidth={1.15}
+          />
+        ) : (
+          <span
+            className={`block font-extrabold leading-none ${
+              compact ? 'text-[44px]' : 'text-[58px]'
+            }`}
+          >
+            {watermark}
+          </span>
+        )}
+      </span>
+    </>
+  );
+}
+
+function CardChevron() {
+  return (
+    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-500 transition-all duration-150 group-hover:translate-x-0.5 group-hover:border-slate-900 group-hover:bg-slate-900 group-hover:text-white">
+      <ChevronRight className="h-4 w-4" strokeWidth={2.2} aria-hidden="true" />
+    </span>
+  );
+}
+
+function MetricValue({ loading, error, displayValue, layout }) {
+  if (loading) {
+    return (
+      <span
+        className={`block rounded-lg bt-skeleton ${
+          layout === 'financial'
+            ? 'h-7 w-28'
+            : layout === 'resources'
+              ? 'h-6 w-16'
+              : 'h-8 w-20'
+        }`}
+        aria-hidden="true"
+      />
+    );
+  }
+
+  if (error) {
+    return (
+      <>
+        <span className="block text-[12px] font-semibold leading-tight text-rose-600">
+          Unable to load
+        </span>
+        <span className="mt-0.5 block text-[10.5px] leading-tight text-slate-400">
+          Open module
+        </span>
+      </>
+    );
+  }
+
+  return (
+    <span
+      className={`block whitespace-nowrap font-extrabold leading-none tracking-tight text-slate-900 tabular-nums ${
+        VALUE_SIZE[layout] || VALUE_SIZE.operations
+      }`}
+    >
+      {displayValue}
+    </span>
+  );
+}
+
+function CardCaption({ caption, attention = false, className = '' }) {
+  if (!caption) return null;
+
+  if (attention) {
+    return (
+      <span
+        className={`inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2 py-0.5 text-[10.5px] font-semibold leading-tight text-amber-700 ring-1 ring-inset ring-amber-600/15 ${className}`}
+      >
+        <span className="relative flex h-1.5 w-1.5 shrink-0" aria-hidden="true">
+          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-amber-400 opacity-75" />
+          <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-amber-500" />
+        </span>
+        {caption}
+      </span>
+    );
+  }
+
+  return (
+    <p className={`text-[11.5px] leading-snug text-slate-400 sm:text-[12px] ${className}`}>
+      {caption}
+    </p>
+  );
+}
+
 /**
  * The Dashboard KPI card. Three layouts share one anatomy:
  *   operations  label + caption at the top, value + status pill at the bottom
  *   financial   label at the top, value + caption at the bottom
- *   resources   label + caption at the top, value at the bottom
+ *   resources   compact horizontal band with icon, label/caption/value and arrow
  *
  * A failed request renders an explicit "Unable to load" state. A missing value
  * renders an em dash; it is never replaced with a fabricated zero.
@@ -172,58 +295,59 @@ export function DashboardMetricCard({
   error,
   sparkVariant = 0,
   ariaLabel,
+  attention = false,
 }) {
   const palette = TONES[tone] || TONES.blue;
-  const isTextWatermark = typeof watermark === 'string';
-  const Watermark = !isTextWatermark && watermark ? watermark : null;
-  const resolvedWatermarkClass = watermarkClass || palette.watermark;
-  const sparkVisibility = layout === 'financial' ? 'hidden min-[1560px]:block' : 'hidden xl:block';
   const displayValue = value ?? '—';
   const compact = layout === 'resources';
+  const isFinancial = layout === 'financial';
 
-  const cardPadding = compact
-    ? 'px-4 pb-1 pt-1 sm:pl-4 sm:pr-5'
-    : layout === 'financial'
-      ? 'px-4 pb-[17px] pt-4 sm:pl-4 sm:pr-5'
-      : 'px-4 pb-4 pt-4 sm:pl-4 sm:pr-5';
-  const iconBox =
-    layout === 'financial'
-      ? 'h-11 w-11 rounded-[12px] sm:h-12 sm:w-12 sm:rounded-[13px]'
-      : 'h-11 w-11 rounded-[12px] sm:h-14 sm:w-14 sm:rounded-[14px]';
-  const iconSize =
-    layout === 'financial' ? 'h-5 w-5 sm:h-[22px] sm:w-[22px]' : 'h-5 w-5 sm:h-6 sm:w-6';
+  const cardPadding = compact ? 'px-4 py-3.5 sm:px-5' : 'px-4 pb-4 pt-5 sm:p-5';
   const labelSize = compact
-    ? 'text-[12px] sm:text-[13px] xl:text-[13.5px]'
-    : layout === 'financial'
-      ? 'text-[12px] sm:text-[13px] xl:text-[13.5px]'
-      : 'text-[12.5px] sm:text-[14px] xl:text-[14.5px]';
-  const bottomPadding = compact ? 'pt-1.5' : layout === 'financial' ? 'pt-2.5' : 'pt-3.5';
+    ? 'text-[10.5px] sm:text-[11px]'
+    : 'text-[11.5px] sm:text-[12px]';
+  const bottomPadding = compact ? 'pt-1.5' : isFinancial ? 'pt-3' : 'pt-3.5';
   const sparkSize = compact
-    ? 'h-[24px] w-[74px] xl:w-[110px]'
-    : layout === 'financial'
-      ? 'h-[28px] w-[70px] min-[1560px]:w-[90px]'
-      : 'h-[30px] w-[80px] xl:w-[150px]';
-  const arrowMargin =
-    layout === 'financial' ? 'ml-auto min-[1560px]:ml-0' : 'ml-auto xl:ml-0';
+    ? 'h-[24px] w-[56px] xl:w-[78px]'
+    : isFinancial
+      ? 'h-[28px] w-[72px] min-[1560px]:w-[88px]'
+      : 'h-[28px] w-[84px] xl:w-[108px]';
+  const sparkVisibility = isFinancial ? 'hidden min-[1560px]:block' : 'hidden xl:block';
 
-  const accessibleLabel = ariaLabel || (
-    error
+  const accessibleLabel =
+    ariaLabel ||
+    (error
       ? `${label}: unable to load`
-      : `${label}: ${displayValue}${caption ? `, ${caption}` : ''}`
-  );
+      : `${label}: ${displayValue}${caption ? `, ${caption}` : ''}`);
 
   const cardClass = [
-    'group relative flex w-full min-w-0 flex-col overflow-hidden rounded-[12px] border border-[#E6EDF6] bg-white text-left',
-    'shadow-[0_1px_2px_rgba(16,43,76,0.03)] transition-all duration-200',
-    'hover:-translate-y-0.5 hover:border-[#CDDCEC] hover:shadow-[0_12px_28px_-20px_rgba(16,43,76,0.45)]',
-    'focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1764E8]/25',
+    'group relative flex h-full w-full min-w-0 cursor-pointer flex-col justify-between overflow-hidden rounded-xl border border-slate-200/90 bg-white text-left',
+    'shadow-[0_2px_8px_-2px_rgba(15,23,42,0.05)] transition-all duration-200 ease-out',
+    'hover:-translate-y-1 hover:border-slate-300 hover:shadow-[0_12px_24px_-8px_rgba(15,23,42,0.12)]',
+    'focus:outline-none focus-visible:ring-2 focus-visible:ring-[#4F46E5]/30',
     CARD_HEIGHT[layout] || CARD_HEIGHT.operations,
     cardPadding,
   ].join(' ');
 
-  // Resource cards are deliberately one compact horizontal band: a large icon
-  // chip beside a label / caption / value column. Stacking a full-width value
-  // row underneath would push the card past the reference height.
+  const statusPill =
+    status && !loading && !error ? (
+      <span
+        className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[11px] font-semibold ring-1 ring-inset ${palette.pillBg} ${palette.pillText} ${palette.pillRing}`}
+      >
+        <span className={`h-1.5 w-1.5 rounded-full ${palette.dot}`} aria-hidden="true" />
+        {status}
+      </span>
+    ) : null;
+
+  const iconTile = Icon ? (
+    <span
+      className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ring-1 ring-inset ring-black/[0.02] ${palette.iconBg} ${palette.iconColor}`}
+    >
+      <Icon className="h-5 w-5" strokeWidth={2} aria-hidden="true" />
+    </span>
+  ) : null;
+
+  // Compact resource band: icon, label / caption / value, sparkline + chevron.
   if (compact) {
     return (
       <button
@@ -233,76 +357,45 @@ export function DashboardMetricCard({
         title={error || undefined}
         className={cardClass}
       >
-        <span className={`absolute inset-x-0 top-0 h-[3px] ${palette.accent}`} aria-hidden="true" />
+        <CardChrome
+          palette={palette}
+          watermark={watermark}
+          watermarkClass={watermarkClass}
+          compact
+        />
 
-        <span
-          className={`pointer-events-none absolute -right-1 -top-1 select-none opacity-90 ${resolvedWatermarkClass}`}
-          aria-hidden="true"
-        >
-          {Watermark ? (
-            <Watermark className="h-[50px] w-[50px]" strokeWidth={1.15} />
-          ) : (
-            <span className="block text-[46px] font-extrabold leading-none">{watermark}</span>
-          )}
-        </span>
+        <div className="relative flex min-w-0 flex-1 items-center gap-3">
+          {iconTile}
 
-        <div className="relative flex min-w-0 items-start gap-3">
-          {Icon ? (
-            <span
-              className={`flex shrink-0 items-center justify-center ${iconBox} ${palette.iconBg} ${palette.iconColor}`}
-            >
-              <Icon className={iconSize} strokeWidth={2} aria-hidden="true" />
-            </span>
-          ) : null}
-
-          <div className="flex min-w-0 flex-1 flex-col pt-1.5">
+          <div className="flex min-w-0 flex-1 flex-col justify-center">
             <p
-              className={`font-extrabold uppercase leading-tight tracking-[0.015em] text-[#0B2B52] ${labelSize}`}
+              className={`font-bold uppercase leading-tight tracking-[0.08em] text-slate-500 ${labelSize}`}
             >
               {label}
             </p>
             {caption ? (
-              <p className="mt-0 text-[11px] leading-tight text-[#718096] sm:text-[11.5px]">
-                {caption}
-              </p>
+              <p className="mt-0.5 text-[11px] leading-tight text-slate-400">{caption}</p>
             ) : null}
-
-            <div className="mt-auto flex min-w-0 items-end gap-2 pt-0.5">
+            <div className="mt-1.5 flex min-w-0 items-center gap-2">
               <div className="min-w-0">
-                {loading ? (
-                  <span className="block h-6 w-16 rounded-lg bt-skeleton" aria-hidden="true" />
-                ) : error ? (
-                  <>
-                    <span className="block text-[12px] font-semibold leading-tight text-[#C93A3F]">
-                      Unable to load
-                    </span>
-                    <span className="mt-0.5 block text-[10.5px] leading-tight text-[#8A98AB]">
-                      Open module
-                    </span>
-                  </>
-                ) : (
-                  <span
-                    className={`block whitespace-nowrap font-extrabold leading-none tracking-[-0.03em] text-[#0B2B52] ${
-                      VALUE_SIZE[layout] || VALUE_SIZE.resources
-                    }`}
-                  >
-                    {displayValue}
-                  </span>
-                )}
+                <MetricValue
+                  loading={loading}
+                  error={error}
+                  displayValue={displayValue}
+                  layout={layout}
+                />
               </div>
-
-              <DashboardSparkline
-                tone={tone}
-                variant={sparkVariant}
-                className={`mb-1 ml-auto shrink-0 xl:mx-auto ${sparkSize} ${sparkVisibility}`}
-              />
-
-              <span
-                className={`mb-0.5 ${arrowMargin} flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#E1E8F2] bg-white text-[#64748B] transition-colors group-hover:border-[#B9CEE8] group-hover:bg-[#F5F9FF] group-hover:text-[#1764E8]`}
-              >
-                <ChevronRight className="h-3.5 w-3.5" strokeWidth={2.2} aria-hidden="true" />
-              </span>
+              {statusPill}
             </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            <DashboardSparkline
+              tone={tone}
+              variant={sparkVariant}
+              className={`${sparkSize} ${sparkVisibility}`}
+            />
+            <CardChevron />
           </div>
         </div>
       </button>
@@ -317,131 +410,59 @@ export function DashboardMetricCard({
       title={error || undefined}
       className={cardClass}
     >
-      <span className={`absolute inset-x-0 top-0 h-[3px] ${palette.accent}`} aria-hidden="true" />
+      <CardChrome palette={palette} watermark={watermark} watermarkClass={watermarkClass} />
 
-      <span
-        className={`pointer-events-none absolute -right-1 -top-1 select-none opacity-90 ${resolvedWatermarkClass}`}
-        aria-hidden="true"
-      >
-        {Watermark ? (
-          <Watermark
-            className={compact ? 'h-[50px] w-[50px]' : 'h-[62px] w-[62px]'}
-            strokeWidth={1.15}
-          />
-        ) : (
-          <span
-            className={`block font-extrabold leading-none ${compact ? 'text-[46px]' : 'text-[58px]'}`}
-          >
-            {watermark}
-          </span>
-        )}
-      </span>
+      <div className="relative flex min-w-0 items-start gap-3">
+        {iconTile}
 
-      <div
-        className={`relative flex min-w-0 items-start ${
-          compact ? 'gap-3' : 'gap-3 sm:gap-4'
-        }`}
-      >
-        {Icon ? (
-          <span
-            className={`flex shrink-0 items-center justify-center ${iconBox} ${palette.iconBg} ${palette.iconColor}`}
-          >
-            <Icon className={iconSize} strokeWidth={2} aria-hidden="true" />
-          </span>
-        ) : null}
-
-        <div className={`min-w-0 ${compact ? 'pt-1.5' : 'pt-0.5 sm:pt-2.5'}`}>
+        <div className="min-w-0 pt-0.5">
           <p
-            className={`font-extrabold uppercase leading-tight tracking-[0.015em] text-[#0B2B52] ${labelSize}`}
+            className={`font-bold uppercase leading-tight tracking-[0.08em] text-slate-500 ${labelSize}`}
           >
             {label}
           </p>
-          {layout !== 'financial' && caption ? (
-            <p
-              className={`text-[#718096] ${
-                compact
-                  ? 'mt-0 text-[11px] leading-tight sm:text-[11.5px]'
-                  : 'mt-0.5 text-[11.5px] leading-snug sm:text-[12px]'
-              }`}
-            >
-              {caption}
-            </p>
+          {!isFinancial && caption ? (
+            <CardCaption caption={caption} attention={attention} className="mt-1.5" />
           ) : null}
         </div>
       </div>
 
       <div
-        className={`relative mt-auto flex min-w-0 items-end gap-2 ${bottomPadding}`}
+        className={`relative mt-auto flex min-w-0 items-end justify-between gap-2 ${bottomPadding}`}
       >
-        <div
-          className={`flex min-w-0 items-end gap-2 xl:gap-8 ${
-            compact ? 'pl-[56px] sm:pl-[68px]' : ''
-          }`}
-        >
+        <div className="flex min-w-0 items-end gap-2 xl:gap-3">
           <div className="min-w-0">
-            {loading ? (
-              <span
-                className={`block rounded-lg bt-skeleton ${
-                  compact ? 'h-6 w-16' : layout === 'financial' ? 'h-7 w-32' : 'h-8 w-20'
-                }`}
-                aria-hidden="true"
-              />
-            ) : error ? (
-              <>
-                <span className="block text-[12px] font-semibold leading-tight text-[#C93A3F]">
-                  Unable to load
-                </span>
-                <span className="mt-0.5 block text-[10.5px] leading-tight text-[#8A98AB]">
-                  Open module
-                </span>
-              </>
-            ) : (
-              <>
-                <span
-                  className={`block whitespace-nowrap font-extrabold leading-none tracking-[-0.03em] text-[#0B2B52] ${
-                    VALUE_SIZE[layout] || VALUE_SIZE.operations
-                  }`}
-                >
-                  {displayValue}
-                </span>
-                {layout === 'financial' && caption ? (
-                  <span className="mt-1 block text-[11.5px] leading-tight text-[#718096] sm:text-[12px]">
-                    {caption}
-                  </span>
-                ) : null}
-              </>
-            )}
+            <MetricValue
+              loading={loading}
+              error={error}
+              displayValue={displayValue}
+              layout={layout}
+            />
+            {isFinancial && caption ? (
+              <span className="mt-1 block text-[11.5px] leading-tight text-slate-400 sm:text-[12px]">
+                {caption}
+              </span>
+            ) : null}
           </div>
-
-          {status && !loading && !error ? (
-            <span
-              className={`mb-1 inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-[12px] font-bold ${palette.pillBg} ${palette.pillText}`}
-            >
-              <span className={`h-[7px] w-[7px] rounded-full ${palette.dot}`} aria-hidden="true" />
-              {status}
-            </span>
-          ) : null}
+          {statusPill}
         </div>
 
-        <DashboardSparkline
-          tone={tone}
-          variant={sparkVariant}
-          className={`mb-1 ml-auto shrink-0 xl:mx-auto ${sparkSize} ${sparkVisibility}`}
-        />
-
-        <span
-          className={`mb-0.5 ${arrowMargin} flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#E1E8F2] bg-white text-[#64748B] transition-colors group-hover:border-[#B9CEE8] group-hover:bg-[#F5F9FF] group-hover:text-[#1764E8]`}
-        >
-          <ChevronRight className="h-3.5 w-3.5" strokeWidth={2.2} aria-hidden="true" />
-        </span>
+        <div className="flex shrink-0 items-center gap-2">
+          <DashboardSparkline
+            tone={tone}
+            variant={sparkVariant}
+            className={`${sparkSize} ${sparkVisibility}`}
+          />
+          <CardChevron />
+        </div>
       </div>
     </button>
   );
 }
 
 /**
- * A full-width Dashboard section: pale amber icon chip, uppercase title,
- * one-line explanation and a right-aligned destination.
+ * A full-width Dashboard section: subtly tinted glass surface, compact icon
+ * chip, uppercase title, one-line explanation and a right-aligned destination.
  */
 export function DashboardSection({
   title,
@@ -450,28 +471,28 @@ export function DashboardSection({
   actionLabel,
   onAction,
   children,
-  bodyClassName = 'px-4 pb-4 sm:px-5',
+  bodyClassName = '',
   className = '',
+  style,
 }) {
   return (
     <section
-      className={`overflow-hidden rounded-[18px] border border-[#E4ECF7] bg-white shadow-[0_2px_18px_rgba(16,43,76,0.045)] ${className}`}
+      style={style}
+      className={`rounded-2xl border border-slate-200/80 bg-white/70 p-5 shadow-[0_1px_3px_rgba(15,23,42,0.03)] backdrop-blur-sm sm:p-6 ${className}`}
     >
-      <header className="flex flex-col gap-2.5 px-4 pb-3.5 pt-4 sm:flex-row sm:items-start sm:justify-between sm:py-2.5 sm:pl-3 sm:pr-5">
-        <div className="flex min-w-0 items-start gap-3 sm:gap-5">
+      <header className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
+        <div className="flex min-w-0 items-start gap-3">
           {Icon ? (
-            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[12px] bg-[#FFF4DD] text-[#D98900] sm:h-14 sm:w-14 sm:rounded-[14px]">
-              <Icon className="h-5 w-5 sm:h-6 sm:w-6" strokeWidth={2.1} aria-hidden="true" />
+            <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#EEF2FF] text-[#4F46E5] ring-1 ring-inset ring-[#4F46E5]/10">
+              <Icon className="h-[18px] w-[18px]" strokeWidth={2.1} aria-hidden="true" />
             </span>
           ) : null}
-          <div className="min-w-0 sm:pt-2.5">
-            <h2 className="text-[19px] font-extrabold uppercase leading-tight tracking-[0.01em] text-[#0B2B52] sm:text-[22px]">
+          <div className="min-w-0">
+            <h2 className="text-[16px] font-extrabold uppercase leading-tight tracking-[0.06em] text-slate-900 sm:text-[17px]">
               {title}
             </h2>
             {subtitle ? (
-              <p className="mt-0.5 text-[12.5px] leading-snug text-[#6B7C93] sm:text-[13.5px]">
-                {subtitle}
-              </p>
+              <p className="mt-1 text-[12.5px] leading-snug text-slate-500">{subtitle}</p>
             ) : null}
           </div>
         </div>
@@ -480,19 +501,19 @@ export function DashboardSection({
           <button
             type="button"
             onClick={onAction}
-            className="group inline-flex shrink-0 items-center gap-1.5 self-start rounded-md text-[12.5px] font-semibold text-[#0B2B52] transition-colors hover:text-[#1764E8] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1764E8]/30 sm:mt-1.5 sm:text-[13.5px]"
+            className="group -mr-1 inline-flex shrink-0 items-center gap-1.5 self-start rounded-lg px-2 py-1 text-[12.5px] font-semibold text-slate-600 transition-colors hover:bg-slate-100/80 hover:text-[#4F46E5] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#4F46E5]/30 sm:text-[13px]"
           >
             {actionLabel}
             <ArrowRight
-              className="h-4 w-4 transition-transform group-hover:translate-x-0.5"
-              strokeWidth={2}
+              className="h-3.5 w-3.5 transition-transform duration-150 group-hover:translate-x-1"
+              strokeWidth={2.1}
               aria-hidden="true"
             />
           </button>
         ) : null}
       </header>
 
-      <div className={bodyClassName}>{children}</div>
+      <div className={bodyClassName ? `mt-4 ${bodyClassName}` : 'mt-4'}>{children}</div>
     </section>
   );
 }
@@ -511,22 +532,27 @@ export function DashboardHero({
   onRefresh,
   refreshing = false,
 }) {
-  const liveDot =
-    liveTone === 'danger'
-      ? 'bg-[#E5484D]'
-      : liveTone === 'amber'
-        ? 'bg-[#F5A000]'
-        : 'bg-emerald-500';
+  const liveStyles = {
+    emerald: { dot: 'bg-emerald-500', ping: 'bg-emerald-400' },
+    amber: { dot: 'bg-amber-500', ping: 'bg-amber-400' },
+    danger: { dot: 'bg-rose-500', ping: 'bg-rose-400' },
+  };
+  const live = liveStyles[liveTone] || liveStyles.emerald;
+  const glassPill =
+    'inline-flex h-9 items-center gap-2 rounded-full border border-slate-200/80 bg-white/80 px-3.5 text-[12.5px] font-semibold text-slate-600 shadow-[0_1px_2px_rgba(15,23,42,0.04)] backdrop-blur-sm';
 
   return (
     <section
       aria-labelledby="dashboard-hero-title"
-      className="relative -mx-4 -mt-4 min-h-[214px] overflow-hidden bg-[#F7FBFF] px-4 py-5 sm:-mx-6 sm:px-6 lg:-mx-8 lg:-mt-5 lg:min-h-[207px] lg:px-10 lg:pb-6"
+      className="bt-dash-reveal relative w-full overflow-hidden"
     >
-      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_20%_0%,#FFFFFF_0%,#F5FAFF_48%,#EAF4FF_100%)]" />
+      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_18%_0%,rgba(255,255,255,0.95)_0%,rgba(238,242,246,0.55)_46%,rgba(238,242,246,0)_78%)]" />
+      <div className="pointer-events-none absolute right-[8%] top-1/2 hidden h-[220px] w-[520px] -translate-y-1/2 rounded-full bg-[radial-gradient(closest-side,rgba(79,70,229,0.10),rgba(255,255,255,0))] blur-2xl xl:block" />
 
       {/* Desktop artwork: right-anchored, width capped so the truck stays clear
-          of the heading column while the bridge and skyline reach the edge. */}
+          of the heading column while the bridge and skyline reach the edge.
+          The linear mask and multiply blend dissolve the image rectangle into
+          the slate canvas. */}
       <div className="pointer-events-none absolute inset-0 hidden xl:block">
         <img
           src="/assets/bihar-transport-operations-hero.webp"
@@ -537,11 +563,11 @@ export function DashboardHero({
           aria-hidden="true"
           loading="eager"
           decoding="async"
-          className="absolute bottom-0 right-0 h-auto w-[min(1166px,calc(100%_-_610px))] max-w-none"
+          className="absolute bottom-0 right-0 h-auto w-[min(1166px,calc(100%_-_600px))] max-w-none select-none opacity-95 mix-blend-multiply [mask-image:linear-gradient(to_right,transparent_0%,black_22%,black_95%,transparent_100%),linear-gradient(to_bottom,transparent_0%,black_20%,black_86%,transparent_100%)] [mask-composite:intersect] [-webkit-mask-image:linear-gradient(to_right,transparent_0%,black_22%,black_95%,transparent_100%),linear-gradient(to_bottom,transparent_0%,black_20%,black_86%,transparent_100%)] [-webkit-mask-composite:source-in]"
         />
       </div>
 
-      {/* Tablet / mobile: softly cropped artwork behind a readable scrim. */}
+      {/* Tablet / mobile: softly cropped artwork behind a matching canvas scrim. */}
       <div className="pointer-events-none absolute inset-0 xl:hidden">
         <img
           src="/assets/bihar-transport-operations-hero.webp"
@@ -550,67 +576,77 @@ export function DashboardHero({
           aria-hidden="true"
           loading="eager"
           decoding="async"
-          className="h-full w-full object-cover object-[72%_55%] opacity-20"
+          className="h-full w-full object-cover object-[72%_55%] opacity-20 mix-blend-multiply [mask-image:linear-gradient(to_right,transparent_0%,black_25%,black_82%,transparent_100%),linear-gradient(to_bottom,transparent_0%,black_18%,black_88%,transparent_100%)] [mask-composite:intersect] [-webkit-mask-image:linear-gradient(to_right,transparent_0%,black_25%,black_82%,transparent_100%),linear-gradient(to_bottom,transparent_0%,black_18%,black_88%,transparent_100%)] [-webkit-mask-composite:source-in]"
         />
-        <div className="absolute inset-0 bg-gradient-to-r from-[#F8FBFF] via-[#F8FBFF]/94 to-[#F8FBFF]/55" />
+        <div className="absolute inset-0 bg-gradient-to-r from-[#EEF2F6] via-[#EEF2F6]/80 to-[#EEF2F6]/30" />
       </div>
 
-      <div className="pointer-events-none absolute inset-y-0 left-0 hidden w-[640px] max-w-[60%] bg-gradient-to-r from-[#F8FBFF] via-[#F8FBFF]/80 to-transparent xl:block" />
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-[#F7FAFE] to-transparent" />
+      <div className="pointer-events-none absolute inset-y-0 left-0 hidden w-[560px] max-w-[55%] bg-gradient-to-r from-[#EEF2F6] via-[#EEF2F6]/70 to-transparent xl:block" />
 
-      <div className="relative z-10 flex min-h-[174px] flex-col justify-between gap-3 lg:min-h-[162px]">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div className="min-w-0">
-            <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-[#2F6FE4]">
-              OPERATIONS CONSOLE
-            </p>
-            <h1
-              id="dashboard-hero-title"
-              className="mt-1 text-[40px] font-extrabold leading-[1.02] tracking-[-0.04em] text-[#0B2B52] sm:text-[46px] xl:text-[52px]"
+      <div className="relative z-10 mx-auto w-full max-w-[1680px] px-4 pb-5 pt-4 sm:px-6 sm:pb-6 sm:pt-5 lg:px-8 lg:pb-5 lg:pt-5">
+        <div className="flex flex-col gap-4">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div className="min-w-0">
+              <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#4F46E5]">
+                OPERATIONS CONSOLE
+              </p>
+              <h1
+                id="dashboard-hero-title"
+                className="mt-1.5 text-3xl font-extrabold tracking-tight text-slate-900"
+              >
+                Dashboard
+              </h1>
+              <p className="mt-1.5 max-w-[600px] text-[13.5px] leading-snug text-slate-600 sm:text-[14.5px]">
+                Live operational and financial overview for {dateLabel}.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={onViewReports}
+              className="group inline-flex h-10 shrink-0 items-center gap-2 self-start rounded-xl bg-slate-900 px-4 text-[13px] font-semibold text-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#4F46E5] hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-[#4F46E5]/40 focus-visible:ring-offset-2 sm:mt-1"
             >
-              Dashboard
-            </h1>
-            <p className="mt-1.5 max-w-[620px] text-[14px] leading-snug text-[#44546A] sm:text-[16px] xl:text-[17px]">
-              Live operational and financial overview for {dateLabel}.
-            </p>
+              <span className="flex h-4 w-4 items-end gap-[2px]" aria-hidden="true">
+                <span className="h-[7px] w-[3px] rounded-[1px] bg-white/90" />
+                <span className="h-[11px] w-[3px] rounded-[1px] bg-white/90" />
+                <span className="h-[15px] w-[3px] rounded-[1px] bg-white/90" />
+              </span>
+              View Reports
+              <ChevronRight
+                className="h-4 w-4 text-white/70 transition-transform duration-200 group-hover:translate-x-0.5"
+                strokeWidth={2.1}
+                aria-hidden="true"
+              />
+            </button>
           </div>
 
-          <button
-            type="button"
-            onClick={onViewReports}
-            className="inline-flex h-9 shrink-0 items-center gap-2 self-start rounded-[10px] border border-[#E1E8F2] bg-white/95 px-3.5 text-[13px] font-semibold text-[#0B2B52] shadow-[0_2px_8px_rgba(16,43,76,0.05)] transition-colors hover:border-[#C7D6E8] hover:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1764E8]/30 sm:mt-1 sm:gap-2.5 sm:px-5"
-          >
-            <span className="flex h-4 w-4 items-end gap-[2px]" aria-hidden="true">
-              <span className="h-[7px] w-[3px] rounded-[1px] bg-[#1764E8]" />
-              <span className="h-[11px] w-[3px] rounded-[1px] bg-[#1764E8]" />
-              <span className="h-[15px] w-[3px] rounded-[1px] bg-[#1764E8]" />
+          <div className="flex flex-wrap items-center gap-2">
+            <span className={`${glassPill} text-slate-700`}>
+              <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
+                <span
+                  className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-75 ${live.ping}`}
+                />
+                <span className={`relative inline-flex h-2 w-2 rounded-full ${live.dot}`} />
+              </span>
+              {liveLabel}
             </span>
-            View Reports
-            <ChevronRight className="h-3.5 w-3.5 text-[#64748B]" strokeWidth={2.1} aria-hidden="true" />
-          </button>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex h-9 items-center gap-2 rounded-full border border-[#E1E9F3] bg-white/95 px-3.5 text-[12.5px] font-semibold text-[#33465F] shadow-[0_1px_3px_rgba(16,43,76,0.04)]">
-            <span className={`h-[8px] w-[8px] rounded-full ${liveDot}`} aria-hidden="true" />
-            {liveLabel}
-          </span>
+            <span className={glassPill}>
+              <CalendarIcon />
+              {dateChip}
+            </span>
 
-          <span className="inline-flex h-9 items-center gap-2 rounded-full border border-[#E1E9F3] bg-white/95 px-3.5 text-[12.5px] font-semibold text-[#33465F] shadow-[0_1px_3px_rgba(16,43,76,0.04)]">
-            <CalendarIcon />
-            {dateChip}
-          </span>
-
-          <button
-            type="button"
-            onClick={onRefresh}
-            aria-label="Refresh dashboard data"
-            title="Refresh dashboard data"
-            className="inline-flex h-9 items-center gap-2 rounded-full border border-[#E1E9F3] bg-white/95 px-3.5 text-[12.5px] font-semibold text-[#33465F] shadow-[0_1px_3px_rgba(16,43,76,0.04)] transition-colors hover:border-[#C7D6E8] hover:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1764E8]/30"
-          >
-            {refreshing ? <RefreshIcon /> : <ClockIcon />}
-            {refreshing ? 'Refreshing…' : lastUpdatedLabel}
-          </button>
+            <button
+              type="button"
+              onClick={onRefresh}
+              aria-label="Refresh dashboard data"
+              title="Refresh dashboard data"
+              className={`${glassPill} transition-all duration-150 hover:-translate-y-0.5 hover:border-slate-300 hover:bg-white hover:text-slate-900 hover:shadow-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-[#4F46E5]/30`}
+            >
+              {refreshing ? <RefreshIcon /> : <ClockIcon />}
+              {refreshing ? 'Refreshing…' : lastUpdatedLabel}
+            </button>
+          </div>
         </div>
       </div>
     </section>
@@ -621,7 +657,7 @@ export function DashboardHero({
    another module's icon component into the page. */
 function CalendarIcon() {
   return (
-    <svg className="h-[15px] w-[15px] text-[#64748B]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+    <svg className="h-[15px] w-[15px] text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
       <rect x="3" y="5" width="18" height="16" rx="3" strokeWidth="1.8" />
       <path d="M8 3v4M16 3v4M3 10h18" strokeWidth="1.8" strokeLinecap="round" />
     </svg>
@@ -630,7 +666,7 @@ function CalendarIcon() {
 
 function ClockIcon() {
   return (
-    <svg className="h-[15px] w-[15px] text-[#64748B]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+    <svg className="h-[15px] w-[15px] text-slate-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
       <circle cx="12" cy="12" r="9" strokeWidth="1.8" />
       <path d="M12 7v5l3 2" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
@@ -639,7 +675,7 @@ function ClockIcon() {
 
 function RefreshIcon() {
   return (
-    <svg className="h-[15px] w-[15px] animate-spin text-[#1764E8]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+    <svg className="h-[15px] w-[15px] animate-spin text-[#4F46E5]" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
       <path d="M20 11a8 8 0 1 0-2.3 6.1" strokeWidth="1.9" strokeLinecap="round" />
       <path d="M20 5v6h-6" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
     </svg>

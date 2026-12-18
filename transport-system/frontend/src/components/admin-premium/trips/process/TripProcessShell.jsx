@@ -16,7 +16,7 @@
 
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowLeft, CheckCircle2, Circle, Loader2, Lock } from 'lucide-react';
+import { ArrowLeft, Check, CheckCircle2, Circle, Loader2, Lock } from 'lucide-react';
 
 import { buildRail, processMeta, STAGE_STATE } from './tripProcessModel';
 
@@ -121,7 +121,7 @@ export default function TripProcessShell({
           Every node is a link to ITS OWN workspace. Nothing here points at a
           generic trip page, and a future stage opens its own (not started)
           view rather than bouncing the operator back. */}
-      <nav aria-label="Trip process" className="overflow-x-auto">
+      <nav aria-label="Trip process" className="overflow-x-auto py-2.5 px-1 -my-2.5">
         <ol className="flex min-w-max items-center gap-1 rounded-lg border border-border bg-white px-3 py-2">
           {rail.map((node, i) => {
             const isLast = i === rail.length - 1;
@@ -137,12 +137,12 @@ export default function TripProcessShell({
                   aria-current={node.isSelected ? 'page' : undefined}
                   title={node.requirement || node.title}
                   className={cx(
-                    'flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11.5px] font-semibold transition',
+                    'flex items-center gap-1 px-2.5 py-1.5 text-[11.5px] font-semibold transition',
                     node.isSelected
-                      ? 'bg-amber-600 text-white'
+                      ? 'border-2 border-indigo-600 bg-indigo-50/80 text-indigo-700 shadow-xs rounded-full'
                       : node.state === STAGE_STATE.DONE
-                        ? 'text-emerald-700 hover:bg-emerald-50'
-                        : 'text-muted hover:bg-slate-50',
+                        ? 'rounded-lg text-emerald-700 hover:bg-emerald-50'
+                        : 'rounded-lg text-muted hover:bg-slate-50',
                   )}
                 >
                   <Icon size={11} aria-hidden="true" />

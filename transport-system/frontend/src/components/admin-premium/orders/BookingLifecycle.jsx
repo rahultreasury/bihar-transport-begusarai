@@ -18,6 +18,7 @@
 
 import React from 'react';
 import { Check, CircleDot, X, Circle, ArrowRight } from 'lucide-react';
+import { lifecycleStageTooltip } from '../trips/process/tripProcessModel';
 import { BRAND } from './orderUi';
 
 /**
@@ -90,7 +91,7 @@ export default function BookingLifecycle({
       case 'DISPATCH':
         return { kind: 'trip_tab', tab: 'dispatch' };
       case 'TRANSIT':
-        return { kind: 'trip_tab', tab: 'tracking' };
+        return { kind: 'trip_tab', tab: 'transit' };
       case 'DELIVERY':
         return { kind: 'trip_tab', tab: 'delivery' };
       case 'POD':
@@ -126,10 +127,7 @@ export default function BookingLifecycle({
    * The tooltip a future stage shows on hover: what it is, and what must be
    * true before it can begin. It explains the rail rather than just muting it.
    */
-  const hintFor = (stage) =>
-    stage.requirement
-      ? `${stage.label}\nRequired before starting: ${stage.requirement}`
-      : stage.label;
+  const hintFor = (stage) => lifecycleStageTooltip(stage);
 
   return (
     <div

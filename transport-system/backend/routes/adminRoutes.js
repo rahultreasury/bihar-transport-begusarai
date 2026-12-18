@@ -13,37 +13,63 @@ const VehicleOwnerService = require('../services/VehicleOwnerService');
 const CanonicalFinancialService = require('../services/CanonicalFinancialService');
 const TripVehicleAssignmentService = require('../services/TripVehicleAssignmentService');
 const TripProvisioningService = require('../services/TripProvisioningService');
+const { InTransitMonitorService } = require('../services/InTransitMonitorService');
+const { OPERATIONAL_TRIP_STATUSES } = require('../utils/operationalTripStatus');
 
 const bookingService = new BookingService();
+const inTransitMonitorService = new InTransitMonitorService();
 const bookingAssignmentService = new BookingAssignmentService();
 const bookingController = createBookingController();
 const vehicleOwnerService = new VehicleOwnerService();
 
-const ACTIVE_TRIP_STATUSES = ['PENDING', 'ASSIGNED', 'WAITING_FOR_VEHICLE', 'VEHICLE_HIRED', 'WAITING_FOR_LOADING', 'LOADING', 'TO_LOADING_POINT', 'AT_LOADING_POINT', 'LOADED', 'DISPATCHED', 'IN_TRANSIT', 'ARRIVED_AT_DESTINATION', 'DELIVERED', 'POD_SUBMITTED', 'POD_VERIFIED'];
+// Active trip statuses - using OPERATIONAL_TRIP_STATUSES from operationalTripStatus utility
+// Only these statuses represent trips that actually engage vehicle/driver resources
+const ACTIVE_TRIP_STATUSES = OPERATIONAL_TRIP_STATUSES;
+
+// Helper: vehicles that are NOT inactive (covers null/empty status + legacy is_available:false)
+const nonInactiveVehicleStatusWhere = {
+  OR: [
+    { current_status: { not: 'inactive' } },
+    { current_status: null },
+  ],
+};
+
+// Helper: exclude legacy null/empty status + is_available:false patterns (claimed by INACTIVE bucket)
+const excludeInactiveVehiclePatterns = {
+  NOT: {
+    OR: [
+      { current_status: null, is_available: false },
+      { current_status: '', is_available: false },
+    ],
+  },
+};
 
 const VEHICLE_STATUS_FILTERS = {
   available: {
-    OR: [
-      { current_status: 'available' },
-      { current_status: null, is_available: true },
-      { current_status: '', is_available: true },
-    ],
     AND: [
+      nonInactiveVehicleStatusWhere,
+      excludeInactiveVehiclePatterns,
       {
         trips: {
           none: {
-            status: { notIn: ['COMPLETED', 'CANCELLED'] },
+            status: { in: ACTIVE_TRIP_STATUSES },
           },
         },
       },
     ],
   },
   on_trip: {
-    trips: {
-      some: {
-        status: { notIn: ['COMPLETED', 'CANCELLED'] },
+    AND: [
+      nonInactiveVehicleStatusWhere,
+      excludeInactiveVehiclePatterns,
+      {
+        trips: {
+          some: {
+            status: { in: ACTIVE_TRIP_STATUSES },
+          },
+        },
       },
-    },
+    ],
   },
   assigned: { current_status: 'assigned' },
   inactive: {
@@ -58,11 +84,17 @@ const VEHICLE_STATUS_FILTERS = {
 const getVehicleStatusWhere = (status) => {
   if (status === 'on_trip') {
     return {
-      trips: {
-        some: {
-          status: { notIn: ['COMPLETED', 'CANCELLED'] },
+      AND: [
+        nonInactiveVehicleStatusWhere,
+        excludeInactiveVehiclePatterns,
+        {
+          trips: {
+            some: {
+              status: { in: ACTIVE_TRIP_STATUSES },
+            },
+          },
         },
-      },
+      ],
     };
   }
   return VEHICLE_STATUS_FILTERS[status] || null;
@@ -72,29 +104,46 @@ const getVehicleStatusWhere = (status) => {
  * Clean Prisma filters for the Vehicles & Fleet availability view.
  *
  * availableWithDriverWhere — vehicles that are active (available status with
- * no active trip) AND have an assigned driver AND that driver is active (not
- * on_trip / INACTIVE). Only these count as "Available / Ready for dispatch".
+ * no active trip) AND have an assigned driver on EITHER side of the relation
+ * (vehicle.driver_id OR driver.current_vehicle_id) AND that driver is active
+ * (not on_trip / inactive). Only these count as "Available / Ready for dispatch".
  *
- * needsDriverWhere — active vehicles with NO assigned driver (driver_id is
- * null). Only these count as "Need Driver".
+ * needsDriverWhere — active vehicles with NO valid assigned driver
+ * (driver_id is null OR driver.current_vehicle_id is null OR driver record missing
+ * OR driver inactive/on_trip). Only these count as "Need Driver".
  *
  * Both are composable on top of the same available-status base so the two
  * buckets are mutually exclusive: a vehicle either has an active driver
- * (Available) or none (Need Driver); vehicles with a driver_id set but an
- * inactive/absent driver record fall into neither bucket and appear under
- * "All" only.
+ * (Available) or doesn't (Need Driver); vehicles with a driver_id set but an
+ * inactive/absent driver record fall into Need Driver.
  */
 const availableWithDriverWhere = (vehicleStatusWhere) => ({
   AND: [
     vehicleStatusWhere,
-    { driver_id: { not: null } },
+    // Check BOTH sides of the relation
+    {
+      OR: [
+        { driver_id: { not: null } },
+        { driver: { current_vehicle_id: { not: null } } },
+      ],
+    },
     { driver: { isNot: null } },
-    { driver: { status: { notIn: ['on_trip', 'INACTIVE'] } } },
+    { driver: { status: { notIn: ['on_trip', 'inactive'] } } },
   ],
 });
 
 const needsDriverWhere = (vehicleStatusWhere) => ({
-  AND: [vehicleStatusWhere, { driver_id: null }],
+  AND: [
+    vehicleStatusWhere,
+    {
+      OR: [
+        { driver_id: null },
+        { driver: { current_vehicle_id: null } },
+        { driver: { is: null } },
+        { driver: { status: { in: ['on_trip', 'inactive'] } } },
+      ],
+    },
+  ],
 });
 
 const getDocumentStatusWhere = (documentStatus) => {
@@ -340,6 +389,45 @@ const mapDomainErrorToHttp = (err, res) => {
 // @route   GET /api/admin/dashboard
 // @desc    Get admin dashboard stats
 // @access  Private (Admin)
+/**
+ * GET /api/admin/trips/in-transit
+ * ---------------------------------------------------------------------------
+ * Vehicles in Transit fleet monitor. Reads DISPATCHED + IN_TRANSIT trips with
+ * their real Booking/Client/User/Vehicle/Driver/EWayBill data and returns the
+ * fleet summary, filtered/paginated trips, dynamic route list, urgency-sorted
+ * attention queue and real-coordinate map data.
+ *
+ * Query: search, route, expectedDate (YYYY-MM-DD), status
+ *        (all | in_transit | expected_today | delayed), location
+ *        (live | unavailable), page, limit.
+ */
+router.get('/trips/in-transit', protect, adminOnly, async (req, res) => {
+  try {
+    const data = await inTransitMonitorService.getMonitor(req.query || {});
+    return res.json({ success: true, ...data });
+  } catch (error) {
+    if (error instanceof ValidationError) {
+      return res.status(400).json({ success: false, message: error.message });
+    }
+    console.error(
+      'In-transit fleet monitor error:',
+      error.code || error.name,
+      error.message
+    );
+    if (isDatabaseConnectionError(error)) {
+      return res.status(503).json({
+        success: false,
+        message: 'Database temporarily unavailable. Please try again shortly.',
+        errorCode: 'SERVICE_UNAVAILABLE',
+      });
+    }
+    return res.status(500).json({
+      success: false,
+      message: 'Could not load in-transit fleet data',
+    });
+  }
+});
+
 router.get('/dashboard', protect, async (req, res) => {
   try {
     if (req.user.role !== 'admin' && req.user.role !== 'super_admin') {
@@ -348,6 +436,82 @@ router.get('/dashboard', protect, async (req, res) => {
         message: 'Access denied'
       });
     }
+
+    // Unified availability logic shared with /vehicles/stats and /drivers/stats.
+    // A vehicle is Available when: not inactive, no active trip, has driver assigned
+    // (on either side of relation), and that driver is not on_trip/inactive.
+    // A driver is Available when: not inactive, no active trip, has vehicle assigned
+    // (on either side of relation).
+    const activeTripWhere = {
+      trips: { some: { status: { in: ACTIVE_TRIP_STATUSES } } },
+    };
+
+    // Non-inactive status includes null/empty status rows so every record
+    // lands in exactly one bucket (mutually exclusive, exhaustive).
+    const nonInactiveVehicleStatusWhere = {
+      OR: [
+        { current_status: { not: 'inactive' } },
+        { current_status: null },
+      ],
+    };
+    const nonInactiveDriverStatusWhere = {
+      OR: [
+        { status: { not: 'inactive' } },
+        { status: null },
+      ],
+    };
+
+    // Exclude legacy null/empty status + is_available:false patterns already
+    // claimed by the INACTIVE bucket, to keep buckets mutually exclusive.
+    const excludeInactiveVehiclePatterns = {
+      NOT: {
+        OR: [
+          { current_status: null, is_available: false },
+          { current_status: '', is_available: false },
+        ],
+      },
+    };
+    const excludeInactiveDriverPatterns = {
+      NOT: {
+        OR: [
+          { status: null, is_available: false },
+        ],
+      },
+    };
+
+    const availableVehicleWhere = {
+      AND: [
+        nonInactiveVehicleStatusWhere,
+        excludeInactiveVehiclePatterns,
+        { trips: { none: { status: { in: ACTIVE_TRIP_STATUSES } } } },
+        // Check BOTH sides of the relation
+        {
+          OR: [
+            { driver_id: { not: null } },
+            { driver: { current_vehicle_id: { not: null } } },
+          ],
+        },
+        { driver: { isNot: null } },
+        { driver: { status: { notIn: ['on_trip', 'inactive'] } } },
+      ],
+    };
+
+    const availableDriverWhere = {
+      AND: [
+        nonInactiveDriverStatusWhere,
+        excludeInactiveDriverPatterns,
+        { trips: { none: { status: { in: ACTIVE_TRIP_STATUSES } } } },
+        // Check BOTH sides of the relation
+        {
+          OR: [
+            { current_vehicle_id: { not: null } },
+            { currentVehicle: { isNot: null } },
+          ],
+        },
+        { currentVehicle: { isNot: null } },
+        { currentVehicle: { current_status: { notIn: ['inactive'] } } },
+      ],
+    };
 
     // Execute all dashboard queries in parallel with fault tolerance.
     // One failing query (e.g. financials) must not crash the entire /admin response.
@@ -361,7 +525,9 @@ router.get('/dashboard', protect, async (req, res) => {
       completedDeliveriesRes,
       canonicalFinancialsRes,
       recentBookingsRes,
-      availableDriversRes,
+      availableDriversListRes,
+      availableVehiclesCountRes,
+      availableDriversCountRes,
     ] = await Promise.allSettled([
       prisma.user.count({ where: { role: 'customer' } }),
       prisma.driver.count(),
@@ -381,6 +547,8 @@ router.get('/dashboard', protect, async (req, res) => {
         take: 10,
         include: { user: { select: { first_name: true, last_name: true, phone: true } } },
       }),
+      prisma.transportVehicle.count({ where: availableVehicleWhere }),
+      prisma.driver.count({ where: availableDriverWhere }),
     ]);
 
     function getVal(result, fallback = 0) {
@@ -394,6 +562,8 @@ router.get('/dashboard', protect, async (req, res) => {
     const pendingBookings = getVal(pendingBookingsRes);
     const activeDeliveries = getVal(activeDeliveriesRes);
     const completedDeliveries = getVal(completedDeliveriesRes);
+    const availableVehicles = getVal(availableVehiclesCountRes);
+    const availableDrivers = getVal(availableDriversCountRes);
 
     // Financial metrics — safe coercion with 0 fallback.
     let cf = canonicalFinancialsRes.status === 'fulfilled' ? canonicalFinancialsRes.value : {};
@@ -427,9 +597,9 @@ router.get('/dashboard', protect, async (req, res) => {
       phone: b.user?.phone ?? null,
     }));
 
-    // Available drivers — safe fallback to empty array.
-    const availableDriversRaw = availableDriversRes.status === 'fulfilled' ? availableDriversRes.value : [];
-    const availableDrivers = availableDriversRaw.map((d) => ({
+    // Available drivers list — safe fallback to empty array.
+    const availableDriversListRaw = availableDriversListRes.status === 'fulfilled' ? availableDriversListRes.value : [];
+    const availableDriversList = availableDriversListRaw.map((d) => ({
       driver_id: d.driver_id,
       user_id: d.user_id,
       license_number: d.license_number,
@@ -457,6 +627,8 @@ router.get('/dashboard', protect, async (req, res) => {
           pendingBookings,
           activeDeliveries,
           completedDeliveries,
+          availableVehicles,
+          availableDrivers,
           // Canonical financial metrics (single source of truth)
           totalFreight,
           totalRevenue,
@@ -470,7 +642,7 @@ router.get('/dashboard', protect, async (req, res) => {
           totalSettlements,
         },
         recentBookings,
-        availableDrivers,
+        availableDriversList,
       },
     });
   } catch (error) {
@@ -577,17 +749,85 @@ router.get('/vehicles/stats', protect, async (req, res) => {
       return res.status(403).json({ success: false, message: 'Access denied' });
     }
 
-    // Count by the canonical vehicle status. Backward-compat: legacy
-    // "assigned" is treated as "on_trip", and nullable legacy rows are
-    // classified using is_available when current_status is absent.
+    // Active trip definition: only trips in OPERATIONAL_TRIP_STATUSES count as blocking availability
+    // COMPLETED, CANCELLED, CLOSED, SETTLED are terminal and do NOT block
+    const activeTripWhere = {
+      trips: { some: { status: { in: ACTIVE_TRIP_STATUSES } } },
+    };
+
+    // Mutually exclusive, exhaustive buckets so that
+    // TOTAL = AVAILABLE + ON_TRIP + NEED_DRIVER + INACTIVE with zero missing.
+    // Priority: INACTIVE > ON_TRIP > AVAILABLE > NEED_DRIVER.
+    //
+    // NOTE: { current_status: { not: 'inactive' } } excludes NULL rows in SQL,
+    // so we use an OR clause to include null current_status rows explicitly.
+    const nonInactiveStatusWhere = {
+      OR: [
+        { current_status: { not: 'inactive' } },
+        { current_status: null },
+      ],
+    };
+
+    // Exclude null/empty status + is_available:false patterns already claimed
+    // by the INACTIVE bucket, to keep buckets mutually exclusive.
+    const excludeInactivePatterns = {
+      NOT: {
+        OR: [
+          { current_status: null, is_available: false },
+          { current_status: '', is_available: false },
+        ],
+      },
+    };
+
+    const inactiveWhere = {
+      OR: [
+        { current_status: 'inactive' },
+        { current_status: null, is_available: false },
+        { current_status: '', is_available: false },
+      ],
+    };
+    const onTripWhere = {
+      AND: [nonInactiveStatusWhere, excludeInactivePatterns, activeTripWhere],
+    };
+    const availableWhere = {
+      AND: [
+        nonInactiveStatusWhere,
+        excludeInactivePatterns,
+        { trips: { none: { status: { in: ACTIVE_TRIP_STATUSES } } } },
+        // Check BOTH sides of the relation: vehicle.driver_id OR driver.current_vehicle_id
+        {
+          OR: [
+            { driver_id: { not: null } },
+            { driver: { current_vehicle_id: { not: null } } },
+          ],
+        },
+        // Driver must exist, not be inactive, and not on active trip
+        { driver: { isNot: null } },
+        { driver: { status: { notIn: ['on_trip', 'inactive'] } } },
+      ],
+    };
+    const needDriverWhere = {
+      AND: [
+        nonInactiveStatusWhere,
+        excludeInactivePatterns,
+        { trips: { none: { status: { in: ACTIVE_TRIP_STATUSES } } } },
+        {
+          OR: [
+            { driver_id: null },
+            { driver: { is: null } },
+            { driver: { current_vehicle_id: null } },
+            { driver: { status: { in: ['on_trip', 'inactive'] } } },
+          ],
+        },
+      ],
+    };
+
     const [total, available, onTrip, needDriver, inactive] = await Promise.all([
       prisma.transportVehicle.count(),
-      prisma.transportVehicle.count({
-        where: availableWithDriverWhere(getVehicleStatusWhere('available')),
-      }),
-      prisma.transportVehicle.count({ where: getVehicleStatusWhere('on_trip') }),
-      prisma.transportVehicle.count({ where: needsDriverWhere(getVehicleStatusWhere('available')) }),
-      prisma.transportVehicle.count({ where: getVehicleStatusWhere('inactive') }),
+      prisma.transportVehicle.count({ where: availableWhere }),
+      prisma.transportVehicle.count({ where: onTripWhere }),
+      prisma.transportVehicle.count({ where: needDriverWhere }),
+      prisma.transportVehicle.count({ where: inactiveWhere }),
     ]);
 
     res.json({

@@ -554,7 +554,7 @@ export default function AdminOrders() {
               value={summary.inTransit}
               icon={Package}
               tone="purple"
-              onClick={() => navigate('/admin/bookings/in-transit')}
+              onClick={() => navigate('/admin/trips/in-transit')}
               ariaLabel="Filter by in transit"
             />
             <PremiumKpiCard

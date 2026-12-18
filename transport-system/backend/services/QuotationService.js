@@ -527,8 +527,8 @@ class QuotationService {
   static buildQuotationNumber(enquiry) {
     const code =
       enquiry?.reference_code ||
-      enquiry?.enquiry_number ||
-      (enquiry?.enquiry_id ? `BTB-${enquiry.enquiry_id}` : null);
+      (enquiry?.enquiry_id ? `BTB-${enquiry.enquiry_id}` : null) ||
+      enquiry?.enquiry_number;
     if (!code) {
       throw new Error('enquiry reference_code is required to build a quotation number');
     }
@@ -653,14 +653,16 @@ class QuotationService {
       rate = rateInput;
       freight = round2(rate * tons);
     } else {
-      // FIXED / PER_UNIT keep the historical contract: a caller may send only
-      // `freight`, or send `rate` and let freight mirror it.
+      // FIXED / PER_UNIT keep the historical contract: `freight` is the
+      // caller-provided freight basis and wins if both it and `rate` are sent.
+      // Newer clients (Give Rate) send both with the same value; the stored
+      // freight is always the validated input, never a client total.
       const freightInput = num(input.freight, 'freight', { min: 0, max: MAX_QUOTE_AMOUNT });
-      freight = rateInput ?? freightInput;
-      rate = rateInput ?? freightInput;
-      if (freight === null) {
+      if (freightInput === null) {
         throw new ValidationError({ message: 'freight is required' });
       }
+      freight = freightInput;
+      rate = rateInput ?? freightInput;
     }
 
     if (freight < MIN_QUOTE_AMOUNT) {
@@ -673,7 +675,10 @@ class QuotationService {
     const gst_percentage =
       gst_type === null || gst_type === 'EXEMPT'
         ? null
-        : num(input.gst_percentage, 'gst_percentage', { min: 0, max: 100 }) ?? 5;
+        : num(input.gst_percentage, 'gst_percentage', { min: 0, max: 100 });
+    if (gst_type && gst_type !== 'EXEMPT' && gst_percentage === null) {
+      throw new ValidationError({ message: 'gst_percentage is required when gst_type is set' });
+    }
 
     const { charges, total: chargesTotal, tax: lineTaxTotal } = QuotationService.normaliseCharges(
       input.additional_charges,

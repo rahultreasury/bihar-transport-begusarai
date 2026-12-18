@@ -1479,9 +1479,13 @@ model TripDispatch {
   trip_id              Int            @unique
   dispatched_at        DateTime
   dispatch_origin      String         @default("ADMIN")
+  dispatch_date        DateTime?
+  dispatch_time        String?
   lr_gr_number         String?
   lr_gr_document_id    Int?
   lr_gr_remarks        String?
+  invoice_date         DateTime?
+  invoice_number       String?
   delivery_number      String?
   consignee_name       String?
   consignee_contact    String?
@@ -1490,6 +1494,15 @@ model TripDispatch {
   actual_quantity      Float?
   actual_quantity_unit String?
   actual_weight_kg     Float?
+  actual_weight        Float?
+  actual_weight_unit   String?
+  party_invoice_status String?
+  lr_gr_status         String?
+  eway_bill_status     String?
+  other_docs_status    String?
+  eway_bill_mandatory  Boolean?       @default(true)
+  company_charges      Json?
+  vendor_charges       Json?
   eway_bill_id         Int?           @unique
   insurance_id         Int?           @unique
   pod_required         Boolean        @default(false)

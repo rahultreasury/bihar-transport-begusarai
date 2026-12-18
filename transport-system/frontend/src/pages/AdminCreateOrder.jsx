@@ -21,8 +21,8 @@
  * Vehicle Hire workflow, no separate finance system.
  */
 
-import { useContext, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useContext, useEffect, useMemo, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { AuthContext } from '../contexts/AuthContext';
 import { enquiryAPI } from '../services/enquiryAPI';
 import BookTransport from './BookTransport';
@@ -33,7 +33,23 @@ const INTAKE_CHANNELS = ['PHONE', 'WHATSAPP', 'WALK_IN', 'REFERRAL'];
 export default function AdminCreateOrder() {
   const { user } = useContext(AuthContext);
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const [intakeChannel, setIntakeChannel] = useState('PHONE');
+
+  // "+ Book Again" from the Clients workspace links here with the client's
+  // identity and last lane. Prefill the contact fields and lane so the
+  // operator only has to confirm the consignment details.
+  const partyName = searchParams.get('partyName') || '';
+  const contactPerson = searchParams.get('contactPerson') || '';
+  const mobile = searchParams.get('mobile') || '';
+  const pickupCity = searchParams.get('pickupCity') || '';
+  const dropCity = searchParams.get('dropCity') || '';
+  const prefillValues = useMemo(() => {
+    const values = {};
+    if (pickupCity) values.pickup_city = pickupCity;
+    if (dropCity) values.drop_city = dropCity;
+    return values;
+  }, [pickupCity, dropCity]);
 
   const admin = user
     ? {
@@ -114,6 +130,9 @@ export default function AdminCreateOrder() {
           submitLabel="Submit Booking Request"
           source="manual"
           intakeChannel={intakeChannel}
+          customerNamePrefill={contactPerson || partyName}
+          customerMobilePrefill={mobile}
+          initialValues={prefillValues}
           onSubmit={handleAdminSubmit}
           onSubmitSuccess={handleAdminSubmitSuccess}
         />

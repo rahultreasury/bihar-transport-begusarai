@@ -64,7 +64,13 @@ import {
   BRAND,
 } from '../components/admin-premium/orders/orderUi';
 import { resolveOrder, resolvePaymentState } from '../utils/orderStatus';
-import { normalizeProcess } from '../components/admin-premium/trips/process/tripProcessModel';
+import {
+  normalizeProcess,
+  normalizeLifecycleStageKey,
+  nextActionTargetKey,
+  resolveLifecycleStages,
+} from '../components/admin-premium/trips/process/tripProcessModel';
+import StagePreviewBanner from '../components/admin-premium/trips/process/StagePreviewBanner';
 import {
   inr,
   distance,
@@ -126,7 +132,7 @@ function buildWorkflowFromBooking(booking, trip = null) {
     { key: 'VEHICLE_HIRED', label: 'Vehicle', trip_status: 'ASSIGNED', goto: { kind: 'vehicle_hire' } },
     { key: 'LOADING', label: 'Loading', trip_status: 'AT_LOADING_POINT', goto: { kind: 'trip_tab', tab: 'loading' } },
     { key: 'DISPATCH', label: 'Dispatch', trip_status: 'DISPATCHED', goto: { kind: 'trip_tab', tab: 'dispatch' } },
-    { key: 'TRANSIT', label: 'Transit', trip_status: 'IN_TRANSIT', goto: { kind: 'trip_tab', tab: 'tracking' } },
+    { key: 'TRANSIT', label: 'Transit', trip_status: 'IN_TRANSIT', goto: { kind: 'trip_tab', tab: 'transit' } },
     { key: 'DELIVERY', label: 'Delivery', trip_status: 'DELIVERED', goto: { kind: 'trip_tab', tab: 'delivery' } },
     { key: 'POD', label: 'POD', trip_status: null, goto: { kind: 'trip_tab', tab: 'pod' } },
     { key: 'COMPLETED', label: 'Completed', trip_status: 'COMPLETED', goto: { kind: 'trip_tab', tab: 'summary' } },
@@ -138,7 +144,7 @@ function buildWorkflowFromBooking(booking, trip = null) {
     TO_LOADING_POINT: 'LOADING',
     AT_LOADING_POINT: 'LOADING',
     LOADED: 'LOADING',
-    DISPATCHED: 'DISPATCH',
+    DISPATCHED: 'TRANSIT',
     IN_TRANSIT: 'TRANSIT',
     DELIVERED: 'POD', // Will be refined by POD logic below
     COMPLETED: 'COMPLETED',
@@ -285,6 +291,98 @@ function buildWorkflowFromBooking(booking, trip = null) {
       requirement: STAGE_REQUIREMENT[s.key] || null,
     })),
   };
+}
+
+/**
+ * Read-only stage panel for the Order / Trip Master. Opening a lifecycle
+ * stage on an order without a trip (or a pre-dispatch stage) must show a real
+ * view explaining the stage and its prerequisite — never a silent no-op.
+ */
+function OrderStagePreview({ stageKey, stage, order, trip, orderNo, onClear }) {
+  const STAGE_LABELS = {
+    ENQUIRY: 'Enquiry',
+    QUOTATION: 'Quote',
+    ORDER_CONFIRMED: 'Confirmed',
+    VEHICLE_HIRED: 'Vehicle',
+    LOADING: 'Loading',
+    DISPATCH: 'Dispatch',
+    TRANSIT: 'Transit',
+    DELIVERY: 'Delivery',
+    POD: 'POD',
+    COMPLETED: 'Completed',
+  };
+  const label = stage?.label || STAGE_LABELS[stageKey] || stageKey;
+  const state = stage?.state || 'unavailable';
+  const requirement = stage?.requirement
+    || (state === 'unavailable'
+      ? 'This order has no operational trip yet'
+      : 'Complete the preceding operational steps first');
+  const party = place(order?.customer_first_name, order?.customer_last_name)
+    || order?.customer_name
+    || order?.party_name
+    || '—';
+  const route = `${order?.pickup_location || order?.pickup_city || '—'} → ${order?.drop_location || order?.drop_city || '—'}`;
+  const enquiryId = order?.enquiry_id || order?.enquiry?.enquiry_id || order?.enquiry_reference || null;
+  const quoteSuffix = stageKey === 'QUOTATION' ? '?stage=quote' : '';
+  const isKnownStage = Boolean(STAGE_LABELS[stageKey]);
+
+  return (
+    <section
+      data-testid="order-stage-panel"
+      className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-[0_1px_2px_rgba(15,43,85,0.04)]"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <p className="text-[10.5px] font-bold uppercase tracking-[0.16em] text-slate-500">
+            Lifecycle Stage
+          </p>
+          <div className="mt-1 flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-semibold text-slate-900">
+              {label}
+            </h3>
+            <Badge tone={state === 'done' ? 'success' : state === 'current' || state === 'available' ? 'warning' : 'neutral'}>
+              {String(state).replace(/_/g, ' ')}
+            </Badge>
+          </div>
+          <p className="mt-1 text-xs leading-relaxed text-slate-500">
+            {isKnownStage
+              ? `Stage: ${STAGE_LABELS[stageKey]}. ${state === 'done' || state === 'current' || state === 'available' ? 'This stage is reachable now.' : 'Preview only — actions stay locked until the prerequisite is met.'}`
+              : `“${stageKey}” is not a recognised lifecycle stage. The order record is still available below.`}
+          </p>
+          {state !== 'done' && state !== 'current' && state !== 'available' ? (
+            <p className="mt-1 text-xs font-medium text-amber-800">
+              Required: {requirement}.
+            </p>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {enquiryId ? (
+            <Link
+              to={`/admin/enquiries/${encodeURIComponent(enquiryId)}${quoteSuffix}`}
+              className="inline-flex items-center rounded-lg bg-[#15345B] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0f2747]"
+            >
+              Open enquiry workspace
+            </Link>
+          ) : null}
+          <button
+            type="button"
+            onClick={onClear}
+            className="inline-flex items-center rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            Back to Order
+          </button>
+        </div>
+      </div>
+
+      <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-3 lg:grid-cols-5">
+        <Field label="Order Number" value={orderNo || '—'} mono />
+        <Field label="Party" value={party} />
+        <Field label="Route" value={route} />
+        <Field label="Order Status" value={na(order?.status)} />
+        <Field label="Trip" value={trip?.trip_number || trip?.trip_id || 'No trip yet'} mono />
+      </dl>
+    </section>
+  );
 }
 
 export default function AdminOrderMaster() {
@@ -442,6 +540,31 @@ export default function AdminOrderMaster() {
   // constructed workflow wraps everything in {stage: {stages, pod_received, pod_required, loading, delivery, ...}}.
   const wf = useMemo(() => workflow?.stages ? workflow : workflow?.stage, [workflow]);
 
+  // Selected lifecycle stage from `?stage=...` (used when a stage click opens
+  // a read-only preview panel instead of a dedicated process route).
+  const selectedStageKey = useMemo(
+    () => normalizeLifecycleStageKey(new URLSearchParams(location.search).get('stage') || ''),
+    [location.search],
+  );
+  const lifecycle = useMemo(
+    () => resolveLifecycleStages({
+      status: tripStatus || workflow?.status || workflow?.effective_status || null,
+      currentStageKey: wf?.current_stage || resolved?.stageKey || null,
+      stages: wf?.stages || null,
+      resolvedStages: resolved?.stages || null,
+      nextAction: wf?.next_action || null,
+      tripId: tripId ?? trip?.trip_id ?? null,
+      trip,
+    }),
+    [tripStatus, workflow, wf, resolved, tripId, trip],
+  );
+  const selectedStage = useMemo(
+    () => (selectedStageKey
+      ? lifecycle.stages.find((stage) => stage.key === selectedStageKey) || null
+      : null),
+    [selectedStageKey, lifecycle.stages],
+  );
+
   // Helper to get stage state from workflow stages array
   const getStageState = useCallback((stageKey) => {
     if (!wf?.stages?.length) return null;
@@ -473,34 +596,37 @@ export default function AdminOrderMaster() {
   // Check if quote is accepted (for provisioning and enabling Vehicle Hire stage)
   const quoteAccepted = useMemo(() => String(order?.quote_status || '').toUpperCase() === 'ACCEPTED', [order]);
 
+  const goToStagePreview = useCallback(
+    (stageKey, bookingNo = orderNo) => {
+      const key = normalizeLifecycleStageKey(stageKey) || 'ORDER_CONFIRMED';
+      navigate(`/admin/bookings/${encodeURIComponent(bookingNo)}?stage=${encodeURIComponent(key)}`);
+    },
+    [navigate, orderNo],
+  );
+
   const goto = useCallback(
     async (kind, extra = {}) => {
       const enquiryId = order?.enquiry_id ?? null;
       // Use the normalized tripId (already memoized with all fallbacks including trip.id)
       const tid = tripId;
       console.log('[OrderMaster] goto:', { kind, extra, tid, tripId, enquiryId, hasTrip });
-      
-      // Trip-dependent actions that should not navigate when no trip exists
-      // EXCEPTION: vehicle_hire is allowed when quote is accepted (provisions trip)
-      const tripDependentActions = ['trip_tab', 'finance'];
-      
-      if (!hasTrip && tripDependentActions.includes(kind)) {
-        console.log('[OrderMaster] Blocked navigation - no trip exists:', kind);
-        return;
-      }
-      
+
       switch (kind) {
-        case 'enquiry':
+        case 'enquiry': {
           // The EXISTING enquiry workspace — no second enquiry screen.
-          if (enquiryId) navigate(`/admin/enquiries/${enquiryId}`);
-          else if (order?.enquiry_reference) navigate(`/admin/enquiries/${order.enquiry_reference}`);
+          // Quote stage passes anchor=quote so the enquiry opens at its quote.
+          const quoteSuffix = extra?.anchor === 'quote' ? '?stage=quote' : '';
+          if (enquiryId) navigate(`/admin/enquiries/${enquiryId}${quoteSuffix}`);
+          else if (order?.enquiry_reference) navigate(`/admin/enquiries/${order.enquiry_reference}${quoteSuffix}`);
+          else goToStagePreview(extra?.anchor === 'quote' ? 'QUOTATION' : 'ENQUIRY');
           break;
-        case 'vehicle_hire':
+        }
+        case 'vehicle_hire': {
           // The vehicle PROCESS workspace. `/vehicle-hire` is the canonical
           // Universal Vehicle Hire page for actually engaging a truck.
           // When a tripId exists, go to the trip-specific hire page.
           if (tid) {
-            navigate(`/admin/trips/${tid}/vehicle-hire`);
+            navigate(`/admin/trips/${tripId}/vehicle-hire`);
           } else if (quoteAccepted && order?.booking_id) {
             // No trip yet, but quote is accepted — provision the trip first
             try {
@@ -514,78 +640,84 @@ export default function AdminOrderMaster() {
               console.error('[OrderMaster] Provisioning failed:', err);
               // Error will be shown by the API interceptor / toast
             }
+          } else {
+            // Unmet prerequisite must still open a read-only preview, never
+            // silently swallow the click.
+            goToStagePreview('VEHICLE_HIRED');
           }
-          // If no tripId and no quote acceptance, do not navigate - action is disabled in UI
           break;
+        }
         case 'overview':
-          navigate(`/admin/bookings/${orderNo}`);
+          goToStagePreview(extra.stage || 'ORDER_CONFIRMED');
           break;
-        case 'trip_tab':
-          const process = normalizeProcess(
-            String(extra.tab || 'loading').toLowerCase().replace(/_/g, ''),
-          );
-          console.log('[OrderMaster] trip_tab:', { tid, process, target: tid ? `/admin/trips/${tid}/${process}` : `/admin/bookings/${orderNo}` });
-          // Align with Path B (Vehicle Hire → View Trip): Transit, Delivery, POD, Completed
-          // all live in the central Trip Workspace tabs, not separate process routes.
-          // Only Vehicle, Loading, Dispatch have dedicated process pages.
-          const centralTabs = { transit: 'loading', delivery: 'pod', pod: 'pod', completed: 'pod' };
-          const tab = centralTabs[process];
-          if (tid && tab) {
-            navigate(`/admin/trips/${tid}?tab=${tab}`, { replace: true });
-          } else if (tid) {
-            navigate(`/admin/trips/${tid}/${process}`);
+        case 'trip_tab': {
+          const tab = String(extra.tab || extra.stage || '').trim();
+          if (!tab) {
+            goToStagePreview(normalizeLifecycleStageKey(extra.stage) || 'ORDER_CONFIRMED');
+            break;
           }
-          // If no tripId, navigation is blocked above
+          const process = normalizeProcess(
+            tab.toLowerCase().replace(/_/g, ''),
+          );
+          // Every process tab opens its OWN workspace route directly. Loading,
+          // Dispatch and Transit are dedicated workspaces — they must never
+          // be collapsed into a ?tab= query on the order or overview page.
+          if (tid) {
+            navigate(`/admin/trips/${tripId}/${process}`);
+          } else {
+            // No operational trip yet: open the stage's read-only preview
+            // panel instead of blocking the click.
+            const rawStage = String(tab || process || '')
+              .toLowerCase()
+              .replace(/_/g, ' ');
+            const previewKey = normalizeLifecycleStageKey(
+              rawStage === 'summary' ? 'COMPLETED' : rawStage,
+            );
+            goToStagePreview(previewKey || 'ORDER_CONFIRMED');
+          }
           break;
+        }
         case 'finance':
           if (tid) navigate(`/admin/trips/${tid}/finance`);
+          else goToStagePreview('ORDER_CONFIRMED');
           break;
         default:
+          // Unknown goto kinds still open a real stage preview instead of
+          // swallowing the click.
+          goToStagePreview(
+            normalizeLifecycleStageKey(extra.stage || extra.tab || extra.kind)
+              || 'ORDER_CONFIRMED',
+          );
           break;
       }
     },
-    [navigate, orderNo, tripId, order, hasTrip, vehicleHireAPI, quoteAccepted]
+    [navigate, orderNo, tripId, order, hasTrip, vehicleHireAPI, quoteAccepted, goToStagePreview]
   );
 
   /** Handle a click on any rail node, the next action, or a status card. */
   const handleStageSelect = useCallback(
     (stage) => {
-      console.log('[OrderMaster] handleStageSelect called:', {
-        stageKey: stage?.key,
-        stageState: stage?.state,
-        stageGoto: stage?.goto,
-        stageAction: stage?.action,
-        tripId,
-        workflowKeys: Object.keys(workflow || {}),
-        wfKeys: Object.keys(wf || {}),
-        hasTrip,
-      });
       if (!stage) return;
-      
-      // Allow Vehicle Hire stage click when quote is accepted (provisions trip)
-      const quoteAccepted = String(order?.quote_status || '').toUpperCase() === 'ACCEPTED';
-      
-      // Block trip-dependent stages when no trip exists
-      // EXCEPTION: Vehicle Hire is allowed when quote is accepted
-      const tripDependentStages = ['LOADING', 'DISPATCH', 'TRANSIT', 'DELIVERY', 'POD', 'COMPLETED'];
-      if (!hasTrip && stage.key && tripDependentStages.includes(stage.key)) {
-        console.log('[OrderMaster] Blocked stage click - no trip exists:', stage.key);
+
+      if (stage.action || stage.goto?.kind === 'next_action') {
+        // The next action leads into the real workspace for the stage it
+        // belongs to; never block navigation for a future stage.
+        const targetKey = nextActionTargetKey(stage.action, stage.key || wf?.current_stage);
+        if (targetKey === 'VEHICLE_HIRED') goto('vehicle_hire', {});
+        else if (targetKey === 'ENQUIRY' || targetKey === 'QUOTATION') {
+          goto('enquiry', targetKey === 'QUOTATION' ? { anchor: 'quote' } : {});
+        } else if (targetKey === 'ORDER_CONFIRMED') goto('overview', {});
+        else goto('trip_tab', { tab: targetKey.toLowerCase() });
         return;
       }
-      
-      if (stage.goto?.kind === 'next_action') {
-        // The next action leads into the workspace for the stage it belongs to.
-        const stageKey = stage.action?.stage;
-        console.log('[OrderMaster] next_action path, stageKey:', stageKey);
-        goto(stageKey === 'VEHICLE_HIRED' ? 'vehicle_hire' : 'trip_tab', {
-          tab: String(stageKey || '').toLowerCase(),
-        });
+
+      if (!stage.goto) {
+        goto('trip_tab', { tab: String(stage.key || 'ORDER_CONFIRMED').toLowerCase() });
         return;
       }
-      console.log('[OrderMaster] calling goto with:', stage.goto?.kind, stage.goto);
       goto(stage.goto?.kind, stage.goto || {});
     },
-    [goto, tripId, workflow, wf, hasTrip, order]
+    [goto, wf],
   );
 
   // Payment truth comes from the canonical financial API when it exists, and
@@ -665,13 +797,13 @@ export default function AdminOrderMaster() {
             <ActionButton icon={Settings2} onClick={() => navigate(`/admin/bookings/${orderNo}/assign-driver`)}>
               Change Driver
             </ActionButton>
-            {/* Vehicle Hire button - only enabled when a trip exists */}
+            {/* Vehicle Hire always opens its workspace (or a read-only preview
+                when no trip exists yet); prerequisites only guard mutations. */}
             <ActionButton
               data-testid="order-trip-vehicle-hire"
               icon={Truck}
-              onClick={hasTrip ? () => navigate(`/admin/trips/${tripId}/vehicle-hire`) : undefined}
-              disabled={!hasTrip}
-              title={hasTrip ? 'Open Vehicle Hire for this trip' : 'No operational trip exists — Vehicle Hire unavailable'}
+              onClick={() => goto('vehicle_hire')}
+              title={hasTrip ? 'Open Vehicle Hire for this trip' : 'Preview Vehicle Hire requirements'}
             >
               Vehicle Hire
             </ActionButton>
@@ -734,9 +866,34 @@ export default function AdminOrderMaster() {
         {/* ── Lifecycle ────────────────────────────────────────────────__ */}
         <OrderLifecycle
           resolved={resolved}
-          workflow={wf || null}
+          workflow={wf ? {
+            ...wf,
+            trip_id: wf.trip_id ?? tripId,
+            status: wf.status || wf.effective_status || tripStatus || null,
+          } : null}
+          tripId={tripId}
+          trip={trip}
           onSelect={handleStageSelect}
         />
+
+        {selectedStage ? (
+          <StagePreviewBanner
+            stage={selectedStage}
+            requirement={selectedStage.requirement}
+            className="mb-3"
+          />
+        ) : null}
+
+        {selectedStageKey ? (
+          <OrderStagePreview
+            stageKey={selectedStageKey}
+            stage={selectedStage}
+            order={order}
+            trip={trip}
+            orderNo={orderNo}
+            onClear={() => navigate(`/admin/bookings/${encodeURIComponent(orderNo)}`)}
+          />
+        ) : null}
 
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
           {/* ══ MAIN COLUMN ══════════════════════════════════════════════ */}
@@ -959,9 +1116,8 @@ export default function AdminOrderMaster() {
              * a VIEW or an action form, never a status write. The status each
              * card shows is read from the CANONICAL trip workflow when one
              * exists, so these cards can never contradict the rail above them.
-             * Without a trip the page falls back to the booking/delivery fields
-             * it already had, and the operational cards are not clickable at all
-             * because there is no trip to open.
+             * Without a trip the click still opens a read-only stage preview
+             * instead of being blocked.
              */}
             <SectionCard title="Operational Status" icon={Settings2}>
               <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
@@ -983,7 +1139,7 @@ export default function AdminOrderMaster() {
                       : o.vehicle_id ? 'success' : 'neutral'
                   }
                   meta={[o.vehicle_number, formatDateTime(o.driver_assigned_at)]}
-                  onClick={hasTrip || quoteAccepted ? () => goto('vehicle_hire') : undefined}
+                  onClick={() => goto('vehicle_hire')}
                   hrefLabel="vehicle hire"
                 />
                 <StatusCard
@@ -1003,7 +1159,7 @@ export default function AdminOrderMaster() {
                       : o.delivery_current_status === 'pickup_completed' ? 'success' : 'neutral'
                   }
                   meta={[place(o.pickup_location), formatDateTime(wf?.loading?.loading_completed_at)]}
-                  onClick={hasTrip ? () => goto('trip_tab', { tab: 'loading' }) : undefined}
+                  onClick={() => goto('trip_tab', { tab: 'loading' })}
                   hrefLabel="loading workspace"
                 />
                 <StatusCard
@@ -1023,7 +1179,7 @@ export default function AdminOrderMaster() {
                       : o.status === 'in_transit' ? 'success' : 'neutral'
                   }
                   meta={[formatDateTime(wf?.loading?.dispatched_at)]}
-                  onClick={hasTrip ? () => goto('trip_tab', { tab: 'dispatch' }) : undefined}
+                  onClick={() => goto('trip_tab', { tab: 'dispatch' })}
                   hrefLabel="dispatch workspace"
                 />
                 <StatusCard
@@ -1043,7 +1199,7 @@ export default function AdminOrderMaster() {
                       : o.delivery_current_status === 'delivered' ? 'success' : 'neutral'
                   }
                   meta={[place(o.drop_location), formatDateTime(wf?.delivery?.arrived_at_destination_at)]}
-                  onClick={hasTrip ? () => goto('trip_tab', { tab: 'delivery' }) : undefined}
+                  onClick={() => goto('trip_tab', { tab: 'delivery' })}
                   hrefLabel="delivery workspace"
                 />
                 <StatusCard
@@ -1066,7 +1222,7 @@ export default function AdminOrderMaster() {
                       : o.otp_verified ? 'success' : 'neutral'
                   }
                   meta={[o.recipient_name ? `Received by ${o.recipient_name}` : null]}
-                  onClick={hasTrip ? () => goto('trip_tab', { tab: 'pod' }) : undefined}
+                  onClick={() => goto('trip_tab', { tab: 'pod' })}
                   hrefLabel="POD workspace"
                 />
                 <StatusCard
@@ -1075,7 +1231,7 @@ export default function AdminOrderMaster() {
                   status={payment.label}
                   tone={payment.tone}
                   meta={[`Due ${inr(payment.due)}`]}
-                  onClick={hasTrip ? () => goto('finance') : undefined}
+                  onClick={() => goto('finance')}
                   hrefLabel="trip finance"
                 />
               </div>

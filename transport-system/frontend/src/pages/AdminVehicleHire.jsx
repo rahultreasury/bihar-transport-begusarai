@@ -53,8 +53,12 @@ export default function AdminVehicleHire() {
   );
 
   return (
-    <AdminShell activeKey="trips" onNav={() => {}}>
-      <VehicleHireWorkspace tripId={tripId} editMode={editMode} />
+    <AdminShell activeKey="trips" onNav={() => {}} fullBleed>
+      <div className="min-h-[calc(100vh-64px)] w-full bg-slate-100">
+        <div className="mx-auto w-full max-w-[1680px] min-w-0 px-4 pb-10 pt-4 sm:px-6 lg:px-8 lg:pb-12 lg:pt-6">
+          <VehicleHireWorkspace tripId={tripId} editMode={editMode} />
+        </div>
+      </div>
     </AdminShell>
   );
 }

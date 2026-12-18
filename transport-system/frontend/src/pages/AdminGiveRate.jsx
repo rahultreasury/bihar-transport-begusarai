@@ -129,10 +129,14 @@ const inrFormatter = new Intl.NumberFormat('en-IN', {
   maximumFractionDigits: 2,
 });
 
-function money(value) {
+function amount(value) {
   const n = Number(value);
-  if (!Number.isFinite(n)) return '₹0';
-  return `₹${inrFormatter.format(n)}`;
+  if (!Number.isFinite(n)) return '0';
+  return inrFormatter.format(n);
+}
+
+function money(value) {
+  return `₹${amount(value)}`;
 }
 
 /** Convert the enquiry's stored weight to tonnes, matching QuotationService. */
@@ -979,7 +983,7 @@ export default function AdminGiveRate() {
   const handleConfirm = useCallback(async () => {
     if (busy) return;
     if (isLocked) {
-      navigate(`/admin/enquiries/${id}/give-rate`);
+      navigate(`/admin/enquiries/${id}`);
       return;
     }
     setBusy('confirm');
@@ -995,7 +999,7 @@ export default function AdminGiveRate() {
           response?.data?.data?.reference_code || referenceCode
         }.`,
       );
-      navigate(`/admin/enquiries/${id}/give-rate`);
+      navigate(`/admin/enquiries/${id}`);
     } catch (err) {
       setActionError(
         err?.response?.data?.message || 'The order could not be confirmed. Please try again.',
@@ -1174,10 +1178,10 @@ export default function AdminGiveRate() {
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-1">
                 <Link
-                  to="/admin/enquiries"
+                  to={`/admin/enquiries/${id}`}
                   className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-slate-600 hover:text-slate-900"
                 >
-                  <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" /> Back to enquiries
+                  <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" /> Back to enquiry
                 </Link>
               </div>
 
@@ -1644,7 +1648,7 @@ export default function AdminGiveRate() {
                     <div className="relative flex items-center w-40">
                       <span className="pointer-events-none absolute left-3 text-[12px] font-semibold text-slate-400">₹</span>
                       <input
-                        value={money(Math.max(0, totalBillingAmount - advanceTarget))}
+                        value={amount(Math.max(0, totalBillingAmount - advanceTarget))}
                         readOnly
                         disabled
                         aria-label="Balance at unloading"
@@ -1665,14 +1669,24 @@ export default function AdminGiveRate() {
                   </div>
 
                   {/* Status line */}
-                  <p className="flex items-center gap-1.5 text-[11.5px] text-emerald-700">
-                    <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    Remaining balance calculated automatically
+                  <p
+                    className={`flex items-center gap-1.5 text-[11.5px] ${
+                      scheduleReconciles ? 'text-emerald-700' : 'text-rose-600'
+                    }`}
+                  >
+                    {scheduleReconciles ? (
+                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    )}
+                    {scheduleReconciles
+                      ? `Payment schedule reconciles to the total billing amount of ${money(totalBillingAmount)}.`
+                      : 'The advance must include the booking amount. Adjust the booking amount or advance percentage.'}
                   </p>
 
                   {/* Helper caption */}
                   <p className="text-[11px] leading-relaxed text-slate-500">
-                    The {advancePctValue || 0}% advance includes the ₹{money(bookingValue || 0)} booking amount. Balance is calculated against total freight.
+                    The {advancePctValue || 0}% advance is calculated on freight and includes the {money(bookingValue || 0)} booking amount. Balance is calculated against the total billing amount.
                   </p>
                 </div>
               ) : scheduleType === 'FULL_PAYMENT_IN_ADVANCE' ? (
@@ -2170,7 +2184,7 @@ export default function AdminGiveRate() {
                 ) : (
                   <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
-                {busy === 'confirm' ? 'Confirming…' : 'Confirm order →'}
+                {busy === 'confirm' ? 'Confirming…' : 'Confirm order'}
               </button>
             </div>
           </div>

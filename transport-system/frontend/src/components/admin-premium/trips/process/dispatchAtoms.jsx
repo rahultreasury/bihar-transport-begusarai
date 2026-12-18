@@ -227,7 +227,7 @@ export function Notice({ tone = 'info', title, children, icon }) {
  * commit, all of them read from the workspace payload, so the numbers in the
  * modal and the numbers in the record that gets written are the same numbers.
  */
-export function ConfirmModal({ open, title, onCancel, onConfirm, busy, children, confirmLabel = 'Confirm Dispatch' }) {
+export function ConfirmModal({ open, title, onCancel, onConfirm, busy, children, confirmLabel = 'Confirm Dispatch', busyLabel = 'Dispatching…' }) {
   const ref = useRef(null);
 
   useEffect(() => {
@@ -283,7 +283,7 @@ export function ConfirmModal({ open, title, onCancel, onConfirm, busy, children,
             disabled={busy}
             className="rounded-lg bg-amber-600 px-4 py-2 text-[12.5px] font-bold text-white transition hover:bg-amber-700 disabled:opacity-50"
           >
-            {busy ? 'Dispatching…' : confirmLabel}
+            {busy ? busyLabel : confirmLabel}
           </button>
         </div>
       </div>
