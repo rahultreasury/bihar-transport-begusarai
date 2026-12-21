@@ -527,12 +527,13 @@ describe('EnquiryService.listForAdmin hardening', () => {
 /* -------------------------------------------------------------------------- */
 
 describe('GET /api/admin/enquiries — controller error contract', () => {
-  test('returns generic 500 with requestId, safe pagination and no leaked SQL/PII', async () => {
+  test('returns generic 500 with only requestId and no leaked SQL/PII', async () => {
     const failure = Object.assign(
       new Error('column enquiries.reference_code does not exist — SELECT password FROM clients'),
       {
         code: 'P2022',
         name: 'PrismaClientKnownRequestError',
+        meta: { modelName: 'Enquiry', column: 'reference_code', count: 7n },
         stack: 'PrismaClientKnownRequestError: column enquiries.reference_code does not exist\n    at PrismaClient._request',
       }
     );
@@ -561,20 +562,11 @@ describe('GET /api/admin/enquiries — controller error contract', () => {
     assert.equal(nextCalled, false);
     assert.equal(res.statusCode, 500);
     assert.equal(res.jsonCalls, 1);
-    assert.equal(res.body.success, false);
+    // Unexpected server errors return ONLY the generic contract + requestId.
+    assert.deepEqual(Object.keys(res.body).sort(), ['error', 'requestId']);
     assert.equal(res.body.error, 'Internal server error');
-    assert.equal(res.body.message, 'Internal server error');
-    assert.equal(res.body.errorCode, 'INTERNAL_ERROR');
     assert.match(res.body.requestId, /^req_[0-9a-f]{8}$/);
     assert.equal(res.headers['x-request-id'], res.body.requestId);
-    assert.deepEqual(res.body.data, []);
-    assert.deepEqual(res.body.pagination, {
-      total: 0,
-      page: 2,
-      page_size: 10,
-      total_pages: 1,
-    });
-    assert.ok(!Number.isNaN(Date.parse(res.body.timestamp)));
     assertNoSensitiveText(res.body, [
       'reference_code',
       'SELECT',
@@ -589,12 +581,71 @@ describe('GET /api/admin/enquiries — controller error contract', () => {
     const [logObj, logMsg] = logs[0];
     assert.equal(logMsg, 'admin.enquiries.list.error');
     assert.equal(logObj.requestId, res.body.requestId);
+    assert.equal(logObj.method, 'GET');
+    assert.equal(logObj.path, '/api/admin/enquiries');
     assert.equal(logObj.route, 'GET /api/admin/enquiries');
-    assert.deepEqual(logObj.params, { page: '2', page_size: '10', search: '[redacted]' });
+    assert.deepEqual(logObj.sanitizedQuery, {
+      page: '2',
+      page_size: '10',
+      search: '[redacted]',
+    });
+    assert.deepEqual(logObj.params, logObj.sanitizedQuery);
+    assert.equal(logObj.errName, 'PrismaClientKnownRequestError');
+    assert.equal(logObj.errCode, 'P2022');
+    assert.deepEqual(logObj.errMeta, { modelName: 'Enquiry', column: 'reference_code', count: 7 });
     assert.equal(logObj.errorCode, 'P2022');
-    assert.match(logObj.errorMessage, /reference_code/);
+    assert.match(logObj.errMessage, /reference_code/);
+    assert.match(logObj.errStack, /PrismaClientKnownRequestError/);
     assert.match(logObj.stack, /PrismaClientKnownRequestError/);
-    assertNoSensitiveText(logObj.params, ['Asha', '9876543210']);
+    assertNoSensitiveText(logObj.sanitizedQuery, ['Asha', '9876543210']);
+  });
+
+  test('routes the error log through req.log.error when pino-http provides one', async () => {
+    const failure = Object.assign(new Error('column enquiries.source does not exist'), {
+      name: 'PrismaClientKnownRequestError',
+      code: 'P2022',
+      meta: { modelName: 'Enquiry', column: 'source' },
+    });
+    const original = EnquiryService.listForAdmin;
+    EnquiryService.listForAdmin = async () => {
+      throw failure;
+    };
+    const scopedCalls = [];
+    const req = makeReq({
+      query: { page: '1', page_size: '100' },
+      originalUrl: '/api/admin/enquiries?page=1&page_size=100',
+      log: {
+        error: (obj, msg) => scopedCalls.push({ obj, msg }),
+      },
+    });
+    const res = makeRes();
+
+    const globalLogs = await captureLog(async () => {
+      try {
+        await adminEnquiryController.listEnquiries(req, res, () => {});
+      } finally {
+        EnquiryService.listForAdmin = original;
+      }
+    });
+
+    assert.equal(globalLogs.length, 0, 'must not bypass the request-scoped logger');
+    assert.equal(scopedCalls.length, 1);
+    assert.equal(scopedCalls[0].msg, 'admin.enquiries.list.error');
+    assert.equal(scopedCalls[0].obj.requestId, res.body.requestId);
+    assert.equal(scopedCalls[0].obj.method, 'GET');
+    assert.equal(scopedCalls[0].obj.path, '/api/admin/enquiries');
+    assert.deepEqual(scopedCalls[0].obj.sanitizedQuery, {
+      page: '1',
+      page_size: '100',
+    });
+    assert.equal(scopedCalls[0].obj.errName, 'PrismaClientKnownRequestError');
+    assert.equal(scopedCalls[0].obj.errCode, 'P2022');
+    assert.deepEqual(scopedCalls[0].obj.errMeta, {
+      modelName: 'Enquiry',
+      column: 'source',
+    });
+    assert.equal(typeof scopedCalls[0].obj.errMessage, 'string');
+    assert.equal(typeof scopedCalls[0].obj.errStack, 'string');
   });
 
   test('database connection errors keep the 503 contract via next(error)', async () => {
@@ -691,6 +742,7 @@ describe('GET /api/admin/bookings — error contract', () => {
       {
         name: 'PrismaClientKnownRequestError',
         code: 'P2022',
+        meta: { modelName: 'Booking', column: 'reference_code' },
         stack: 'PrismaClientKnownRequestError: column bookings.reference_code does not exist\n    at PrismaClient',
       }
     );
@@ -720,19 +772,21 @@ describe('GET /api/admin/bookings — error contract', () => {
     assert.equal(res.jsonCalls, 0);
     assert.equal(logs.length, 1);
     assert.equal(logs[0][1], 'admin.bookings.list.error');
-    assert.deepEqual(logs[0][0].params.search, '[redacted]');
-    assertNoSensitiveText(logs[0][0].params, ['patna customer', '9876543210']);
+    assert.equal(logs[0][0].path, '/api/admin/bookings');
+    assert.equal(logs[0][0].errCode, 'P2022');
+    assert.deepEqual(logs[0][0].errMeta, { modelName: 'Booking', column: 'reference_code' });
+    assert.deepEqual(logs[0][0].sanitizedQuery.search, '[redacted]');
+    assertNoSensitiveText(logs[0][0].sanitizedQuery, ['patna customer', '9876543210']);
 
     const handlerRes = makeRes();
     const handlerLogs = await captureLog(() => {
       errorHandler(nextErr, req, handlerRes, () => {});
     });
     assert.equal(handlerRes.statusCode, 500);
-    assert.equal(handlerRes.body.success, false);
+    assert.deepEqual(Object.keys(handlerRes.body).sort(), ['error', 'requestId']);
     assert.equal(handlerRes.body.error, 'Internal server error');
-    assert.equal(handlerRes.body.message, 'Internal server error');
-    assert.equal(handlerRes.body.errorCode, 'INTERNAL_ERROR');
     assert.equal(handlerRes.body.requestId, nextErr.requestId);
+    assert.equal(handlerRes.headers['x-request-id'], nextErr.requestId);
     assertNoSensitiveText(handlerRes.body, [
       'reference_code',
       'password_hash',
@@ -741,12 +795,25 @@ describe('GET /api/admin/bookings — error contract', () => {
       '    at ',
     ]);
     assert.equal(handlerLogs.length, 1);
-    assert.equal(handlerLogs[0][0].requestId, nextErr.requestId);
+    const handlerLog = handlerLogs[0][0];
+    assert.equal(handlerLog.requestId, nextErr.requestId);
+    assert.equal(handlerLog.method, 'GET');
+    assert.equal(handlerLog.path, '/api/admin/bookings');
+    assert.deepEqual(handlerLog.sanitizedQuery, {
+      page: '1',
+      limit: '20',
+      search: '[redacted]',
+    });
+    assert.equal(handlerLog.errName, 'PrismaClientKnownRequestError');
+    assert.equal(handlerLog.errCode, 'P2022');
+    assert.deepEqual(handlerLog.errMeta, { modelName: 'Booking', column: 'reference_code' });
+    assert.match(handlerLog.errMessage, /column bookings\.reference_code/);
+    assert.match(handlerLog.errStack, /PrismaClientKnownRequestError/);
     // Central handler never logs raw query strings (may contain search/PII)
     // and always exposes non-AppError failures as a generic 500 message.
-    assert.equal(handlerLogs[0][0].url, '/api/admin/bookings');
-    assert.equal(handlerLogs[0][0].route, 'GET /api/admin/bookings');
-    assert.equal(handlerLogs[0][0].code, 'P2022');
+    assert.equal(handlerLog.url, '/api/admin/bookings');
+    assert.equal(handlerLog.route, 'GET /api/admin/bookings');
+    assert.equal(handlerLog.code, 'P2022');
   });
 
   test('success response serializes BigInt/Decimal/Date booking rows', async () => {

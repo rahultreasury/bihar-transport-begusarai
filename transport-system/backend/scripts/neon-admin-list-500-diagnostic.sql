@@ -8,13 +8,14 @@
 --
 -- Recommended order:
 --   1. migration_state_summary
---   2. failed_or_unfinished_migrations
+--   2. failed_or_unfinished_migrations (with logs / timestamps)
 --   3. pending_migrations_20261207_to_20261216
 --   4. expected_columns_summary  (missing_columns must be [])
 --   5. expected_objects_summary  (missing_objects must be [])
 --   6. expected_enums_summary    (missing_enum_labels must be [])
 --   7. clients_column_details
 --   8. row_count_snapshot
+--   9. duplicate checks before any UNIQUE index (must return zero rows)
 -- ============================================================================
 
 
@@ -36,15 +37,15 @@ FROM _prisma_migrations;
 
 -- 2) Failed / unfinished migration rows --------------------------------------
 -- Expected before recovery: the stuck northstar_client_workspace migration.
--- Log excerpt is truncated; it explains which statement failed.
+-- `logs` explains which statement failed and must be resolved (rolled back)
+-- before `prisma migrate deploy` can apply pending migrations.
 SELECT
   migration_name,
   started_at,
+  finished_at,
+  rolled_back_at,
   applied_steps_count,
-  left(
-    regexp_replace(coalesce(logs, ''), E'[\n\r\t]+', ' ', 'g'),
-    600
-  ) AS log_excerpt
+  logs
 FROM _prisma_migrations
 WHERE finished_at IS NULL
   AND rolled_back_at IS NULL
@@ -411,13 +412,89 @@ ORDER BY column_name;
 
 
 -- 8) Safe aggregate row counts (no PII) --------------------------------------
--- Useful to confirm the real data is intact (e.g. 38 enquiries) and that the
--- list endpoints are failing on schema, not on missing data.
+-- Useful to confirm the real data is intact (e.g. 44 enquiries/bookings/trips)
+-- and that the list endpoints are failing on schema, not on missing data.
 SELECT
   (SELECT count(*) FROM enquiries)                                      AS enquiries_total,
   (SELECT count(*) FROM enquiries WHERE status = 'ENQUIRY_SUBMITTED')   AS enquiries_new,
   (SELECT count(*) FROM bookings)                                       AS bookings_total,
   (SELECT count(*) FROM bookings WHERE archived_at IS NULL)             AS bookings_active,
+  (SELECT count(*) FROM trips)                                          AS trips_total,
   (SELECT count(*) FROM clients)                                        AS clients_total,
   (SELECT max(created_at) FROM enquiries)                               AS latest_enquiry_at,
   (SELECT max(created_at) FROM bookings)                                AS latest_booking_at;
+
+
+-- 9) Duplicate guards before any UNIQUE index -------------------------------
+-- Every query below is read-only. A zero-row result (or duplicate_rows = 0)
+-- means it is safe to create the matching UNIQUE index. If any rows are
+-- returned, resolve those duplicates manually BEFORE deploying migrations;
+-- 20261221130000_reconcile_admin_list_schema_repair intentionally skips the
+-- three booking/enquiry UNIQUE indexes when duplicates exist, but no data is
+-- ever deleted automatically.
+--
+-- 9a) bookings.enquiry_id — required for idx_bookings_enquiry -----------------
+SELECT
+  enquiry_id,
+  COUNT(*) AS duplicate_rows
+FROM bookings
+WHERE enquiry_id IS NOT NULL
+GROUP BY enquiry_id
+HAVING COUNT(*) > 1
+ORDER BY duplicate_rows DESC, enquiry_id;
+
+-- 9b) enquiries.reference_code — required for idx_enquiries_reference_code ---
+SELECT
+  reference_code,
+  COUNT(*) AS duplicate_rows
+FROM enquiries
+WHERE reference_code IS NOT NULL
+GROUP BY reference_code
+HAVING COUNT(*) > 1
+ORDER BY duplicate_rows DESC, reference_code;
+
+-- 9c) bookings.reference_code — required for idx_bookings_reference_code -----
+SELECT
+  reference_code,
+  COUNT(*) AS duplicate_rows
+FROM bookings
+WHERE reference_code IS NOT NULL
+GROUP BY reference_code
+HAVING COUNT(*) > 1
+ORDER BY duplicate_rows DESC, reference_code;
+
+-- 9d) Existing natural keys that also guard booking/enquiry identity ----------
+SELECT 'enquiries.enquiry_number' AS key_name, enquiry_number AS duplicate_value, COUNT(*) AS duplicate_rows
+FROM enquiries
+GROUP BY enquiry_number
+HAVING COUNT(*) > 1
+UNION ALL
+SELECT 'bookings.booking_number', booking_number, COUNT(*)
+FROM bookings
+GROUP BY booking_number
+HAVING COUNT(*) > 1
+UNION ALL
+SELECT 'bookings.booking_reference', booking_reference, COUNT(*)
+FROM bookings
+WHERE booking_reference IS NOT NULL
+GROUP BY booking_reference
+HAVING COUNT(*) > 1
+ORDER BY key_name, duplicate_rows DESC, duplicate_value;
+
+-- 9e) Optional pending-migration tables. Run these only if the table exists
+-- (see section 5); a missing table is created by the pending migration.
+--
+-- invoice_line_items.trip_id — required for uniq_invoice_line_item_trip:
+--   SELECT trip_id, COUNT(*) AS duplicate_rows
+--   FROM invoice_line_items
+--   WHERE trip_id IS NOT NULL
+--   GROUP BY trip_id
+--   HAVING COUNT(*) > 1
+--   ORDER BY duplicate_rows DESC, trip_id;
+--
+-- transport_requests.referenceCode / idempotencyKey — unique keys:
+--   SELECT 'referenceCode' AS key_name, "referenceCode" AS duplicate_value, COUNT(*) AS duplicate_rows
+--   FROM transport_requests GROUP BY "referenceCode" HAVING COUNT(*) > 1
+--   UNION ALL
+--   SELECT 'idempotencyKey', "idempotencyKey", COUNT(*)
+--   FROM transport_requests GROUP BY "idempotencyKey" HAVING COUNT(*) > 1;

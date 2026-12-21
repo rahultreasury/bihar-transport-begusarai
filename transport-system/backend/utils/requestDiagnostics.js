@@ -15,6 +15,60 @@ function newRequestId() {
   return `req_${crypto.randomBytes(4).toString('hex')}`;
 }
 
+/** Extract the pathname (never the query string) from an Express request. */
+function requestPath(req) {
+  const raw = req && (req.originalUrl || req.url || req.path);
+  if (typeof raw !== 'string') return '';
+  const queryIndex = raw.indexOf('?');
+  return queryIndex === -1 ? raw : raw.slice(0, queryIndex);
+}
+
+/** Conservative allow-list for generic error-handler query snapshots. */
+const DEFAULT_SAFE_QUERY_KEYS = [
+  'page', 'page_size', 'limit', 'status', 'filter', 'quote_status',
+  'price_status', 'sort', 'sort_by', 'sort_order', 'pickup_date',
+  'pickup_date_from', 'pickup_date_to', 'date_from', 'date_to',
+  'price_min', 'price_max', 'stage', 'assignment', 'archived', 'cardFilter',
+];
+
+/**
+ * Build the canonical structured server-error log payload.
+ * Never includes raw query strings, SQL result rows, headers or credentials.
+ *
+ * @param {Object} ctx
+ * @param {string|null} ctx.requestId
+ * @param {string} [ctx.method]
+ * @param {string} [ctx.path]
+ * @param {Record<string, any>} [ctx.sanitizedQuery]
+ * @param {*} ctx.err
+ * @returns {Object}
+ */
+function buildServerErrorLogPayload({ requestId, method = 'GET', path = '', sanitizedQuery = {}, err }) {
+  const error = err && typeof err === 'object' ? err : null;
+  let errMeta = null;
+  if (error && error.meta !== undefined && error.meta !== null) {
+    try {
+      errMeta = toJsonSafe(error.meta);
+    } catch (e) {
+      errMeta = null;
+    }
+  }
+  return {
+    requestId: requestId || null,
+    method: String(method || 'GET').toUpperCase(),
+    path: typeof path === 'string' ? path : '',
+    sanitizedQuery: sanitizedQuery && typeof sanitizedQuery === 'object' ? sanitizedQuery : {},
+    errName: error && error.name ? String(error.name) : null,
+    errCode: error && error.code !== undefined ? error.code : null,
+    errMeta,
+    errMessage:
+      error && error.message !== undefined && error.message !== null
+        ? String(error.message)
+        : String(err),
+    errStack: error && error.stack ? String(error.stack) : null,
+  };
+}
+
 /**
  * Attach a server-owned request id to an arbitrary thrown value.
  * Normal Error objects keep their identity/stack; frozen objects and thrown
@@ -103,27 +157,41 @@ function safeQueryForLog(query, allowKeys = []) {
  * @param {{ error: Function }} logger - pino-style logger
  * @param {Object} ctx
  * @param {string} ctx.requestId
- * @param {string} ctx.route
- * @param {string} ctx.method
+ * @param {string} [ctx.route]
+ * @param {string} [ctx.path]
+ * @param {string} [ctx.method]
  * @param {Record<string, any>} ctx.query
  * @param {string[]} ctx.allowKeys
- * @param {Error & { code?: string, name?: string }} ctx.err
+ * @param {Error & { code?: string, name?: string, meta?: any }} ctx.err
  * @param {string} [ctx.tag]
  */
-function logEndpointError(logger, { requestId, route, method = 'GET', query, allowKeys, err, tag }) {
+function logEndpointError(
+  logger,
+  { requestId, route, path, method = 'GET', query, allowKeys, err, tag }
+) {
   const errorCode = err && err.code !== undefined ? err.code : null;
   const errorName = err && err.name ? err.name : null;
   const errorMessage = err && err.message ? err.message : String(err);
   const stack = err && err.stack ? err.stack : null;
+  const safeQuery = safeQueryForLog(query, allowKeys);
+  let resolvedPath = typeof path === 'string' ? path : '';
+  if (!resolvedPath && typeof route === 'string') {
+    resolvedPath = route.replace(/^[A-Z]+\s+/, '');
+  }
+  const payload = buildServerErrorLogPayload({
+    requestId,
+    method,
+    path: resolvedPath,
+    sanitizedQuery: safeQuery,
+    err,
+  });
 
   logger.error(
     {
-      requestId,
-      route,
-      method,
-      params: safeQueryForLog(query, allowKeys),
-      // Keep the flat fields predictable for log queries, and the nested
-      // `err` object for pino serializers / stack indexing.
+      ...payload,
+      // Backward-compatible aliases / nested object for existing log queries.
+      route: route || `${payload.method} ${resolvedPath}`.trim(),
+      params: safeQuery,
       errorCode,
       errorName,
       errorMessage,
@@ -131,6 +199,7 @@ function logEndpointError(logger, { requestId, route, method = 'GET', query, all
       err: {
         code: errorCode,
         name: errorName,
+        meta: payload.errMeta,
         message: errorMessage,
         stack,
       },
@@ -218,6 +287,9 @@ function convert(value, seen, depth) {
 
 module.exports = {
   newRequestId,
+  requestPath,
+  DEFAULT_SAFE_QUERY_KEYS,
+  buildServerErrorLogPayload,
   attachRequestId,
   safeQueryForLog,
   logEndpointError,

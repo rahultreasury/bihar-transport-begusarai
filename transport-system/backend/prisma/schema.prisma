@@ -555,6 +555,10 @@ model VehicleAssignment {
   unassigned_at DateTime?
   status        String?          @default("active")
   notes         String?
+  owner_override        Boolean   @default(false)
+  owner_override_reason String?
+  owner_override_by     Int?
+  owner_override_at     DateTime?
   created_at    DateTime?        @default(now())
   driver        Driver           @relation("assigned_driver", fields: [driver_id], references: [driver_id], onDelete: Cascade)
   vehicle       TransportVehicle @relation(fields: [vehicle_id], references: [vehicle_id], onDelete: Cascade)
@@ -785,7 +789,7 @@ model Invoice {
   // The live billing studio writes these fields from the admin's review. They
   // are SNAPSHOTS of what was printed: the Invoice row may later be re-read
   // while the customer's copy stays exactly as issued.
-  invoice_type             String?   @default("SINGLE_TRIP")
+  invoice_type             String    @default("SINGLE_TRIP")
   bill_format              String?   @default("SINGLE_VEHICLE")
   supply_type              String?   @default("EXEMPT_SUPPLY")
   place_of_supply          String?   @default("Bihar")
@@ -826,6 +830,7 @@ model Invoice {
   @@index([status], map: "idx_invoices_status")
   @@index([booking_id], map: "idx_invoices_booking")
   @@index([trip_id], map: "idx_invoices_trip")
+  @@index([invoice_type], map: "idx_invoices_type")
   @@index([bill_format], map: "idx_invoices_bill_format")
   @@index([sent_at], map: "idx_invoices_sent_at")
   @@map("invoices")
@@ -853,7 +858,7 @@ model InvoiceLineItem {
   amount          Float     @default(0)
   sort_order      Int       @default(0)
   created_at      DateTime  @default(now())
-  updated_at      DateTime  @updatedAt
+  updated_at      DateTime  @default(now()) @updatedAt
   invoice         Invoice   @relation(fields: [invoice_id], references: [invoice_id], onDelete: Cascade)
   trip            Trip?     @relation(fields: [trip_id], references: [trip_id], onDelete: SetNull)
 
@@ -1372,10 +1377,11 @@ model Enquiry {
   session_key                                   String?
   idempotency_key                               String?            @unique(map: "idx_enquiries_idempotency_key")
   // Persisted origin marker. 'ADMIN_PANEL' when an authenticated admin created
-  // the enquiry; 'WEBSITE' for the customer-facing form. NULL on legacy rows
-  // that predate this column — their origin is recovered from the
-  // ENQUIRY_CREATED audit event, never guessed from a request body.
-  source                                        String?            @db.VarChar(32)
+  // the enquiry; 'WEBSITE' for the customer-facing form. New rows default
+  // conservatively to WEBSITE (never admin-created). Legacy rows keep NULL —
+  // their origin is recovered from the ENQUIRY_CREATED audit event, never
+  // guessed from a request body.
+  source                                        String?            @default("WEBSITE") @db.VarChar(32)
   pickup_location                               String
   pickup_address                                String?
   pickup_latitude                               Float?
@@ -1416,6 +1422,8 @@ model Enquiry {
   offer_updated_at                               DateTime?          @db.Timestamptz(6)
   price_status                                  EnquiryPriceStatus @default(NOT_QUOTED)
   quote_remarks                                 String?
+  payment_terms                                 String?
+  internal_remarks                              String?
   quoted_by_admin_id                            Int?
   quoted_at                                     DateTime?
   status                                        EnquiryStatus      @default(ENQUIRY_SUBMITTED)
@@ -1597,6 +1605,10 @@ model booking_quotation_snapshots {
   payment_schedule_type    QuotationPaymentScheduleType
   schedule_total           Float
   schedule_remaining       Float
+  discount                 Float                        @default(0)
+  final_payable_amount     Float                        @default(0)
+  payment_terms            String?
+  internal_remarks         String?
   captured_at              DateTime                     @default(now())
   bookings                 Booking                      @relation(fields: [booking_id], references: [booking_id], onDelete: Cascade)
   quotations               quotations?                  @relation(fields: [quotation_id], references: [quotation_id])
@@ -1615,7 +1627,7 @@ model quotation_charges {
   // its own rate and the tax amount computed from rate × quantity. The
   // aggregate quotation.additional_charges_tax remains the server-derived sum
   // of these rows, so the summary and the invoice line always agree.
-  tax_type      String?    @default("NO_TAX")
+  tax_type      String?    @default("NO_TAX") @db.VarChar(20)
   tax_rate      Float?
   tax_amount    Float      @default(0)
   total         Float
@@ -1663,6 +1675,10 @@ model quotation_versions {
   advance_after_loading_percentage Float?
   schedule_total                   Float
   schedule_remaining               Float
+  discount                         Float                        @default(0)
+  final_payable_amount             Float                        @default(0)
+  payment_terms                    String?
+  internal_remarks                 String?
   remarks                          String?
   changed_by_admin_id              Int?
   change_reason                    String?
@@ -1695,6 +1711,11 @@ model quotations {
   advance_after_loading_percentage              Float?
   schedule_total                                Float                         @default(0)
   schedule_remaining                            Float                         @default(0)
+  discount                                      Float                         @default(0)
+  final_payable_amount                          Float                         @default(0)
+  payment_terms                                 String?
+  internal_remarks                              String?
+  confirmed_final_payable_amount                Float?
   remarks                                       String?
   status                                        QuotationStatus               @default(DRAFT)
   quoted_at                                     DateTime?
@@ -2426,17 +2447,17 @@ model TransportRequest {
   quoteValidUntil       DateTime?                @db.Timestamptz(6)
   preparedByName        String?                  @db.VarChar(100)
   paymentScheduleType   String                   @default("BOOKING_LOADING_BALANCE") @db.VarChar(30)
-  paymentMilestones      Json   @db.JsonB
-  additionalChargeItems  Json   @db.JsonB
+  paymentMilestones      Json                   @default("[]") @db.JsonB
+  additionalChargeItems  Json                   @default("[]") @db.JsonB
   additionalChargesTaxInr Int                    @default(0)
   totalBillingAmountInr Int                      @default(0)
-  assignedVehicle        TransportVehicle?        @relation("transport_request_assigned_vehicle", fields: [assignedVehicleId], references: [vehicle_id], onDelete: SetNull)
-  assignedDriver         Driver?                 @relation("transport_request_assigned_driver", fields: [assignedDriverId], references: [driver_id], onDelete: SetNull)
+  assignedVehicle        TransportVehicle?        @relation("transport_request_assigned_vehicle", fields: [assignedVehicleId], references: [vehicle_id], onDelete: SetNull, map: "transport_requests_assigned_vehicle_fk")
+  assignedDriver         Driver?                 @relation("transport_request_assigned_driver", fields: [assignedDriverId], references: [driver_id], onDelete: SetNull, map: "transport_requests_assigned_driver_fk")
   confirmedAt            DateTime?                @db.Timestamptz(6)
   whatsappAckStatus      WhatsAppAckStatus        @default(PENDING)
   whatsappMessageId      String?                  @db.VarChar(100)
   createdAt              DateTime                 @default(now()) @db.Timestamptz(6)
-  updatedAt              DateTime                 @updatedAt @db.Timestamptz(6)
+  updatedAt              DateTime                 @default(now()) @updatedAt @db.Timestamptz(6)
 
   timelineEvents         TransportTimelineEvent[]
 
@@ -2444,6 +2465,10 @@ model TransportRequest {
   @@index([customerPhone], map: "idx_transport_request_phone")
   @@index([idempotencyKey], map: "idx_transport_request_idempotency")
   @@index([createdAt], map: "idx_transport_request_created")
+  @@index([assignedVehicleId], map: "idx_transport_request_assigned_vehicle")
+  @@index([assignedDriverId], map: "idx_transport_request_assigned_driver")
+  @@index([status, createdAt(sort: Desc)], map: "idx_transport_request_status_created")
+  @@index([offerUpdatedAt], map: "idx_transport_request_offer_updated")
   @@map("transport_requests")
 }
 

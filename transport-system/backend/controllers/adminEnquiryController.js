@@ -32,6 +32,7 @@ const { ValidationError, NotFoundError } = require('../utils/AppError');
 const { isDatabaseConnectionError } = require('../utils/dbErrors');
 const {
   newRequestId,
+  requestPath,
   attachRequestId,
   logEndpointError,
   toJsonSafe,
@@ -148,9 +149,12 @@ const listEnquiries = asyncHandler(async (req, res, next) => {
     // (sanitized query params only — never raw search terms/PII) and return a
     // generic message with no stack/SQL/credential leakage.
     const requestId = newRequestId();
-    logEndpointError(logger, {
+    const requestLogger =
+      req && req.log && typeof req.log.error === 'function' ? req.log : logger;
+    logEndpointError(requestLogger, {
       requestId,
       route: 'GET /api/admin/enquiries',
+      path: requestPath(req),
       method: 'GET',
       query: req.query || {},
       allowKeys: [
@@ -169,21 +173,11 @@ const listEnquiries = asyncHandler(async (req, res, next) => {
       return next(attachRequestId(err, requestId));
     }
 
-    const pageSize = safePositiveInt(req.query?.page_size || req.query?.limit, 25, 100);
+    // Return ONLY the generic server-error contract + correlation id. Internal
+    // details (Prisma code/meta, SQL, stack, PII) stay in the server log.
     return res.status(500).json({
-      success: false,
       error: 'Internal server error',
-      message: 'Internal server error',
-      errorCode: 'INTERNAL_ERROR',
       requestId,
-      data: [],
-      pagination: {
-        total: 0,
-        page: safePositiveInt(req.query?.page, 1),
-        page_size: pageSize,
-        total_pages: 1,
-      },
-      timestamp: new Date().toISOString(),
     });
   }
 });

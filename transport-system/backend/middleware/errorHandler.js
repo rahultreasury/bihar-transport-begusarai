@@ -3,6 +3,12 @@ const {
 } = require('../utils/AppError');
 const { logger } = require('../utils/logger');
 const { isDatabaseConnectionError } = require('../utils/dbErrors');
+const {
+  requestPath,
+  safeQueryForLog,
+  DEFAULT_SAFE_QUERY_KEYS,
+  buildServerErrorLogPayload,
+} = require('../utils/requestDiagnostics');
 
 function isAppError(err) {
   return err instanceof AppError || (err && typeof err === 'object' && err.errorCode && err.statusCode);
@@ -13,11 +19,41 @@ function toErrorDetails(err) {
   return [];
 }
 
-function requestPath(req) {
-  const raw = (req && (req.originalUrl || req.url || req.path)) || '';
-  if (typeof raw !== 'string') return '';
-  const queryIndex = raw.indexOf('?');
-  return queryIndex === -1 ? raw : raw.slice(0, queryIndex);
+function logRequestError(req, { requestId, path, statusCode, errorCode, err }) {
+  const method = (req && req.method) || 'GET';
+  const sanitizedQuery = safeQueryForLog(
+    (req && req.query) || {},
+    DEFAULT_SAFE_QUERY_KEYS
+  );
+  const payload = buildServerErrorLogPayload({
+    requestId,
+    method,
+    path,
+    sanitizedQuery,
+    err,
+  });
+  const log =
+    req && req.log && typeof req.log.error === 'function' ? req.log : logger;
+  log.error(
+    {
+      ...payload,
+      route: `${payload.method} ${path}`,
+      url: path,
+      statusCode,
+      errorCode,
+      // Backward-compatible aliases.
+      code: payload.errCode,
+      userId: req?.user?.user_id || null,
+      err: {
+        name: payload.errName,
+        code: payload.errCode,
+        meta: payload.errMeta,
+        message: payload.errMessage,
+        stack: payload.errStack,
+      },
+    },
+    'request.error'
+  );
 }
 
 module.exports = function errorHandler(err, req, res, next) {
@@ -30,25 +66,16 @@ module.exports = function errorHandler(err, req, res, next) {
   // authentication failures (401) or generic server errors (500).
   if (isDatabaseConnectionError(err)) {
     const timestamp = new Date().toISOString();
-    logger.error(
-      {
-        requestId,
-        method: req.method,
-        route: `${req.method} ${path}`,
-        url: path,
-        statusCode: 503,
-        errorCode: 'SERVICE_UNAVAILABLE',
-        code: err?.code,
-        userId: req.user?.user_id || null,
-        err: {
-          name: err?.name,
-          message: err?.message,
-          code: err?.code,
-          stack: err?.stack,
-        },
-      },
-      'request.error'
-    );
+    logRequestError(req, {
+      requestId,
+      path,
+      statusCode: 503,
+      errorCode: 'SERVICE_UNAVAILABLE',
+      err,
+    });
+    if (requestId && res && typeof res.setHeader === 'function') {
+      res.setHeader('X-Request-Id', requestId);
+    }
     return res.status(503).json({
       success: false,
       error: 'Database temporarily unavailable. Please try again shortly.',
@@ -67,33 +94,30 @@ module.exports = function errorHandler(err, req, res, next) {
 
   const timestamp = new Date().toISOString();
 
-  // Structured logging: capture request id, method, sanitized route/url, and
-  // error context. Query strings are never logged here because they may carry
-  // customer search terms/PII; list controllers log allow-listed, redacted
-  // query params separately. Internal error details stay server-side only.
-  logger.error(
-    {
-      requestId,
-      method: req.method,
-      route: `${req.method} ${path}`,
-      url: path,
-      statusCode,
-      errorCode,
-      code: err?.code,
-      userId: req.user?.user_id || null,
-      err: {
-        name: err?.name,
-        message: err?.message,
-        code: err?.code,
-        stack: err?.stack,
-      },
-    },
-    'request.error'
-  );
+  logRequestError(req, {
+    requestId,
+    path,
+    statusCode,
+    errorCode,
+    err,
+  });
 
-  // Never leak stack traces, SQL, database/driver error text, or PII in
-  // responses. Only explicit AppError messages (validation/business errors)
-  // are client-safe; every unexpected failure returns a generic message.
+  if (requestId && res && typeof res.setHeader === 'function') {
+    res.setHeader('X-Request-Id', requestId);
+  }
+
+  // Unexpected server errors (Prisma, SQL, driver crashes, etc.) return ONLY
+  // the generic error + correlation id. Never leak stack traces, SQL, database
+  // error text, credentials or customer PII in responses.
+  if (!isAppError(err)) {
+    return res.status(500).json({
+      error: 'Internal server error',
+      requestId,
+    });
+  }
+
+  // Explicit AppError validation/business errors keep their client-safe
+  // message and structured contract.
   res.status(statusCode).json({
     success: false,
     error: message,
@@ -104,4 +128,3 @@ module.exports = function errorHandler(err, req, res, next) {
     requestId,
   });
 };
-

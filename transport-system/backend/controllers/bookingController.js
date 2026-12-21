@@ -20,6 +20,7 @@ const { validateRequest } = require('../middleware/validateRequest');
 const { logger } = require('../utils/logger');
 const {
   newRequestId,
+  requestPath,
   attachRequestId,
   logEndpointError,
   toJsonSafe,
@@ -267,9 +268,12 @@ function createBookingController(deps = {}) {
       // Short server-owned request id; structured server-side logging with
       // sanitized query params (search redacted), never leaking stack/SQL/PII.
       const requestId = newRequestId();
-      logEndpointError(logger, {
+      const requestLogger =
+        req && req.log && typeof req.log.error === 'function' ? req.log : logger;
+      logEndpointError(requestLogger, {
         requestId,
         route: 'GET /api/admin/bookings',
+        path: requestPath(req),
         method: 'GET',
         query: req.query || {},
         allowKeys: [
