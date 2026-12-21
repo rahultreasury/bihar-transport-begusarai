@@ -469,6 +469,32 @@ function toCustomerEvent(ev) {
 }
 
 /**
+ * Whether an admin created this enquiry, using the same persisted rules as
+ * EnquiryService.isAdminCreatedEnquiry():
+ *   1. the explicit `source` marker;
+ *   2. legacy NULL rows: the ENQUIRY_CREATED audit event.
+ * A client-supplied field is never involved.
+ */
+function isAdminCreatedFromRow(e, events = []) {
+  if (!e) return false;
+  const marker = e.source ? String(e.source).toUpperCase() : null;
+  if (marker) return marker === 'ADMIN_PANEL' || marker === 'ADMIN_DASHBOARD';
+
+  const creation = events.find(
+    (ev) => (ev.event_type || ev.type) === 'ENQUIRY_CREATED'
+  );
+  if (!creation || creation.actor_type !== 'ADMIN') return false;
+  const meta =
+    creation.metadata && typeof creation.metadata === 'object' ? creation.metadata : {};
+  const metaSource = String(meta.source || '').toLowerCase();
+  return (
+    metaSource === 'admin_panel' ||
+    metaSource === 'manual' ||
+    meta.created_by_admin_id != null
+  );
+}
+
+/**
  * ADMIN DTO — the full workspace payload for GET /api/admin/enquiries/:id.
  * Includes driver mobile because dispatch must be able to call the driver.
  *
@@ -479,6 +505,11 @@ function toCustomerEvent(ev) {
 function toAdminEnquiry(e, events = []) {
   return {
     ...buildCore(e),
+    // Persisted origin marker + a single boolean the Give Rate screen can use
+    // to decide between "Save quotation" and "Save Rate & Create Booking".
+    // Only admin responses carry this; customer DTOs never do.
+    source: e.source || null,
+    is_admin_created: isAdminCreatedFromRow(e, events),
     customer_id: e.customer_id || null,
     session_key: e.session_key || null,
     // PHASE B — the canonical COMMERCIAL state of this enquiry.
@@ -608,35 +639,39 @@ function toAdminEnquiry(e, events = []) {
  * @returns {object}
  */
 function toAdminEnquiryRow(e) {
+  const row = e && typeof e === 'object' ? e : {};
   return {
-    enquiry_id: e.enquiry_id,
-    enquiry_number: e.enquiry_number,
-    reference_code: e.reference_code || e.enquiry_number,
-    customer_name: e.customer_name,
-    customer_mobile: e.customer_mobile,
-    pickup_location: e.pickup_location,
-    drop_location: e.drop_location,
-    requested_vehicle_name: e.requested_vehicle_name || null,
-    material: e.material,
-    quantity: num(e.quantity),
-    quantity_unit: e.quantity_unit || null,
-    weight: num(e.weight),
-    weight_unit: e.weight_unit || null,
-    distance_km: num(e.distance_km),
-    pickup_date: e.pickup_date,
-    pickup_time: e.pickup_time,
-    status: e.status,
-    price_status: e.price_status,
-    estimated_price_min: num(e.estimated_price_min),
-    estimated_price_max: num(e.estimated_price_max),
-    final_quoted_price: num(e.final_quoted_price),
-    assigned_driver_id: e.assigned_driver_id || null,
-    assigned_driver_name: e.assignedDriver ? e.assignedDriver.driver_name : (e.assigned_driver_name || null),
-    assigned_vehicle_id: e.assigned_vehicle_id || null,
-    assigned_vehicle_number: e.assigned_vehicle_number || null,
-    booking_number: e.booking ? e.booking.booking_number : null,
-    created_at: e.created_at,
-    updated_at: e.updated_at,
+    enquiry_id: row.enquiry_id ?? null,
+    enquiry_number: row.enquiry_number ?? null,
+    reference_code: row.reference_code || row.enquiry_number || null,
+    customer_name: row.customer_name ?? null,
+    customer_mobile: row.customer_mobile ?? null,
+    pickup_location: row.pickup_location ?? null,
+    drop_location: row.drop_location ?? null,
+    requested_vehicle_name: row.requested_vehicle_name || null,
+    material: row.material ?? null,
+    quantity: num(row.quantity),
+    quantity_unit: row.quantity_unit || null,
+    weight: num(row.weight),
+    weight_unit: row.weight_unit || null,
+    distance_km: num(row.distance_km),
+    pickup_date: row.pickup_date ?? null,
+    pickup_time: row.pickup_time ?? null,
+    status: row.status ?? null,
+    price_status: row.price_status ?? null,
+    estimated_price_min: num(row.estimated_price_min),
+    estimated_price_max: num(row.estimated_price_max),
+    final_quoted_price: num(row.final_quoted_price),
+    assigned_driver_id: row.assigned_driver_id || null,
+    assigned_driver_name:
+      row.assignedDriver?.driver_name ||
+      row.assigned_driver_name ||
+      null,
+    assigned_vehicle_id: row.assigned_vehicle_id || null,
+    assigned_vehicle_number: row.assigned_vehicle_number || null,
+    booking_number: row.booking?.booking_number || null,
+    created_at: row.created_at ?? null,
+    updated_at: row.updated_at ?? null,
   };
 }
 
@@ -765,6 +800,7 @@ module.exports = {
   partnerSelect,
   customerRelationSelect,
   adminRelationSelect,
+  onlyKnownRelations,
   toCustomerEnquiry,
   toCustomerEnquirySummary,
   toCustomerEvent,

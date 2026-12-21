@@ -2562,3 +2562,33 @@ html.admin-dark body {
     animation: none;
   }
 }
+
+/* Total Orders console — the global mobile form rule above enlarges every
+   input/select to 16px with 12px padding, which clips compact selects and
+   pushes text under the search icon on /admin/bookings/overview. These scoped
+   overrides keep the iOS zoom guard (16px) and a comfortable touch target
+   while restoring the console's intended insets. Nothing outside `.bt-orders`
+   is affected. */
+@media (max-width: 768px) {
+  .bt-orders input[type='text'],
+  .bt-orders select {
+    height: 40px !important;
+    padding-top: 0 !important;
+    padding-bottom: 0 !important;
+    font-size: 16px !important;
+  }
+
+  .bt-orders input[type='text'] {
+    padding-left: 36px !important;
+    padding-right: 36px !important;
+  }
+
+  .bt-orders select {
+    padding-left: 10px !important;
+    padding-right: 30px !important;
+  }
+
+  .bt-orders input[type='checkbox'] {
+    padding: 0 !important;
+  }
+}

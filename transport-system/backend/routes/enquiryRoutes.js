@@ -174,6 +174,7 @@ const adminQuoteWrite = [protect, adminOnly, quoteWriteLimiter];
 
 router.get('/:id/quotation', adminQuoteRead, quotationController.getQuotation);
 router.post('/:id/quotation', adminQuoteWrite, quotationController.saveQuotation);
+router.post('/:id/quotation/rate-and-book', adminQuoteWrite, quotationController.saveRateAndCreateBooking);
 router.post('/:id/quotation/send', adminQuoteWrite, quotationController.sendQuotation);
 router.get('/:id/quotation/download', adminQuoteRead, quotationController.downloadQuotation);
 router.post('/:id/confirm', adminQuoteWrite, quotationController.confirmOrderDirect);

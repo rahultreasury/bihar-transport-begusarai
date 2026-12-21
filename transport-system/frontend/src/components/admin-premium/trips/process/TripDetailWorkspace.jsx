@@ -34,6 +34,7 @@ import ErrorBoundary from '../../../../components/ErrorBoundary';
 import VehicleWorkspace from './VehicleWorkspace';
 import LoadingWorkspace from './LoadingWorkspace';
 import DeliveryWorkspace from './DeliveryWorkspace';
+import PodCompletionWorkspace from './pod/PodCompletionWorkspace';
 import PodWorkspace from './PodWorkspace';
 import CompletionWorkspace from './CompletionWorkspace';
 import TripBillingWorkspace from './TripBillingWorkspace';
@@ -62,7 +63,6 @@ const TABS = [
 
 const TAB_ALIASES = Object.freeze({
   tracking: 'transit',
-  delivery: 'pod',
   summary: 'pod',
   completed: 'pod',
 });
@@ -244,18 +244,24 @@ export default function TripDetailWorkspace() {
   const navigate = useNavigate();
   const searchParams = useMemo(() => new URLSearchParams(location.search), [location.search]);
   const rawTabParam = searchParams.get('tab');
+  const rawTabKey = String(rawTabParam || '').trim().toLowerCase();
   const tabFromQuery = resolveTabId(rawTabParam);
   const stageParam = searchParams.get('stage');
   const selectedStageKey = normalizeLifecycleStageKey(stageParam);
   const stageTab = selectedStageKey ? lifecycleStageTab(selectedStageKey) : null;
-  // ONE source of truth for the visible tab: an explicit `?stage=` owns the
-  // view (so a stale `?tab=loading&stage=TRANSIT` can never show Loading), and
-  // `?tab=` is the fallback. Legacy aliases (tracking/delivery/summary) are
-  // normalised onto real tab ids. Dispatch is a dedicated route, so it never
-  // paints the Loading tab while redirecting.
-  const activeTab = stageTab && VALID_TAB_IDS.has(stageTab)
-    ? stageTab
-    : (selectedStageKey === 'DISPATCH' ? 'overview' : (tabFromQuery || 'overview'));
+  // ONE source of truth for the visible view: an explicit `?stage=` owns it
+  // (so a stale `?tab=loading&stage=TRANSIT` can never show Loading), and
+  // `?tab=` is the fallback. Delivery is a dedicated view rendered below the
+  // untouched chrome sections, not a tab in TABS, so it is matched explicitly.
+  // Legacy aliases (tracking/summary/completed) normalise onto real tab ids.
+  // Dispatch is a dedicated route, so it never paints the Loading tab while
+  // redirecting.
+  const isDeliveryRequested = rawTabKey === 'delivery' || selectedStageKey === 'DELIVERY';
+  const activeTab = isDeliveryRequested
+    ? 'delivery'
+    : (stageTab && VALID_TAB_IDS.has(stageTab)
+      ? stageTab
+      : (selectedStageKey === 'DISPATCH' ? 'overview' : (tabFromQuery || 'overview')));
   const backPath = useMemo(() => getValidBackPath(location), [location]);
 
   // ── Backwards compatibility: `?tab=transit` is the legacy alias for the
@@ -270,6 +276,9 @@ export default function TripDetailWorkspace() {
   // Canonicalise the URL so `?tab=` and `?stage=` can never disagree.
   useEffect(() => {
     if (!searchParams.has('tab') && !searchParams.has('stage')) return;
+    // `?tab=transit` redirects to the dedicated full-screen route; let that
+    // redirect win instead of rewriting the query in place.
+    if (rawTabKey === 'transit') return;
     if (selectedStageKey === 'DISPATCH') {
       const dispatchPath = `/admin/trips/${tripId}/dispatch`;
       if (location.pathname !== dispatchPath) {
@@ -305,6 +314,7 @@ export default function TripDetailWorkspace() {
     location.search,
     location.state,
     navigate,
+    rawTabKey,
     searchParams,
     selectedStageKey,
     tripId,
@@ -316,6 +326,10 @@ export default function TripDetailWorkspace() {
   const [documents, setDocuments] = useState([]);
   const [timeline, setTimeline] = useState([]);
   const [delivery, setDelivery] = useState(null);
+  const [deliveryReadiness, setDeliveryReadiness] = useState(null);
+  const [deliveryReadinessError, setDeliveryReadinessError] = useState(null);
+  const [dispatchWorkspace, setDispatchWorkspace] = useState(null);
+  const [dispatchWorkspaceError, setDispatchWorkspaceError] = useState(null);
   const [vehicleAssignment, setVehicleAssignment] = useState(null);
   const [podData, setPodData] = useState(null);
   const [completionData, setCompletionData] = useState(null);
@@ -355,22 +369,42 @@ export default function TripDetailWorkspace() {
     [timeline]
   );
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (options = {}) => {
+    // Initial load shows the full-page loader; re-reads after an action or a
+    // Refresh keep the workspace mounted so local drafts (Delivery) survive.
+    const silent = Boolean(options && typeof options === 'object' && options.silent === true);
+    if (!silent) setLoading(true);
     setLoadError(null);
     try {
       const [
         tripRes, workflowRes, docsRes, timelineRes, deliveryRes,
+        readinessResult, dispatchResult,
       ] = await Promise.all([
         adminAPI.getTrip(tripId),
         adminAPI.getTripWorkflow(tripId).catch(() => null),
         adminAPI.tripOperations.getDocuments(tripId).catch(() => null),
         adminAPI.tripOperations.getTimeline(tripId).catch(() => null),
         adminAPI.tripOperations.getDelivery(tripId).catch(() => null),
+        adminAPI.tripOperations.getDeliveryReadiness(tripId)
+          .then((r) => ({ ok: true, data: r?.data?.data || r?.data || null }))
+          .catch((err) => ({
+            ok: false,
+            error: err?.response?.data?.message || 'Delivery readiness could not be loaded.',
+          })),
+        adminAPI.tripOperations.getDispatchWorkspace(tripId)
+          .then((r) => ({ ok: true, data: r?.data?.data || r?.data || null }))
+          .catch((err) => ({
+            ok: false,
+            error: err?.response?.data?.message || 'The dispatch workspace could not be loaded.',
+          })),
       ]);
 
       const loadedTrip = tripRes?.data?.data || tripRes?.data || null;
       setTrip(loadedTrip);
+      setDeliveryReadiness(readinessResult.ok ? readinessResult.data : null);
+      setDeliveryReadinessError(readinessResult.ok ? null : readinessResult.error);
+      setDispatchWorkspace(dispatchResult.ok ? dispatchResult.data : null);
+      setDispatchWorkspaceError(dispatchResult.ok ? null : dispatchResult.error);
       setWorkflow(workflowRes?.data?.data || null);
       // GET /trips/:id/documents → { success, data: checklist.items, checklist }
       setDocuments(
@@ -433,7 +467,7 @@ export default function TripDetailWorkspace() {
 
   const refresh = useCallback(async () => {
     setRefreshing(true);
-    await load();
+    await load({ silent: true });
     setRefreshing(false);
   }, [load]);
 
@@ -451,10 +485,20 @@ export default function TripDetailWorkspace() {
       setActionError(null);
       try {
         await fn();
-        await load();
+        await load({ silent: true });
         return true;
       } catch (err) {
-        setActionError(err?.response?.data?.message || 'That action could not be completed.');
+        const data = err?.response?.data || {};
+        const baseMessage = data.message || 'That action could not be completed.';
+        const rawBlockers = Array.isArray(data.blockers)
+          ? data.blockers
+          : (Array.isArray(data.details) ? data.details : []);
+        const labels = rawBlockers
+          .map((blocker) => (typeof blocker === 'string'
+            ? blocker
+            : (blocker?.label || blocker?.message || blocker?.code)))
+          .filter(Boolean);
+        setActionError(labels.length ? `${baseMessage} (${labels.join(', ')})` : baseMessage);
         return false;
       } finally {
         setBusy(null);
@@ -727,7 +771,7 @@ export default function TripDetailWorkspace() {
         </div>
 
         {/* ── Non-blocking preview banner for unmet prerequisites ── */}
-        {selectedStage ? (
+        {selectedStage && activeTab !== 'delivery' && activeTab !== 'pod' ? (
           <StagePreviewBanner
             stage={selectedStage}
             requirement={selectedStage.requirement}
@@ -737,6 +781,30 @@ export default function TripDetailWorkspace() {
 
         {/* ── Tab content ────────────────────────────────────────── */}
         <div key={activeTab}>
+          {activeTab === 'delivery' && (
+            <DeliveryWorkspace
+              key={trip.trip_id || tripId}
+              tripId={tripId}
+              trip={trip}
+              stages={stages}
+              ops={adminAPI.tripOperations}
+              delivery={delivery}
+              readiness={deliveryReadiness}
+              readinessError={deliveryReadinessError}
+              dispatchWorkspace={dispatchWorkspace}
+              dispatchWorkspaceError={dispatchWorkspaceError}
+              documents={documents}
+              financials={financials}
+              timeline={timeline}
+              busy={busy}
+              actionError={actionError}
+              onRun={onRun}
+              onRefresh={refresh}
+              onBack={() => goTab('overview')}
+              onOpenTab={goTab}
+              customerName={displayName}
+            />
+          )}
           {activeTab === 'overview' && (
             <>
               {selectedStageKey ? (
@@ -818,18 +886,24 @@ export default function TripDetailWorkspace() {
             />
           )}
           {activeTab === 'pod' && (
-            <PodTab
+            <PodCompletionWorkspace
+              key={trip.trip_id || tripId}
               tripId={tripId}
               trip={trip}
-              stages={stages}
-              delivery={delivery}
-              pod={podData}
-              completion={completionData}
-              documents={documents}
-              timeline={timeline}
               ops={adminAPI.tripOperations}
+              dispatchWorkspace={dispatchWorkspace}
+              dispatchWorkspaceError={dispatchWorkspaceError}
+              documents={documents}
+              delivery={delivery}
+              timeline={timeline}
+              financials={financials}
               busy={busy}
+              actionError={actionError}
               onRun={onRun}
+              onRefresh={refresh}
+              onBack={() => goTab('overview')}
+              onOpenTab={goTab}
+              customerName={displayName}
             />
           )}
           {activeTab === 'history' && (
@@ -1944,7 +2018,7 @@ function PaymentsTab({ tripId, trip, financials, transactions, onRefresh }) {
   );
 }
 
-function PodTab({ tripId, trip, stages, delivery, pod, completion, documents, timeline, ops, busy, onRun }) {
+function PodTab({ tripId, trip, stages, pod, completion, documents, timeline, ops, busy, onRun }) {
   return (
     <div className="space-y-6">
       <PodWorkspace
@@ -1954,15 +2028,6 @@ function PodTab({ tripId, trip, stages, delivery, pod, completion, documents, ti
         ops={ops}
         pod={pod}
         documents={documents}
-        busy={busy}
-        onRun={onRun}
-      />
-      <DeliveryWorkspace
-        tripId={tripId}
-        trip={trip}
-        stages={stages}
-        ops={ops}
-        delivery={delivery}
         busy={busy}
         onRun={onRun}
       />

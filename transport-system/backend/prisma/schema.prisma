@@ -1371,6 +1371,11 @@ model Enquiry {
   customer_email                                String?
   session_key                                   String?
   idempotency_key                               String?            @unique(map: "idx_enquiries_idempotency_key")
+  // Persisted origin marker. 'ADMIN_PANEL' when an authenticated admin created
+  // the enquiry; 'WEBSITE' for the customer-facing form. NULL on legacy rows
+  // that predate this column — their origin is recovered from the
+  // ENQUIRY_CREATED audit event, never guessed from a request body.
+  source                                        String?            @db.VarChar(32)
   pickup_location                               String
   pickup_address                                String?
   pickup_latitude                               Float?
@@ -1441,6 +1446,7 @@ model Enquiry {
 
   @@index([customer_id], map: "idx_enquiries_customer")
   @@index([client_id], map: "idx_enquiries_client")
+  @@index([source], map: "idx_enquiries_source")
   @@index([booking_id], map: "idx_enquiries_booking")
   @@index([customer_mobile], map: "idx_enquiries_mobile")
   @@index([session_key], map: "idx_enquiries_session")

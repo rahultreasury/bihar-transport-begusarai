@@ -560,6 +560,7 @@ class QuotationService {
         reference_code: true,
         status: true,
         booking_id: true,
+        source: true,
         distance_km: true,
         weight: true,
         weight_unit: true,
@@ -619,6 +620,49 @@ class QuotationService {
     const existing = await this.loadQuotation(enquiryId);
     QuotationService.assertEditable(existing);
 
+    const prepared = this._prepareQuotation(enquiry, input, admin, existing);
+
+    const saved = await this.prisma.$transaction((tx) =>
+      this._persistQuotation(tx, { enquiry, existing, prepared, admin, input })
+    );
+
+    // A DRAFT quote is internal — the customer must never see a number that was
+    // not deliberately sent to them. Mirrors the existing enquiry rule.
+    await this._recordEvent(enquiry.enquiry_id, 'QUOTATION_SAVED', {
+      message: `Quotation ${saved.quotation_number} saved — total billing amount ₹${saved.total_billing_amount.toLocaleString('en-IN')}`,
+      metadata: {
+        quotation_id: saved.quotation_id,
+        total_billing_amount: saved.total_billing_amount,
+        schedule_total: saved.schedule_total,
+      },
+      customerVisible: false,
+    });
+
+    // Sync enquiry.price_status to match quotation status for consistency.
+    // DRAFT/RATE_QUOTED -> QUOTED (prepared but not sent)
+    // SENT -> SENT (handled in sendQuotation)
+    // CONVERTED -> ACCEPTED (handled in confirmOrder)
+    if (saved.status === 'DRAFT' || saved.status === 'RATE_QUOTED') {
+      await this.prisma.enquiry.update({
+        where: { enquiry_id: enquiry.enquiry_id },
+        data: { price_status: 'QUOTED' },
+      });
+    }
+
+    logger.info(
+      { enquiryId: enquiry.enquiry_id, quotationId: saved.quotation_id, adminId: admin.adminId },
+      'quotation.saved',
+    );
+
+    return saved;
+  }
+
+  /**
+   * Validate the operator's raw inputs and recompute every figure
+   * server-side. Shared by saveQuotation() and the atomic admin direct-book
+   * conversion so the stored money is produced by exactly one code path.
+   */
+  _prepareQuotation(enquiry, input, admin, existing) {
     // ── Validate the operator's inputs ──────────────────────────────────────
     const rate_type = requireEnum(input.rate_type || 'FIXED', RATE_TYPES, 'rate_type');
 
@@ -782,161 +826,139 @@ class QuotationService {
       }
     }
 
-    const saved = await this.prisma.$transaction(async (tx) => {
-      // Freeze the previous numbers before they are overwritten, so the audit
-      // trail keeps every amount the customer was ever shown.
-      if (existing && (existing.status === 'SENT' || existing.status === 'CONVERTED')) {
-        const last = await tx.quotation_versions.findFirst({
-          where: { quotation_id: existing.quotation_id },
-          orderBy: { version_number: 'desc' },
-          select: { version_number: true },
-        });
-        await tx.quotation_versions.create({
-          data: {
-            quotation_id: existing.quotation_id,
-            version_number: (last?.version_number ?? 0) + 1,
-            rate_type: existing.rate_type,
-            rate: existing.rate,
-            freight: existing.freight,
-            total_freight: existing.total_freight,
-            gst_type: existing.gst_type,
-            gst_percentage: existing.gst_percentage,
-            gst_amount: existing.gst_amount,
-            total_additional_charges: existing.total_additional_charges,
-            additional_charges_tax: existing.additional_charges_tax,
-            total_billing_amount: existing.total_billing_amount,
-            validity_days: existing.validity_days,
-            payment_schedule_type: existing.payment_schedule_type,
-            booking_amount: existing.booking_amount,
-            advance_after_loading_percentage: existing.advance_after_loading_percentage,
-            schedule_total: existing.schedule_total,
-            schedule_remaining: existing.schedule_remaining,
-            remarks: existing.remarks,
-            changed_by_admin_id: admin.adminId ?? null,
-            change_reason: optionalString(input.change_reason, 'change_reason', 255),
-          },
-        });
-      }
+    return { data, charges, schedule, nextStatus, quoteReadyPath };
+  }
 
-      let quotation;
-      if (existing) {
-        quotation = await tx.quotations.update({
-          where: { quotation_id: existing.quotation_id },
-          data: { ...data, status: nextStatus },
-          include: QuotationService.QUOTATION_INCLUDE(),
-        });
-      } else {
-        // The quotation_number IS the enquiry's canonical BTB-{serial} code
-        // (Request ID = Enquiry ID = Quotation ID = Booking ID), which is
-        // known BEFORE the insert — no placeholder and no second update are
-        // needed. The code is never derived from Math.random(), a UUID, a
-        // date or client input.
-        const inserted = await tx.quotations.create({
-          data: {
-            ...data,
-            enquiry_id: enquiry.enquiry_id,
-            status: nextStatus,
-            quotation_number: QuotationService.buildQuotationNumber(enquiry),
-            updated_at: new Date(),
-          },
-          select: { quotation_id: true },
-        });
-
-        quotation = { quotation_id: inserted.quotation_id };
-      }
-
-      // Exactly one canonical quotation per enquiry, enforced by the DB.
-      if (!existing) {
-        await tx.enquiry.update({
-          where: { enquiry_id: enquiry.enquiry_id },
-          data: { quotation_id: quotation.quotation_id },
-        });
-      }
-
-      // Charges and milestones are replaced wholesale: the operator's list is
-      // the truth, so a removed line must actually disappear.
-      await tx.quotation_charges.deleteMany({ where: { quotation_id: quotation.quotation_id } });
-      if (charges.length) {
-        await tx.quotation_charges.createMany({
-          data: charges.map((c) => ({ ...c, quotation_id: quotation.quotation_id, updated_at: new Date() })),
-        });
-      }
-
-      await tx.quotation_milestones.deleteMany({ where: { quotation_id: quotation.quotation_id } });
-      if (schedule.milestones.length) {
-        await tx.quotation_milestones.createMany({
-          data: schedule.milestones.map((m) => ({ ...m, quotation_id: quotation.quotation_id, updated_at: new Date() })),
-        });
-      }
-
-      // Saving a rate moves the enquiry to QUOTE_READY (the status the
-      // enquiries list renders as "Rate quoted"). The conditional update keeps
-      // a concurrent send/confirm from being overwritten by this save.
-      if (quoteReadyPath && quoteReadyPath.length > 0) {
-        const last = quoteReadyPath[quoteReadyPath.length - 1];
-        const claimed = await tx.enquiry.updateMany({
-          where: { enquiry_id: enquiry.enquiry_id, status: enquiry.status },
-          data: { status: last },
-        });
-        if (claimed.count > 0) {
-          let previous = enquiry.status;
-          for (const stage of quoteReadyPath) {
-            await this._recordEvent(
-              enquiry.enquiry_id,
-              'STATUS_CHANGED',
-              {
-                message:
-                  stage === 'QUOTE_READY'
-                    ? 'Final quote prepared'
-                    : `Status updated to ${stage.replace(/_/g, ' ').toLowerCase()}`,
-                metadata: { from: previous, to: stage },
-              },
-              tx,
-            );
-            previous = stage;
-          }
-        }
-      }
-
-      // Re-read inside the transaction so the returned object carries the
-      // charges and milestones that were written a moment ago. Returning the
-      // pre-write row would hand the caller an empty list while the database
-      // holds the real one.
-      return tx.quotations.findUnique({
-        where: { quotation_id: quotation.quotation_id },
-        include: QuotationService.QUOTATION_INCLUDE(),
+  /**
+   * Persist a prepared quotation inside a caller-owned transaction (freeze
+   * prior version, upsert row, replace charge/milestone rows, advance the
+   * enquiry to QUOTE_READY when applicable).
+   */
+  async _persistQuotation(tx, { enquiry, existing, prepared, admin, input }) {
+    const { data, charges, schedule, nextStatus, quoteReadyPath } = prepared;
+    // Freeze the previous numbers before they are overwritten, so the audit
+    // trail keeps every amount the customer was ever shown.
+    if (existing && (existing.status === 'SENT' || existing.status === 'CONVERTED')) {
+      const last = await tx.quotation_versions.findFirst({
+        where: { quotation_id: existing.quotation_id },
+        orderBy: { version_number: 'desc' },
+        select: { version_number: true },
       });
-    });
-
-    // A DRAFT quote is internal — the customer must never see a number that was
-    // not deliberately sent to them. Mirrors the existing enquiry rule.
-    await this._recordEvent(enquiry.enquiry_id, 'QUOTATION_SAVED', {
-      message: `Quotation ${saved.quotation_number} saved — total billing amount ₹${saved.total_billing_amount.toLocaleString('en-IN')}`,
-      metadata: {
-        quotation_id: saved.quotation_id,
-        total_billing_amount: saved.total_billing_amount,
-        schedule_total: saved.schedule_total,
-      },
-      customerVisible: false,
-    });
-
-    // Sync enquiry.price_status to match quotation status for consistency.
-    // DRAFT/RATE_QUOTED -> QUOTED (prepared but not sent)
-    // SENT -> SENT (handled in sendQuotation)
-    // CONVERTED -> ACCEPTED (handled in confirmOrder)
-    if (saved.status === 'DRAFT' || saved.status === 'RATE_QUOTED') {
-      await this.prisma.enquiry.update({
-        where: { enquiry_id: enquiry.enquiry_id },
-        data: { price_status: 'QUOTED' },
+      await tx.quotation_versions.create({
+        data: {
+          quotation_id: existing.quotation_id,
+          version_number: (last?.version_number ?? 0) + 1,
+          rate_type: existing.rate_type,
+          rate: existing.rate,
+          freight: existing.freight,
+          total_freight: existing.total_freight,
+          gst_type: existing.gst_type,
+          gst_percentage: existing.gst_percentage,
+          gst_amount: existing.gst_amount,
+          total_additional_charges: existing.total_additional_charges,
+          additional_charges_tax: existing.additional_charges_tax,
+          total_billing_amount: existing.total_billing_amount,
+          validity_days: existing.validity_days,
+          payment_schedule_type: existing.payment_schedule_type,
+          booking_amount: existing.booking_amount,
+          advance_after_loading_percentage: existing.advance_after_loading_percentage,
+          schedule_total: existing.schedule_total,
+          schedule_remaining: existing.schedule_remaining,
+          remarks: existing.remarks,
+          changed_by_admin_id: admin.adminId ?? null,
+          change_reason: optionalString(input.change_reason, 'change_reason', 255),
+        },
       });
     }
 
-    logger.info(
-      { enquiryId: enquiry.enquiry_id, quotationId: saved.quotation_id, adminId: admin.adminId },
-      'quotation.saved',
-    );
+    let quotation;
+    if (existing) {
+      quotation = await tx.quotations.update({
+        where: { quotation_id: existing.quotation_id },
+        data: { ...data, status: nextStatus },
+        include: QuotationService.QUOTATION_INCLUDE(),
+      });
+    } else {
+      // The quotation_number IS the enquiry's canonical BTB-{serial} code
+      // (Request ID = Enquiry ID = Quotation ID = Booking ID), which is
+      // known BEFORE the insert — no placeholder and no second update are
+      // needed. The code is never derived from Math.random(), a UUID, a
+      // date or client input.
+      const inserted = await tx.quotations.create({
+        data: {
+          ...data,
+          enquiry_id: enquiry.enquiry_id,
+          status: nextStatus,
+          quotation_number: QuotationService.buildQuotationNumber(enquiry),
+          updated_at: new Date(),
+        },
+        select: { quotation_id: true },
+      });
 
-    return saved;
+      quotation = { quotation_id: inserted.quotation_id };
+    }
+
+    // Exactly one canonical quotation per enquiry, enforced by the DB.
+    if (!existing) {
+      await tx.enquiry.update({
+        where: { enquiry_id: enquiry.enquiry_id },
+        data: { quotation_id: quotation.quotation_id },
+      });
+    }
+
+    // Charges and milestones are replaced wholesale: the operator's list is
+    // the truth, so a removed line must actually disappear.
+    await tx.quotation_charges.deleteMany({ where: { quotation_id: quotation.quotation_id } });
+    if (charges.length) {
+      await tx.quotation_charges.createMany({
+        data: charges.map((c) => ({ ...c, quotation_id: quotation.quotation_id, updated_at: new Date() })),
+      });
+    }
+
+    await tx.quotation_milestones.deleteMany({ where: { quotation_id: quotation.quotation_id } });
+    if (schedule.milestones.length) {
+      await tx.quotation_milestones.createMany({
+        data: schedule.milestones.map((m) => ({ ...m, quotation_id: quotation.quotation_id, updated_at: new Date() })),
+      });
+    }
+
+    // Saving a rate moves the enquiry to QUOTE_READY (the status the
+    // enquiries list renders as "Rate quoted"). The conditional update keeps
+    // a concurrent send/confirm from being overwritten by this save.
+    if (quoteReadyPath && quoteReadyPath.length > 0) {
+      const last = quoteReadyPath[quoteReadyPath.length - 1];
+      const claimed = await tx.enquiry.updateMany({
+        where: { enquiry_id: enquiry.enquiry_id, status: enquiry.status },
+        data: { status: last },
+      });
+      if (claimed.count > 0) {
+        let previous = enquiry.status;
+        for (const stage of quoteReadyPath) {
+          await this._recordEvent(
+            enquiry.enquiry_id,
+            'STATUS_CHANGED',
+            {
+              message:
+                stage === 'QUOTE_READY'
+                  ? 'Final quote prepared'
+                  : `Status updated to ${stage.replace(/_/g, ' ').toLowerCase()}`,
+              metadata: { from: previous, to: stage },
+            },
+            tx,
+          );
+          previous = stage;
+        }
+      }
+    }
+
+    // Re-read inside the transaction so the returned object carries the
+    // charges and milestones that were written a moment ago. Returning the
+    // pre-write row would hand the caller an empty list while the database
+    // holds the real one.
+    return tx.quotations.findUnique({
+      where: { quotation_id: quotation.quotation_id },
+      include: QuotationService.QUOTATION_INCLUDE(),
+    });
   }
 
   // =========================================================================
@@ -1192,8 +1214,400 @@ class QuotationService {
   }
 
   // =========================================================================
+  // ADMIN-CREATED ENQUIRY → DIRECT BOOKING
+  //
+  // Website enquiries must still follow Send Quotation → customer acceptance.
+  // An enquiry created by an authenticated admin is different: the operator is
+  // already speaking to the customer, so "Save Rate & Create Booking" records
+  // the rate and the customer's acceptance together, atomically.
+  // =========================================================================
+
+  /**
+   * Save the rate AND convert the admin-created enquiry into exactly one
+   * Booking in a single database transaction.
+   *
+   * @param {number} enquiryId
+   * @param {object} input - the same quotation payload the Save button posts
+   * @param {{adminId?:number, adminName?:string}} admin
+   */
+  async saveRateAndCreateBooking(enquiryId, input, admin = {}) {
+    return this._adminDirectBooking(enquiryId, { input, admin });
+  }
+
+  /**
+   * Confirm an already-saved quotation for an admin-created enquiry without
+   * requiring a separate Send step. Used by the legacy "Confirm order" action
+   * so an existing RATE_QUOTED row (e.g. BTB-2509) can be converted.
+   */
+  async confirmAdminCreatedQuotation(enquiryId, admin = {}) {
+    return this._adminDirectBooking(enquiryId, { input: null, admin });
+  }
+
+  /**
+   * THE ATOMIC ADMIN CONVERSION CORE.
+   *
+   * ORDER OF OPERATIONS (all inside one transaction):
+   *   1. SELECT ... FOR UPDATE on the enquiry row — serialises double-submits.
+   *   2. Re-read the enquiry + quotation inside the lock.
+   *   3. Verify admin origin from PERSISTED state only (enquiries.source or the
+   *      legacy ENQUIRY_CREATED event). A website enquiry is rejected here.
+   *   4. If a Booking already exists, return it (idempotent replay).
+   *   5. Save/reuse the quotation, recomputing every amount server-side.
+   *   6. Create the Booking through the shared EnquiryService/BookingService.
+   *   7. Link the reservation Trip or provision a PENDING vehicle trip.
+   *   8. Write the immutable quotation snapshot, mark the quotation CONVERTED,
+   *      advance the enquiry to CONFIRMED, and record the audit events.
+   *
+   * POST-COMMIT: one idempotent receivable ledger entry, the existing instant
+   * Bill of Supply trigger, and the realtime fan-out. None of these can create
+   * a second Booking.
+   *
+   * @private
+   */
+  async _adminDirectBooking(enquiryId, { input, admin }) {
+    const id = Number(enquiryId);
+    if (!Number.isInteger(id) || id <= 0) {
+      throw new ValidationError({ message: 'Invalid enquiry id' });
+    }
+    if (!this.enquiryService) {
+      throw new Error('QuotationService requires an enquiryService for direct booking.');
+    }
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      // Row-level lock. A double-click / two racing admins now queue here; the
+      // second one re-reads a booking_id that is already set and returns it
+      // instead of creating a duplicate.
+      await tx.$queryRaw`SELECT "enquiry_id" FROM "enquiries" WHERE "enquiry_id" = ${id} FOR UPDATE`;
+
+      const enquiry = await tx.enquiry.findUnique({
+        where: { enquiry_id: id },
+        include: {
+          booking: {
+            select: {
+              booking_id: true,
+              booking_number: true,
+              reference_code: true,
+              status: true,
+            },
+          },
+        },
+      });
+      if (!enquiry) throw new NotFoundError({ message: 'Enquiry not found' });
+
+      const existingQuotation = await tx.quotations.findUnique({
+        where: { enquiry_id: id },
+        include: QuotationService.QUOTATION_INCLUDE(),
+      });
+
+      // ── Strict persisted-origin check ────────────────────────────────────
+      // Never trusts a client-supplied `source`, `skipSendCheck` or role. Run
+      // BEFORE the idempotent replay so a website-originated enquiry can never
+      // use the admin direct-booking endpoint at all.
+      const adminCreated = await this.enquiryService.isAdminCreatedEnquiry(enquiry, tx);
+      if (!adminCreated) {
+        throw new ConflictError({
+          message:
+            'This enquiry came from the website. Send the quotation and let the customer accept it — only admin-created enquiries can be booked directly.',
+        });
+      }
+
+      // ── Idempotent replay ────────────────────────────────────────────────
+      if (enquiry.booking_id) {
+        const booking =
+          enquiry.booking ||
+          (await tx.booking.findUnique({
+            where: { booking_id: enquiry.booking_id },
+            select: {
+              booking_id: true,
+              booking_number: true,
+              reference_code: true,
+              status: true,
+            },
+          }));
+        return { enquiry, booking, quotation: existingQuotation, alreadyBooked: true };
+      }
+
+      if (existingQuotation && existingQuotation.status === 'CONVERTED') {
+        throw new ConflictError({
+          message:
+            'This quotation is marked converted but has no linked booking. Please contact support before retrying.',
+        });
+      }
+
+      // ── Save the rate, or reuse the persisted one ────────────────────────
+      let quotation;
+      if (input) {
+        const prepared = this._prepareQuotation(enquiry, input, admin, existingQuotation);
+        quotation = await this._persistQuotation(tx, {
+          enquiry,
+          existing: existingQuotation,
+          prepared,
+          admin,
+          input,
+        });
+      } else {
+        if (!existingQuotation) {
+          throw new NotFoundError({
+            message: 'Save the quotation before confirming it.',
+          });
+        }
+        quotation = existingQuotation;
+      }
+
+      const finalPrice = round2(quotation.total_billing_amount);
+      if (!(finalPrice > 0)) {
+        throw new ValidationError({
+          message: 'The quotation has no billing amount to confirm.',
+        });
+      }
+
+      // The save above may have advanced the enquiry to QUOTE_READY. Re-read
+      // the authoritative status so the conversion path and its events start
+      // from where the row actually is.
+      const fresh = await tx.enquiry.findUnique({
+        where: { enquiry_id: id },
+        select: { status: true, accepted_at: true },
+      });
+      const fromStatus = fresh?.status || enquiry.status;
+
+      const path = shortestPath(fromStatus, 'CONFIRMED');
+      if (!path) {
+        throw new ConflictError({
+          message: `This enquiry cannot be confirmed from its current status (${fromStatus}).`,
+        });
+      }
+      let cursor = fromStatus;
+      for (const next of path) {
+        assertTransition(cursor, next);
+        cursor = next;
+      }
+
+      const now = new Date();
+
+      // ── ONE Booking, through the existing shared service ────────────────
+      const booking = await this.enquiryService.createAcceptedBookingForEnquiry(
+        enquiry,
+        finalPrice,
+        {
+          tx,
+          admin,
+          confirmationSource: 'ADMIN',
+          invoicePolicy: 'DEFER',
+        }
+      );
+
+      // ── ONE Trip: reuse the reservation, else vehicle-pending ───────────
+      // The reservation trip already carries the vehicle/driver the operator
+      // assigned before quoting. If none exists, the shared provisioning
+      // service creates the normal PENDING "waiting for vehicle" trip.
+      const linked = await tx.trip.updateMany({
+        where: { enquiry_id: id, booking_id: null },
+        data: { booking_id: booking.booking_id, status: 'ASSIGNED', updated_at: now },
+      });
+      if (linked.count === 0) {
+        await this.enquiryService.tripProvisioning.ensureTripForBooking(
+          booking.booking_id,
+          { tx, sourceType: 'MANUAL', actorId: admin.adminId ?? null }
+        );
+      }
+
+      // ── Immutable financial snapshot for operational execution ──────────
+      await tx.booking_quotation_snapshots.upsert({
+        where: { booking_id: booking.booking_id },
+        create: {
+          booking_id: booking.booking_id,
+          quotation_id: quotation.quotation_id,
+          rate_type: quotation.rate_type,
+          rate: quotation.rate,
+          freight: quotation.freight,
+          total_freight: quotation.total_freight,
+          gst_type: quotation.gst_type,
+          gst_percentage: quotation.gst_percentage,
+          gst_amount: quotation.gst_amount,
+          total_additional_charges: quotation.total_additional_charges,
+          additional_charges_tax: quotation.additional_charges_tax,
+          total_billing_amount: quotation.total_billing_amount,
+          validity_days: quotation.validity_days,
+          payment_schedule_type: quotation.payment_schedule_type,
+          schedule_total: quotation.schedule_total,
+          schedule_remaining: quotation.schedule_remaining,
+        },
+        update: {},
+      });
+
+      // ── Quotation becomes the agreed, converted document ────────────────
+      const converted = await tx.quotations.update({
+        where: { quotation_id: quotation.quotation_id },
+        data: {
+          status: 'CONVERTED',
+          confirmed_at: now,
+          confirmed_total_billing_amount: finalPrice,
+          updated_by_admin_id: admin.adminId ?? null,
+        },
+        include: QuotationService.QUOTATION_INCLUDE(),
+      });
+
+      // ── Enquiry becomes the confirmed order ─────────────────────────────
+      const updated = await tx.enquiry.update({
+        where: { enquiry_id: id },
+        data: {
+          status: 'CONFIRMED',
+          booking_id: booking.booking_id,
+          final_quoted_price: finalPrice,
+          quote_remarks: quotation.remarks ?? null,
+          price_status: 'ACCEPTED',
+          accepted_at: fresh?.accepted_at || now,
+          confirmed_at: now,
+        },
+      });
+
+      // ── Audit trail: every hop is recorded, no silent jump ──────────────
+      let previous = fromStatus;
+      for (const stage of path) {
+        await this._recordEvent(
+          id,
+          'STATUS_CHANGED',
+          {
+            message:
+              stage === 'QUOTE_READY'
+                ? 'Final quote prepared'
+                : `Status updated to ${stage.replace(/_/g, ' ').toLowerCase()}`,
+            metadata: { from: previous, to: stage },
+          },
+          tx
+        );
+        previous = stage;
+      }
+
+      if (input) {
+        await this._recordEvent(
+          id,
+          'QUOTATION_SAVED',
+          {
+            message: `Quotation ${quotation.quotation_number} saved — total billing amount ₹${converted.total_billing_amount.toLocaleString('en-IN')}`,
+            metadata: {
+              quotation_id: quotation.quotation_id,
+              total_billing_amount: converted.total_billing_amount,
+              schedule_total: converted.schedule_total,
+            },
+            customerVisible: false,
+          },
+          tx
+        );
+      }
+
+      await this._recordEvent(
+        id,
+        'CUSTOMER_ACCEPTED',
+        {
+          message: `Customer accepted quotation ${quotation.quotation_number} on the call — booking ${booking.booking_number} created`,
+          metadata: {
+            final_quoted_price: finalPrice,
+            booking_id: booking.booking_id,
+            booking_number: booking.booking_number,
+            confirmation_source: 'ADMIN',
+          },
+          customerVisible: true,
+        },
+        tx
+      );
+
+      await this._recordEvent(
+        id,
+        'BOOKING_CREATED',
+        {
+          message: `Booking ${booking.booking_number} created`,
+          metadata: {
+            booking_id: booking.booking_id,
+            booking_number: booking.booking_number,
+          },
+          customerVisible: true,
+        },
+        tx
+      );
+
+      await this._recordEvent(
+        id,
+        'QUOTATION_CONFIRMED',
+        {
+          message: `Quotation ${quotation.quotation_number} confirmed — order ${booking.booking_number} created`,
+          metadata: {
+            quotation_id: quotation.quotation_id,
+            booking_id: booking.booking_id,
+            booking_number: booking.booking_number,
+            total_billing_amount: finalPrice,
+          },
+          customerVisible: true,
+        },
+        tx
+      );
+
+      return { enquiry: updated, booking, quotation: converted, alreadyBooked: false };
+    }, {
+      // This conversion performs the quotation write, Booking creation, Trip
+      // provisioning and the full audit trail in ONE transaction. On a remote
+      // Postgres (Neon) that legitimately takes more than Prisma's 5s default;
+      // the extended timeout keeps the all-or-nothing guarantee instead of
+      // expiring mid-conversion.
+      timeout: 60000,
+      maxWait: 15000,
+    });
+
+    // ── COMMITTED ──────────────────────────────────────────────────────────
+    // Everything below is idempotent and can never create a second Booking.
+
+    await this._ensureBookingLedger(result.booking, result.quotation, admin);
+
+    if (!result.alreadyBooked && result.booking && result.booking.booking_id) {
+      setImmediate(() => {
+        this.autoBilling
+          .triggerInstantBillAndWhatsApp({
+            bookingId: result.booking.booking_id,
+            triggerSource: 'RATE_ACCEPTANCE',
+            admin: { adminId: admin.adminId, adminName: admin.adminName },
+          })
+          .catch((err) => {
+            logger.error(
+              { err: err.message, bookingId: result.booking.booking_id },
+              'auto_billing.admin_direct_booking_failed'
+            );
+          });
+      });
+    }
+
+    try {
+      await this.enquiryService._broadcastAfterChange(id, 'booking:confirmed');
+    } catch (err) {
+      logger.warn(
+        { err: err.message, enquiryId: id },
+        'quotation.admin_direct_realtime_failed'
+      );
+    }
+
+    logger.info(
+      {
+        enquiryId: id,
+        quotationId: result.quotation?.quotation_id ?? null,
+        bookingId: result.booking?.booking_id ?? null,
+        alreadyBooked: result.alreadyBooked,
+        adminId: admin.adminId ?? null,
+      },
+      result.alreadyBooked
+        ? 'quotation.admin_direct_booking_replay'
+        : 'quotation.admin_direct_booking_created'
+    );
+
+    return {
+      ...result,
+      alreadyConfirmed: Boolean(result.alreadyBooked),
+      alreadyBooked: Boolean(result.alreadyBooked),
+    };
+  }
+
+  // =========================================================================
   // CONFIRM ORDER  —  client document §3 "PARTY CONFIRMS"
   // =========================================================================
+
 
   /**
    * Confirm the order from the quotation and convert the enquiry into exactly
@@ -1224,9 +1638,55 @@ class QuotationService {
     const enquiry = await this.assertQuotableEnquiry(enquiryId);
     const quotation = await this.loadQuotation(enquiryId);
 
+    // Already converted: return the existing Booking (200) instead of a 409 or
+    // a duplicate. This also covers the case where the Booking exists but the
+    // quotation row could not be loaded.
+    if (enquiry.booking_id) {
+      const booking = await this.prisma.booking.findUnique({
+        where: { booking_id: enquiry.booking_id },
+        select: {
+          booking_id: true,
+          booking_number: true,
+          reference_code: true,
+          status: true,
+        },
+      });
+      if (!booking) {
+        throw new ConflictError({
+          message:
+            'This enquiry is linked to a booking that could not be found. Please contact support.',
+        });
+      }
+      if (quotation) await this._ensureBookingLedger(booking, quotation, ctx.admin);
+      return {
+        enquiry,
+        booking,
+        quotation,
+        alreadyConfirmed: true,
+        alreadyBooked: true,
+      };
+    }
+
     if (!quotation) {
       throw new NotFoundError({ message: 'There is no quotation to confirm.' });
     }
+
+    // ADMIN-CREATED ENQUIRIES — direct confirmation.
+    //
+    // An operator created this enquiry and took the customer's acceptance on
+    // the call. Both RATE_QUOTED (saved, never sent) and SENT (QUOTE_SENT,
+    // awaiting customer acceptance) are valid starting points for the atomic
+    // admin conversion; a stale page must not need a separate Send step.
+    // Origin is verified from persisted DB state inside the conversion; a
+    // website enquiry still hits the unsent guard below.
+    if (
+      this.enquiryService &&
+      ['RATE_QUOTED', 'SENT'].includes(quotation.status) &&
+      (await this.enquiryService.isAdminCreatedEnquiry(enquiry))
+    ) {
+      return this.confirmAdminCreatedQuotation(enquiryId, ctx.admin || {});
+    }
+
     // The legacy Confirm Order action is only allowed after a quotation has
     // been published. The Give Rate screen offers "Confirm order" as a direct
     // action for an operator taking the customer's confirmation on the call,

@@ -33,7 +33,12 @@ export function useCrossPageSync({ onChanged, enabled = true }) {
       const detail = e.detail || {};
       // Refresh regardless of originating page — the data that changed may
       // affect KPI totals shown on this page too.
-      if (detail.page === 'bookings' || detail.page === 'vehicle-hire' || !detail.page) {
+      if (
+        detail.page === 'bookings' ||
+        detail.page === 'enquiries' ||
+        detail.page === 'vehicle-hire' ||
+        !detail.page
+      ) {
         handlerRef.current?.();
       }
     };

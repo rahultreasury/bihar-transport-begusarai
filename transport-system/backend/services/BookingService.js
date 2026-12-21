@@ -114,7 +114,7 @@ class BookingService {
  *   when policy is 'EXPLICIT'.
  * @returns {Promise<{booking_id: number}>}
  */
-async createBooking(input) {
+async createBooking(input, options = {}) {
     if (!input || !input.user_id) {
       throw new ValidationError('user_id is required');
     }
@@ -122,7 +122,13 @@ async createBooking(input) {
       throw new ValidationError('vehicle_type_required is required');
     }
 
-const bookingResult = await prisma.$transaction(async (tx) => {
+    // An external transaction client lets a caller commit the booking together
+    // with the state that caused it (admin "Save Rate & Create Booking" writes
+    // quotation + booking + trip atomically). Without one, the existing
+    // self-contained transaction is used unchanged.
+    const externalTx = options && options.tx ? options.tx : null;
+
+    const runCreate = async (tx) => {
       const booking = await this.bookingRepo.create(input, tx);
 
       // Derive the canonical serial reference from the DB-assigned PK, then
@@ -297,7 +303,11 @@ const bookingResult = await prisma.$transaction(async (tx) => {
         enquiry_id: input.enquiry_id != null ? Number(input.enquiry_id) : null,
         invoice_number: invoiceNumber,
       };
-    });
+    };
+
+    const bookingResult = externalTx
+      ? await runCreate(externalTx)
+      : await prisma.$transaction(runCreate);
 
     // ── COMMITTED ────────────────────────────────────────────────────────
     // The transaction above has resolved, so the booking row is durable.

@@ -32,6 +32,11 @@ const QuotationService = require('../services/QuotationService');
 const { renderQuotationPdf } = require('../services/QuotationPdf');
 const { logger } = require('../utils/logger');
 const { ValidationError, NotFoundError } = require('../utils/AppError');
+const {
+  newRequestId,
+  attachRequestId,
+  logEndpointError,
+} = require('../utils/requestDiagnostics');
 
 // ONE service instance for the whole process. It is constructed with the
 // EXISTING EnquiryService singleton so Confirm Order reuses the canonical,
@@ -187,6 +192,90 @@ const saveQuotation = asyncHandler(async (req, res) => {
 });
 
 /**
+ * POST /api/admin/enquiries/:id/quotation/rate-and-book
+ *
+ * "Save Rate & Create Booking" — the ADMIN-CREATED enquiry's one-step path.
+ *
+ * TRUST BOUNDARY
+ *   • Route is behind protect + adminOnly.
+ *   • The admin identity comes from the verified JWT.
+ *   • The enquiry's origin is checked from persisted DB state inside the
+ *     service, never from this request body.
+ *   • Every amount is recomputed by QuotationService.
+ *
+ * The service owns the transaction: quotation save + Booking + Trip + status +
+ * audit either all commit or none do. A replay returns the existing Booking
+ * with `already_booked: true`; it never creates a second one.
+ */
+const saveRateAndCreateBooking = asyncHandler(async (req, res) => {
+  const requestId = newRequestId();
+  if (typeof res.setHeader === 'function') {
+    res.setHeader('X-Request-Id', requestId);
+  }
+  try {
+    const enquiry = await resolveEnquiry(req.params.id);
+    const admin = adminFrom(req);
+
+    const result = await quotationService.saveRateAndCreateBooking(
+      enquiry.enquiry_id,
+      req.body || {},
+      admin
+    );
+
+    const referenceCode =
+      result.booking?.reference_code ||
+      result.booking?.booking_number ||
+      enquiry.reference_code ||
+      enquiry.enquiry_number;
+
+    const order = result.booking
+      ? {
+          booking_id: result.booking.booking_id,
+          bookingId: referenceCode,
+          booking_number: result.booking.booking_number || referenceCode,
+          booking_reference: result.booking.booking_number || referenceCode,
+          reference_code: referenceCode,
+          status: result.booking.status || 'confirmed',
+        }
+      : null;
+
+    res.json({
+      success: true,
+      message: result.alreadyBooked
+        ? 'This enquiry already has a booking. The existing booking is shown.'
+        : 'Rate saved and booking created.',
+      request_id: requestId,
+      data: {
+        quotation: present(result.quotation),
+        // `order` is the existing admin response key; `booking` is the
+        // canonical name used by newer callers. Both reference the SAME row.
+        order,
+        booking: order,
+        bookingId: result.booking ? referenceCode : null,
+        booking_number: order?.booking_number || null,
+        reference_code: referenceCode,
+        status: result.enquiry?.status || enquiry.status,
+        enquiry_id: enquiry.enquiry_id,
+        enquiry_number: enquiry.enquiry_number,
+        already_booked: Boolean(result.alreadyBooked),
+        alreadyBooked: Boolean(result.alreadyBooked),
+        already_confirmed: Boolean(result.alreadyConfirmed),
+        alreadyConfirmed: Boolean(result.alreadyConfirmed),
+      },
+    });
+  } catch (err) {
+    logEndpointError(logger, {
+      requestId,
+      route: 'POST /api/admin/enquiries/:id/quotation/rate-and-book',
+      method: 'POST',
+      err,
+      tag: 'admin.enquiries.rate_and_book.error',
+    });
+    throw attachRequestId(err, requestId);
+  }
+});
+
+/**
  * POST /api/admin/enquiries/:id/quotation/send   — "[Send Quotation]"
  * Client document §2: "If the customer wants time, use Send Quotation and leave
  * the enquiry open." → this endpoint NEVER creates an order.
@@ -259,6 +348,16 @@ function confirmedResponse(res, enquiry, result) {
     result.booking?.booking_number ||
     enquiry.reference_code ||
     enquiry.enquiry_number;
+  const order = result.booking
+    ? {
+        booking_id: result.booking.booking_id,
+        bookingId: referenceCode,
+        booking_number: result.booking.booking_number || referenceCode,
+        booking_reference: result.booking.booking_number || referenceCode,
+        reference_code: referenceCode,
+        status: result.booking.status,
+      }
+    : null;
   res.json({
     success: true,
     message: result.alreadyConfirmed
@@ -266,21 +365,20 @@ function confirmedResponse(res, enquiry, result) {
       : 'Order confirmed. The enquiry has been converted.',
     data: {
       quotation: present(result.quotation),
-      order: result.booking
-        ? {
-            booking_id: result.booking.booking_id,
-            bookingId: referenceCode,
-            booking_number: result.booking.booking_number || referenceCode,
-            reference_code: referenceCode,
-            status: result.booking.status,
-          }
-        : null,
+      // `order` is the existing admin response key; `booking` is an additive
+      // alias so newer callers can read either without branching.
+      order,
+      booking: order,
       // THE SINGLE ID: request, enquiry and confirmed booking all resolve to
       // this one value. No confirmation endpoint mints another.
       bookingId: result.booking ? referenceCode : null,
+      booking_number: order?.booking_number || null,
       reference_code: referenceCode,
       status: result.enquiry?.status || enquiry.status,
-      already_confirmed: result.alreadyConfirmed,
+      already_confirmed: Boolean(result.alreadyConfirmed),
+      alreadyConfirmed: Boolean(result.alreadyConfirmed),
+      already_booked: Boolean(result.alreadyBooked),
+      alreadyBooked: Boolean(result.alreadyBooked),
       enquiry_id: enquiry.enquiry_id,
       enquiry_number: enquiry.enquiry_number,
     },
@@ -317,6 +415,7 @@ const confirmOrderDirect = asyncHandler(async (req, res) => {
 module.exports = {
   getQuotation,
   saveQuotation,
+  saveRateAndCreateBooking,
   sendQuotation,
   downloadQuotation,
   confirmOrder,

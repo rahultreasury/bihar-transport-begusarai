@@ -164,6 +164,9 @@ export const adminAPI = {
   // Filters: search, route, expectedDate (YYYY-MM-DD), status, location, page, limit.
   getInTransitTrips: (params) => api.get('/admin/trips/in-transit', { params }),
   getUsers: (params) => api.get('/admin/users', { params }),
+  // Active internal staff (admin / super_admin / operator) for operator
+  // attribution selects (e.g. POD "Received by"). Read-only, admin-gated.
+  getStaff: (params) => api.get('/admin/staff', { params }),
   getDrivers: (params) => api.get('/admin/drivers', { params }),
   getDriver: (id) => api.get(`/admin/drivers/${id}`),
   getVehicles: (params) => api.get('/admin/vehicles', { params }),
@@ -405,11 +408,17 @@ updateDriver: (id, data) => api.put(`/admin/drivers/${id}`, data),
     // server writes to disk; `documentFileUrl` streams one back, admin-gated.
     uploadDocument: (tripId, data) => api.post(`/trips/${tripId}/documents/upload`, data),
     documentFileUrl: (tripId, documentId) => `/api/trips/${tripId}/documents/${documentId}/file`,
+    // Admin-gated binary read (the browser can't attach the Bearer token to a
+    // plain anchor, so the preview modal fetches a Blob through axios).
+    fetchDocumentFile: (tripId, documentId) =>
+      api.get(`/trips/${tripId}/documents/${documentId}/file`, { responseType: 'blob' }),
 
 
     // ── DOCUMENTS (loading bills, e-way, LR/GR, POD) ───────────────────────
     getDocuments: (tripId) => api.get(`/trips/${tripId}/documents`),
     addDocument: (tripId, data) => api.post(`/trips/${tripId}/documents`, data),
+    deleteDocument: (tripId, documentId) =>
+      api.delete(`/trips/${tripId}/documents/${documentId}`),
     verifyDocument: (tripId, documentId) =>
       api.post(`/trips/${tripId}/documents/${documentId}/verify`),
 
@@ -417,6 +426,33 @@ updateDriver: (id, data) => api.put(`/admin/drivers/${id}`, data),
     getTracking: (tripId) => api.get(`/trips/${tripId}/tracking`),
     getTransitWorkspace: (tripId) => api.get(`/trips/${tripId}/transit`),
     startTransit: (tripId, data) => api.post(`/trips/${tripId}/transit/start`, data),
+
+    // Incidents & vehicle changes — real endpoints mounted in dispatchRoutes.
+    reportIncident: (tripId, data) => api.post(`/trips/${tripId}/incidents`, data),
+    resolveIncident: (tripId, incidentId, data) =>
+      api.post(`/trips/${tripId}/incidents/${incidentId}/resolve`, data),
+    changeVehicle: (tripId, data) => api.post(`/trips/${tripId}/vehicle-changes`, data),
+
+    // Replacement resource lookups reuse the existing vehicle-hire lookup.
+    // The caller expects r.data.data to be the array in both cases.
+    getLookupVehicles: async () => {
+      const r = await api.get('/vehicle-hire/lookups', { params: { limit: 100 } });
+      return { ...r, data: { ...r.data, data: r?.data?.data?.vehicles || [] } };
+    },
+    getLookupDrivers: async () => {
+      const r = await api.get('/vehicle-hire/lookups', { params: { limit: 100 } });
+      return { ...r, data: { ...r.data, data: r?.data?.data?.drivers || [] } };
+    },
+
+    // OPTIONAL BACKEND HOOKS — the endpoints below are not implemented in this
+    // deployment yet. The UI calls them only when the operator submits the
+    // corresponding form, and shows an honest error (nothing is mutated
+    // locally) when the server answers 404/405/501.
+    // Expected contract:
+    //   PATCH /trips/:id/eta               { expected_delivery_date }
+    //   POST  /trips/:id/transit/check-in  { location, remarks }
+    updateEta: (tripId, data) => api.patch(`/trips/${tripId}/eta`, data),
+    manualCheckIn: (tripId, data) => api.post(`/trips/${tripId}/transit/check-in`, data),
 
     // ── DELIVERY ──────────────────────────────────────────────────────────
     getDeliveryReadiness: (tripId) => api.get(`/trips/${tripId}/delivery/readiness`),

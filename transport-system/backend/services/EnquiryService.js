@@ -43,7 +43,7 @@ const {
 const eventService = require('./EnquiryEventService');
 const assignmentService = require('./EnquiryAssignmentService');
 const realtime = require('../realtime/enquiryRealtime');
-const { adminRelationSelect, customerRelationSelect } = require('../dtos/EnquiryDTO');
+const { adminRelationSelect, customerRelationSelect, onlyKnownRelations, toAdminEnquiryRow } = require('../dtos/EnquiryDTO');
 
 const BookingService = require('./BookingService');
 const ClientService = require('./ClientService');
@@ -73,6 +73,59 @@ const MAX_QUOTE_AMOUNT = 10_000_000; // ₹1 crore — a realistic upper bound f
 
 /** Admin roles permitted to act on enquiries. */
 const ADMIN_ROLES = ['admin', 'super_admin', 'operator'];
+
+/** EnquiryStatus enum values declared in prisma/schema.prisma. */
+const ENQUIRY_STATUS_VALUES = new Set([
+  'ENQUIRY_SUBMITTED',
+  'ADMIN_REVIEW',
+  'ASSIGNMENT_PENDING',
+  'VEHICLE_ASSIGNED',
+  'DRIVER_ASSIGNED',
+  'QUOTE_READY',
+  'AWAITING_CUSTOMER_ACCEPTANCE',
+  'CUSTOMER_ACCEPTED',
+  'CUSTOMER_REJECTED',
+  'CONFIRMED',
+  'IN_PROGRESS',
+  'COMPLETED',
+  'CANCELLED',
+]);
+
+/** EnquiryPriceStatus enum values declared in prisma/schema.prisma. */
+const ENQUIRY_PRICE_STATUS_VALUES = new Set([
+  'NOT_QUOTED',
+  'ESTIMATED',
+  'QUOTED',
+  'SENT',
+  'ACCEPTED',
+  'REJECTED',
+  'CANCELLED',
+]);
+
+/**
+ * UI filter chips mapped onto the concrete EnquiryStatus values they count.
+ * Unknown values are ignored rather than sent to Prisma.
+ */
+const ENQUIRY_STATUS_CHIPS = new Map([
+  ['NEW', ['ENQUIRY_SUBMITTED']],
+  ['REVIEWING', ['ADMIN_REVIEW', 'ASSIGNMENT_PENDING']],
+  ['ASSIGNMENT_PENDING', ['ASSIGNMENT_PENDING', 'VEHICLE_ASSIGNED', 'DRIVER_ASSIGNED']],
+  ['QUOTE_PENDING', ['QUOTE_READY']],
+  ['AWAITING_CUSTOMER', ['AWAITING_CUSTOMER_ACCEPTANCE']],
+  ['ACCEPTED', ['CUSTOMER_ACCEPTED']],
+  ['CONFIRMED', ['CONFIRMED', 'IN_PROGRESS', 'COMPLETED']],
+  ['CANCELLED', ['CANCELLED', 'CUSTOMER_REJECTED']],
+]);
+
+/** Allow-listed sortable columns for GET /api/admin/enquiries. */
+const ENQUIRY_SORT_FIELDS = new Set([
+  'created_at',
+  'updated_at',
+  'enquiry_id',
+  'enquiry_number',
+  'status',
+  'pickup_date',
+]);
 
 /** Normalise an Indian mobile to 10 digits, or return null. */
 function normalizeMobile(value) {
@@ -151,25 +204,58 @@ function parsePickupDate(value) {
   const str = String(value).trim();
 
   // Explicit ISO calendar date — the format the booking form submits.
+  // Reject impossible calendar dates (2026-02-31, 2026-13-01) instead of
+  // letting JS Date.UTC silently roll them into another month.
+  if (str.length > 64) return null;
   const isoMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (isoMatch) {
     const [, y, m, d] = isoMatch;
-    const utc = new Date(Date.UTC(Number(y), Number(m) - 1, Number(d), 0, 0, 0, 0));
-    return Number.isNaN(utc.getTime()) ? null : utc;
+    const year = Number(y);
+    const month = Number(m);
+    const day = Number(d);
+    if (year < 1900 || year > 2200 || month < 1 || month > 12 || day < 1 || day > 31) {
+      return null;
+    }
+    const utc = new Date(Date.UTC(year, month - 1, day, 0, 0, 0, 0));
+    if (
+      Number.isNaN(utc.getTime()) ||
+      utc.getUTCFullYear() !== year ||
+      utc.getUTCMonth() !== month - 1 ||
+      utc.getUTCDate() !== day
+    ) {
+      return null;
+    }
+    return utc;
   }
 
   // A full ISO timestamp ("2026-10-02T10:00:00Z") — take its UTC calendar day.
   const isoTsMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})T/);
   if (isoTsMatch) {
     const [, y, m, d] = isoTsMatch;
-    const utc = new Date(Date.UTC(Number(y), Number(m) - 1, Number(d), 0, 0, 0, 0));
-    return Number.isNaN(utc.getTime()) ? null : utc;
+    const year = Number(y);
+    const month = Number(m);
+    const day = Number(d);
+    if (year < 1900 || year > 2200 || month < 1 || month > 12 || day < 1 || day > 31) {
+      return null;
+    }
+    const utc = new Date(Date.UTC(year, month - 1, day, 0, 0, 0, 0));
+    if (
+      Number.isNaN(utc.getTime()) ||
+      utc.getUTCFullYear() !== year ||
+      utc.getUTCMonth() !== month - 1 ||
+      utc.getUTCDate() !== day
+    ) {
+      return null;
+    }
+    return utc;
   }
 
   const parsed = new Date(str);
   if (Number.isNaN(parsed.getTime())) return null;
+  const year = parsed.getUTCFullYear();
+  if (year < 1900 || year > 2200) return null;
   return new Date(
-    Date.UTC(parsed.getUTCFullYear(), parsed.getUTCMonth(), parsed.getUTCDate(), 0, 0, 0, 0)
+    Date.UTC(year, parsed.getUTCMonth(), parsed.getUTCDate(), 0, 0, 0, 0)
   );
 }
 
@@ -241,7 +327,17 @@ class EnquiryService {
     // the unique index on bookings.idempotency_key.
     let idempotencyKey = null;
     const source = (input.source && String(input.source).toLowerCase()) || 'online';
-    const isAdminManual = ctx.user && ADMIN_ROLES.includes(ctx.user.role) && source === 'manual';
+    const isAdminActor = Boolean(ctx.user && ADMIN_ROLES.includes(ctx.user.role));
+    const isAdminManual = isAdminActor && source === 'manual';
+    // THE PERSISTED ORIGIN MARKER.
+    //
+    // It is derived ONLY from the verified JWT principal — never from the
+    // request body. A customer cannot claim to be an admin, and an admin
+    // creating an enquiry from the admin panel is recorded as such even if the
+    // browser sends no `source` field at all. Legacy rows keep NULL and are
+    // classified from their ENQUIRY_CREATED event by
+    // `isAdminCreatedEnquiry()`.
+    const persistedSource = isAdminActor ? 'ADMIN_PANEL' : 'WEBSITE';
 
     if (isAdminManual) {
       idempotencyKey = input.idempotency_key || null;
@@ -452,11 +548,13 @@ class EnquiryService {
 
     // ── Source / intake-channel attribution ──────────────────────────────
     // Online customers submit with source 'online' (or unset). An admin creating
-    // a manual booking submits source 'manual' plus an optional intake channel
-    // (PHONE | WHATSAPP | WALK_IN | REFERRAL). There is no `source` column on
-    // the enquiry row, so this is recorded on the ENQUIRY_CREATED audit event
-    // using the existing audit/creator attribution architecture (no schema
-    // change required).
+    // an enquiry submits source 'admin_panel' (or 'manual') plus an optional
+    // intake channel (PHONE | WHATSAPP | WALK_IN | REFERRAL).
+    //
+    // The ENQUIRY_CREATED event keeps the human-readable attribution, while
+    // `enquiries.source` stores the verified origin marker (ADMIN_PANEL /
+    // WEBSITE) written above. The event remains the legacy fallback for rows
+    // that predate the column.
 
     // ── Persist ──────────────────────────────────────────────────────────
     // The enquiry_number is the single customer-facing id: BTB-{enquiry_id}.
@@ -476,6 +574,10 @@ class EnquiryService {
           customer_email: finalEmail,
           session_key: clean(ctx.sessionKey, 120),
           idempotency_key: idempotencyKey,
+          // Explicit, server-derived origin. This is the durable answer to
+          // "was this created by an admin?" — the client's posted `source`
+          // string is never used for that decision.
+          source: persistedSource,
 
           pickup_location: pickupLocation,
           pickup_address: clean(input.pickup_address, 400),
@@ -876,6 +978,67 @@ class EnquiryService {
       if (!enquiry) throw new NotFoundError({ message: 'Enquiry not found' });
       return enquiry;
     }
+
+  /**
+   * Was this enquiry created by an authenticated admin?
+   *
+   * SOURCE OF TRUTH, IN ORDER
+   *   1. `enquiries.source` — the persisted marker written by createEnquiry()
+   *      from the verified JWT principal. 'ADMIN_PANEL' means yes, 'WEBSITE'
+   *      means no.
+   *   2. Legacy rows have `source = NULL`. For those ONLY, the immutable
+   *      ENQUIRY_CREATED audit event is inspected: actor_type must be ADMIN and
+   *      its metadata must carry an admin marker (`source` admin_panel/manual
+   *      or `created_by_admin_id`).
+   *
+   * A request body, query string or client-supplied `source` is NEVER consulted
+   * here. That is what stops a website enquiry from bypassing customer
+   * acceptance by pretending to be admin-created.
+   *
+   * @param {object|number|string} enquiryOrId
+   * @param {object|null} [tx] - Optional Prisma transaction client
+   * @returns {Promise<boolean>}
+   */
+  async isAdminCreatedEnquiry(enquiryOrId, tx = null) {
+    const client = tx || this.prisma;
+    let enquiry = enquiryOrId;
+
+    if (typeof enquiryOrId === 'number' || typeof enquiryOrId === 'string') {
+      const id = Number(enquiryOrId);
+      if (!Number.isInteger(id) || id <= 0) return false;
+      enquiry = await client.enquiry.findUnique({
+        where: { enquiry_id: id },
+        select: { enquiry_id: true, source: true },
+      });
+    }
+
+    if (!enquiry || !enquiry.enquiry_id) return false;
+
+    const marker = enquiry.source ? String(enquiry.source).toUpperCase() : null;
+    if (marker) return marker === 'ADMIN_PANEL' || marker === 'ADMIN_DASHBOARD';
+
+    // Legacy rows: fall back to the immutable creation event. Guarded so
+    // reduced test/read-only Prisma doubles without the audit model are
+    // classified as non-admin instead of throwing.
+    if (!client.enquiryEvent || typeof client.enquiryEvent.findFirst !== 'function') {
+      return false;
+    }
+    const creation = await client.enquiryEvent.findFirst({
+      where: { enquiry_id: enquiry.enquiry_id, event_type: 'ENQUIRY_CREATED' },
+      orderBy: { created_at: 'asc' },
+      select: { actor_type: true, metadata: true },
+    });
+    if (!creation || creation.actor_type !== 'ADMIN') return false;
+
+    const meta =
+      creation.metadata && typeof creation.metadata === 'object' ? creation.metadata : {};
+    const metaSource = String(meta.source || '').toLowerCase();
+    return (
+      metaSource === 'admin_panel' ||
+      metaSource === 'manual' ||
+      meta.created_by_admin_id != null
+    );
+  }
 
   /**
    * Resolve an enquiry by its canonical number (used by the confirmation page,
@@ -2144,73 +2307,92 @@ class EnquiryService {
 
   /**
    * Create the operational Booking for an accepted enquiry.
+   *
+   * @param {object} enquiry
+   * @param {number} finalPrice
+   * @param {object} [ctx]
+   * @param {object} [options]
+   * @param {object|null} [options.tx] - Optional Prisma transaction client. When
+   *   supplied, the booking is written inside the caller's transaction (the
+   *   admin "Save Rate & Create Booking" path needs quotation + booking + trip
+   *   to commit together).
+   * @param {'CUSTOMER'|'ADMIN'} [options.confirmationSource]
+   * @param {string} [options.invoicePolicy]
    * @private
    */
-  async _createBookingFromEnquiry(enquiry, finalPrice, ctx) {
+  async _createBookingFromEnquiry(enquiry, finalPrice, ctx = {}, options = {}) {
+    const client = options.tx || this.prisma;
     // Booking.user_id is NOT NULL, so an accepted enquiry always needs a User.
     // A guest who accepts is linked to (or gets) a real account — the same
     // guest-account pattern the existing /api/booking endpoint already uses.
-    const user = await this._resolveOrCreateUserForEnquiry(enquiry, ctx);
+    const user = await this._resolveOrCreateUserForEnquiry(enquiry, ctx, options.tx);
 
-    const created = await this.bookingService.createBooking({
-      user_id: user.user_id,
-      // SINGLE-ID: the booking adopts this enquiry's exact reference_code
-      // and links back via enquiry_id — confirmation never mints a new ID.
-      reference_code: enquiry.reference_code || enquiry.enquiry_number,
-      enquiry_id: enquiry.enquiry_id,
-      driver_id: enquiry.assigned_driver_id || null,
-      vehicle_id: enquiry.assigned_vehicle_id || null,
-      partner_id: enquiry.assigned_partner_id || null,
-      vehicle_owner_id: enquiry.assigned_owner_id || null,
+    const created = await this.bookingService.createBooking(
+      {
+        user_id: user.user_id,
+        // SINGLE-ID: the booking adopts this enquiry's exact reference_code
+        // and links back via enquiry_id — confirmation never mints a new ID.
+        reference_code: enquiry.reference_code || enquiry.enquiry_number,
+        enquiry_id: enquiry.enquiry_id,
+        client_id: enquiry.client_id || null,
+        driver_id: enquiry.assigned_driver_id || null,
+        vehicle_id: enquiry.assigned_vehicle_id || null,
+        partner_id: enquiry.assigned_partner_id || null,
+        vehicle_owner_id: enquiry.assigned_owner_id || null,
 
-      pickup_location: enquiry.pickup_location,
-      pickup_address: enquiry.pickup_address || null,
-      pickup_city: enquiry.pickup_location,
-      pickup_state: 'Bihar',
-      // NOTE: Booking.pickup_date is a String ("YYYY-MM-DD") in the existing
-      // schema, while Enquiry.pickup_date is a proper DateTime. Convert here
-      // rather than changing the Booking schema, which many other booking
-      // paths depend on.
-      pickup_date: formatISODate(enquiry.pickup_date),
-      pickup_time: enquiry.pickup_time,
-      drop_location: enquiry.drop_location,
-      drop_address: enquiry.drop_address || null,
-      drop_city: enquiry.drop_location,
-      drop_state: 'Bihar',
+        pickup_location: enquiry.pickup_location,
+        pickup_address: enquiry.pickup_address || null,
+        pickup_city: enquiry.pickup_location,
+        pickup_state: 'Bihar',
+        // NOTE: Booking.pickup_date is a String ("YYYY-MM-DD") in the existing
+        // schema, while Enquiry.pickup_date is a proper DateTime. Convert here
+        // rather than changing the Booking schema, which many other booking
+        // paths depend on.
+        pickup_date: formatISODate(enquiry.pickup_date),
+        pickup_time: enquiry.pickup_time,
+        drop_location: enquiry.drop_location,
+        drop_address: enquiry.drop_address || null,
+        drop_city: enquiry.drop_location,
+        drop_state: 'Bihar',
 
-// Enquiry.material is nullable (the customer may not have known it at
-      // intake). Booking.goods_description is NOT NULL and is a field the whole
-      // operational pipeline already treats as a plain string, so an unanswered
-      // load becomes "" here — an empty operational note, not a fabricated one.
-      goods_description: enquiry.material || '',
-      goods_type: enquiry.goods_category || null,
-      goods_weight_kg: null, // unit-aware weight stays on the enquiry
-      number_of_items: enquiry.quantity !== null ? Math.round(enquiry.quantity) : 1,
-      quantity_unit: enquiry.quantity_unit || null,
-      weight_unit: enquiry.weight_unit || null,
-      fragile: enquiry.fragile,
-      special_instructions: enquiry.special_instructions || null,
+        // Enquiry.material is nullable (the customer may not have known it at
+        // intake). Booking.goods_description is NOT NULL and is a field the
+        // whole operational pipeline already treats as a plain string, so an
+        // unanswered load becomes "" here — an empty operational note, not a
+        // fabricated one.
+        goods_description: enquiry.material || '',
+        goods_type: enquiry.goods_category || null,
+        goods_weight_kg: null, // unit-aware weight stays on the enquiry
+        number_of_items: enquiry.quantity !== null ? Math.round(enquiry.quantity) : 1,
+        quantity_unit: enquiry.quantity_unit || null,
+        weight_unit: enquiry.weight_unit || null,
+        fragile: enquiry.fragile,
+        special_instructions: enquiry.special_instructions || null,
 
-      vehicle_type_required: enquiry.assigned_vehicle_type || enquiry.requested_vehicle_name,
-      estimated_distance_km: enquiry.distance_km,
-      estimated_price: enquiry.estimated_price_min,
-      final_price: finalPrice,
+        vehicle_type_required: enquiry.assigned_vehicle_type || enquiry.requested_vehicle_name,
+        estimated_distance_km: enquiry.distance_km,
+        estimated_price: enquiry.estimated_price_min,
+        final_price: finalPrice,
 
-      status: 'confirmed',
-      quote_status: 'ACCEPTED',
-      confirmation_source: 'CUSTOMER',
-      quote_remarks: enquiry.quote_remarks || null,
-      quote_sent_at: enquiry.quoted_at || null,
-      quote_accepted_at: new Date(),
+        status: 'confirmed',
+        quote_status: 'ACCEPTED',
+        confirmation_source: options.confirmationSource || 'CUSTOMER',
+        quote_remarks: enquiry.quote_remarks || null,
+        quote_sent_at: enquiry.quoted_at || null,
+        quote_accepted_at: new Date(),
 
-      driver_name_snapshot: enquiry.assigned_driver_name || null,
-      truck_number_snapshot: enquiry.assigned_vehicle_number || null,
-      mobile_snapshot: enquiry.customer_mobile,
-    });
+        driver_name_snapshot: enquiry.assigned_driver_name || null,
+        truck_number_snapshot: enquiry.assigned_vehicle_number || null,
+        mobile_snapshot: enquiry.customer_mobile,
+
+        ...(options.invoicePolicy ? { invoicePolicy: options.invoicePolicy } : {}),
+      },
+      { tx: options.tx || null }
+    );
 
     // Bind the enquiry to the customer account now that one exists.
     if (!enquiry.customer_id) {
-      await this.prisma.enquiry.update({
+      await client.enquiry.update({
         where: { enquiry_id: enquiry.enquiry_id },
         data: { customer_id: user.user_id },
       });
@@ -2227,12 +2409,39 @@ class EnquiryService {
   }
 
   /**
+   * Create the accepted Booking for an enquiry from OUTSIDE this service
+   * (the admin direct-booking conversion in QuotationService), optionally
+   * inside the caller's transaction.
+   *
+   * This is a thin, explicit façade over `_createBookingFromEnquiry`; it does
+   * NOT duplicate any booking logic.
+   *
+   * @param {object} enquiry
+   * @param {number} finalPrice
+   * @param {{tx?:object, admin?:object, confirmationSource?:string, invoicePolicy?:string}} [options]
+   * @returns {Promise<object>}
+   */
+  async createAcceptedBookingForEnquiry(enquiry, finalPrice, options = {}) {
+    return this._createBookingFromEnquiry(
+      enquiry,
+      finalPrice,
+      { user: null },
+      {
+        tx: options.tx || null,
+        confirmationSource: options.confirmationSource || 'ADMIN',
+        invoicePolicy: options.invoicePolicy || 'DEFER',
+      }
+    );
+  }
+
+  /**
    * Find or create the User that owns an enquiry.
    * @private
    */
-  async _resolveOrCreateUserForEnquiry(enquiry, ctx) {
+  async _resolveOrCreateUserForEnquiry(enquiry, ctx = {}, tx = null) {
+    const client = tx || this.prisma;
     if (enquiry.customer_id) {
-      const user = await this.prisma.user.findUnique({
+      const user = await client.user.findUnique({
         where: { user_id: enquiry.customer_id },
         select: { user_id: true },
       });
@@ -2241,7 +2450,7 @@ class EnquiryService {
 
     // Prefer the authenticated user when they are accepting their own enquiry.
     if (ctx.user && ctx.user.user_id && !ADMIN_ROLES.includes(ctx.user.role)) {
-      const user = await this.prisma.user.findUnique({
+      const user = await client.user.findUnique({
         where: { user_id: ctx.user.user_id },
         select: { user_id: true },
       });
@@ -2255,7 +2464,7 @@ class EnquiryService {
       });
     }
 
-    const existing = await this.prisma.user.findUnique({
+    const existing = await client.user.findUnique({
       where: { phone: mobile },
       select: { user_id: true },
     });
@@ -2272,7 +2481,7 @@ class EnquiryService {
     const firstName = nameParts[0] || 'Guest';
     const lastName = nameParts.slice(1).join(' ') || 'Customer';
 
-    const created = await this.prisma.user.create({
+    const created = await client.user.create({
       data: {
         first_name: firstName,
         last_name: lastName,
@@ -2719,68 +2928,131 @@ class EnquiryService {
    * @returns {Promise<{rows:object[], total:number, page:number, pageSize:number}>}
    */
   async listForAdmin(query = {}) {
-    const page = Math.max(1, Number(query.page) || 1);
-    const pageSize = Math.min(100, Math.max(1, Number(query.page_size) || 25));
-    const skip = (page - 1) * pageSize;
+    const q = query && typeof query === 'object' && !Array.isArray(query) ? query : {};
 
-    const where = {};
+    // Strict positive-integer parsing for pagination. Only plain decimal
+    // integer strings (or integer numbers) are accepted; booleans, arrays,
+    // floats and scientific notation fall back to safe defaults. Values are
+    // bounded so a pathological page number can never overflow skip/take.
+    const parsePositiveInt = (value, fallback, max) => {
+      let n;
+      if (typeof value === 'number') {
+        if (!Number.isInteger(value) || value < 1) return fallback;
+        n = value;
+      } else if (typeof value === 'string') {
+        const str = value.trim();
+        if (!/^[0-9]+$/.test(str)) return fallback;
+        n = Number(str);
+      } else {
+        return fallback;
+      }
+      if (!Number.isSafeInteger(n) || n < 1) return fallback;
+      return Math.min(n, max);
+    };
 
-    if (query.status && query.status !== 'ALL') {
-      const mapped = this._mapStatusFilter(query.status);
-      if (Array.isArray(mapped)) where.status = { in: mapped };
-      else where.status = mapped;
-    }
+    const page = parsePositiveInt(q.page, 1, 100000);
+    const rawPageSize =
+      q.page_size !== undefined && q.page_size !== null && q.page_size !== ''
+        ? q.page_size
+        : q.limit;
+    const pageSize = parsePositiveInt(rawPageSize, 25, 100);
 
-    if (query.price_status && query.price_status !== 'ALL') {
-      where.price_status = query.price_status;
-    }
-
-    if (query.pickup_date) {
-      const from = parsePickupDate(query.pickup_date_from);
-      const to = parsePickupDate(query.pickup_date_to);
-      if (from || to) {
-        where.pickup_date = {
-          ...(from ? { gte: from } : {}),
-          ...(to ? { lte: to } : {}),
-        };
+    // Allow-listed `sort`: `-field` = desc, `field` = asc. Unknown fields fall
+    // back to the default newest-first ordering instead of erroring.
+    const DEFAULT_ORDER_BY = [{ created_at: 'desc' }, { enquiry_id: 'desc' }];
+    let orderBy = DEFAULT_ORDER_BY;
+    if (typeof q.sort === 'string' && q.sort.trim().length <= 40) {
+      const spec = q.sort.trim();
+      const direction = spec.startsWith('-') ? 'desc' : 'asc';
+      const field = spec.replace(/^[+-]/, '');
+      if (ENQUIRY_SORT_FIELDS.has(field)) {
+        orderBy =
+          field === 'enquiry_id'
+            ? [{ enquiry_id: direction }]
+            : [{ [field]: direction }, { enquiry_id: 'desc' }];
       }
     }
 
-    const search = clean(query.search, 120);
+    const where = {};
+
+    // Accept both `status` (direct enum or chip alias) and `filter` (chip
+    // alias). Unknown / `ALL` values are ignored (falling back to the other
+    // parameter) so a typo fails safely instead of reaching Prisma.
+    for (const rawStatus of [q.status, q.filter]) {
+      if (typeof rawStatus !== 'string') continue;
+      const key = rawStatus.trim().toUpperCase();
+      if (!key || key === 'ALL' || key.length > 64) continue;
+      const chip = ENQUIRY_STATUS_CHIPS.get(key);
+      if (chip) {
+        where.status = { in: chip };
+        break;
+      }
+      if (ENQUIRY_STATUS_VALUES.has(key)) {
+        where.status = key;
+        break;
+      }
+    }
+
+    if (typeof q.price_status === 'string') {
+      const priceStatus = q.price_status.trim().toUpperCase();
+      if (priceStatus && priceStatus !== 'ALL' && ENQUIRY_PRICE_STATUS_VALUES.has(priceStatus)) {
+        where.price_status = priceStatus;
+      }
+    }
+
+    // Date filters use the canonical UTC-midnight parser and only apply when
+    // at least one boundary is a valid date. An inverted range is ignored.
+    const exactDate = parsePickupDate(q.pickup_date);
+    const from = parsePickupDate(q.pickup_date_from) || exactDate;
+    const to = parsePickupDate(q.pickup_date_to) || exactDate;
+    if ((from || to) && !(from && to && from.getTime() > to.getTime())) {
+      where.pickup_date = {
+        ...(from ? { gte: from } : {}),
+        ...(to ? { lte: to } : {}),
+      };
+    }
+
+    const search = clean(q.search, 120) || clean(q.q, 120);
     if (search) {
-      // Case-insensitive contains across the fields support actually search by.
-      // enquiry_number is matched case-insensitively on the normalised uppercase
-      // form the server generates.
-      where.OR = [
-        { enquiry_number: { contains: search.toUpperCase(), mode: 'insensitive' } },
-        { reference_code: { contains: search.toUpperCase(), mode: 'insensitive' } },
+      const upperSearch = search.toUpperCase();
+      const mobileDigits = search.replace(/\D/g, '');
+      const searchOr = [
+        { enquiry_number: { contains: upperSearch, mode: 'insensitive' } },
+        { reference_code: { contains: upperSearch, mode: 'insensitive' } },
         { customer_name: { contains: search, mode: 'insensitive' } },
-        { customer_mobile: { contains: search.replace(/\D/g, ''), mode: 'insensitive' } },
         { pickup_location: { contains: search, mode: 'insensitive' } },
         { drop_location: { contains: search, mode: 'insensitive' } },
         { material: { contains: search, mode: 'insensitive' } },
       ];
+      // Only match mobile when the query contains digits; otherwise an empty
+      // `contains: ''` would match every row.
+      if (mobileDigits) {
+        searchOr.push({ customer_mobile: { contains: mobileDigits, mode: 'insensitive' } });
+      }
+      where.OR = searchOr;
     }
+
+    // Drop relation includes the running Prisma Client does not know about
+    // (defence against relation-level PrismaClientValidationError).
+    const safeInclude = onlyKnownRelations('Enquiry', {
+      assignedDriver: { select: { driver_id: true, driver_name: true } },
+      assignedVehicle: { select: { vehicle_id: true, vehicle_number: true } },
+      booking: { select: { booking_id: true, booking_number: true } },
+    });
 
     const [rows, total] = await Promise.all([
       this.prisma.enquiry.findMany({
         where,
-        include: {
-          assignedDriver: { select: { driver_id: true, driver_name: true } },
-          assignedVehicle: { select: { vehicle_id: true, vehicle_number: true } },
-          booking: { select: { booking_id: true, booking_number: true } },
-        },
-        orderBy: [{ created_at: 'desc' }, { enquiry_id: 'desc' }],
-        skip,
+        include: safeInclude,
+        orderBy,
+        skip: (page - 1) * pageSize,
         take: pageSize,
       }),
       this.prisma.enquiry.count({ where }),
     ]);
 
-    const { toAdminEnquiryRow } = require('../dtos/EnquiryDTO');
-
     return {
-      rows: rows.map(toAdminEnquiryRow),
+      rows: rows.map((row) => toAdminEnquiryRow(row)),
       total,
       page,
       pageSize,
@@ -2793,27 +3065,7 @@ class EnquiryService {
    * @private
    */
   _mapStatusFilter(filter) {
-    switch (String(filter).toUpperCase()) {
-      case 'NEW':
-        return ['ENQUIRY_SUBMITTED'];
-      case 'REVIEWING':
-        return ['ADMIN_REVIEW', 'ASSIGNMENT_PENDING'];
-      case 'ASSIGNMENT_PENDING':
-        return ['ASSIGNMENT_PENDING', 'VEHICLE_ASSIGNED', 'DRIVER_ASSIGNED'];
-      case 'QUOTE_PENDING':
-        return ['QUOTE_READY'];
-      case 'AWAITING_CUSTOMER':
-        return ['AWAITING_CUSTOMER_ACCEPTANCE'];
-      case 'ACCEPTED':
-        return ['CUSTOMER_ACCEPTED'];
-      case 'CONFIRMED':
-        return ['CONFIRMED', 'IN_PROGRESS', 'COMPLETED'];
-      case 'CANCELLED':
-        return ['CANCELLED', 'CUSTOMER_REJECTED'];
-      case 'ALL':
-      default:
-        return [];
-    }
+    return [...(ENQUIRY_STATUS_CHIPS.get(String(filter).toUpperCase()) || [])];
   }
 
   /**

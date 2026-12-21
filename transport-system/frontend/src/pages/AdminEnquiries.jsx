@@ -465,7 +465,7 @@ function VehicleLoadCell({ row }) {
   );
 }
 
-function KpiCard({ card, loading, active, onClick }) {
+function KpiCard({ card, loading, active, onClick, unavailable = false }) {
   const Icon = card.icon;
   return (
     <button
@@ -517,25 +517,32 @@ function KpiCard({ card, loading, active, onClick }) {
       ) : (
         <p
           className="mt-1 text-[24px] font-extrabold leading-none tabular-nums tracking-tight"
-          style={{ color: NAVY }}
+          style={{ color: unavailable ? '#94A3B8' : NAVY }}
+          aria-label={unavailable ? `${card.label} unavailable` : undefined}
         >
-          {Number(card.count || 0).toLocaleString('en-IN')}
+          {unavailable ? '—' : Number(card.count || 0).toLocaleString('en-IN')}
         </p>
       )}
       <div className="mt-auto pt-2">
         <div className="flex items-center justify-between gap-1 text-[9.5px]">
-          <span className="shrink-0 font-bold tabular-nums" style={{ color: card.iconColor }}>
-            {formatPercent(card.pct)}
+          <span
+            className="shrink-0 font-bold tabular-nums"
+            style={{ color: unavailable ? '#94A3B8' : card.iconColor }}
+          >
+            {unavailable ? '—' : formatPercent(card.pct)}
           </span>
-          <span className="truncate text-slate-400" title={card.hint}>
-            {card.hint}
+          <span
+            className="truncate text-slate-400"
+            title={unavailable ? 'List request failed — not a genuine zero' : card.hint}
+          >
+            {unavailable ? 'Unavailable' : card.hint}
           </span>
         </div>
         <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-slate-200/70">
           <div
             className="h-full rounded-full transition-all duration-500"
             style={{
-              width: `${Math.max(0, Math.min(100, card.pct || 0))}%`,
+              width: `${unavailable ? 0 : Math.max(0, Math.min(100, card.pct || 0))}%`,
               backgroundColor: card.accent,
             }}
           />
@@ -553,6 +560,7 @@ function FunnelCard({
   statsError,
   loadedTotal,
   loading,
+  unavailable = false,
 }) {
   const [hoveredKey, setHoveredKey] = useState(null);
   const [otherOpen, setOtherOpen] = useState(false);
@@ -563,7 +571,12 @@ function FunnelCard({
   const visibleLegend = segments.filter((s) => s.key !== 'other' || s.count > 0);
   const visibleBar = visibleLegend.filter((s) => s.count > 0);
   const statsAll = stats && typeof stats === 'object' ? stats.ALL : undefined;
-  const statsHasAll = statsAll !== undefined && statsAll !== null && statsAll !== '';
+  const statsAllNumber = Number(statsAll);
+  const statsHasAll =
+    statsAll !== undefined &&
+    statsAll !== null &&
+    statsAll !== '' &&
+    Number.isFinite(statsAllNumber);
   const otherStatuses = rawStatusRows
     .filter(
       (r) =>
@@ -612,11 +625,16 @@ function FunnelCard({
             type="button"
             onClick={() => setOtherOpen((o) => !o)}
             aria-expanded={otherOpen}
+            title={
+              unavailable
+                ? 'Unavailable — enquiry rows could not be loaded'
+                : 'Raw backend statuses and unmapped values from loaded rows'
+            }
             className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600 transition-colors hover:border-slate-300 hover:bg-white"
           >
             Other / Historical
             <span className="rounded bg-slate-200/80 px-1.5 py-px tabular-nums text-slate-700">
-              {otherCount.toLocaleString('en-IN')}
+              {unavailable ? '—' : otherCount.toLocaleString('en-IN')}
             </span>
             {otherOpen ? (
               <ChevronUp className="h-3 w-3" aria-hidden="true" />
@@ -629,6 +647,16 @@ function FunnelCard({
 
       {loading ? (
         <div className="mt-2 h-4 w-full animate-pulse rounded-full bg-slate-100" />
+      ) : unavailable ? (
+        <div
+          className="mt-2 flex min-h-[48px] w-full items-center justify-center rounded-lg border border-dashed border-red-200 bg-red-50/60 px-3 py-2 text-center text-[10.5px] font-medium text-red-700"
+          role="status"
+        >
+          Conversion funnel unavailable — enquiry rows could not be loaded.
+          {statsHasAll
+            ? ` Stats API separately reports ${statsAllNumber.toLocaleString('en-IN')} total enquiries (aggregate only).`
+            : ' Stats API total is also unavailable.'}
+        </div>
       ) : (
         <div
           className="mt-2 flex h-4 w-full overflow-hidden rounded-full bg-slate-100"
@@ -687,14 +715,57 @@ function FunnelCard({
             />
             {segment.label}
             <span className="font-bold tabular-nums text-slate-800">
-              {loading ? '…' : segment.count.toLocaleString('en-IN')}
+              {loading
+                ? '…'
+                : unavailable
+                  ? '—'
+                  : segment.count.toLocaleString('en-IN')}
             </span>
             <span className="tabular-nums text-slate-400">
-              ({formatPercent(segment.pct)})
+              ({loading ? '…' : unavailable ? '—' : formatPercent(segment.pct)})
             </span>
           </span>
         ))}
       </div>
+
+      <p className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px] tabular-nums text-slate-500">
+        {statsHasAll ? (
+          <>
+            <span>
+              Stats API total:{' '}
+              <span className="font-bold text-slate-700">
+                {statsAllNumber.toLocaleString('en-IN')}
+              </span>
+            </span>
+            <span className="text-slate-300">•</span>
+            {unavailable ? (
+              <span className="font-semibold text-red-700">
+                enquiry list unavailable (not treated as loaded rows)
+              </span>
+            ) : (
+              <>
+                <span>
+                  Loaded rows:{' '}
+                  <span className="font-bold text-slate-700">
+                    {Number(loadedTotal).toLocaleString('en-IN')}
+                  </span>
+                </span>
+                {statsAllNumber !== Number(loadedTotal) && (
+                  <span className="font-semibold text-amber-700">
+                    — differs (data changed while loading; refresh again)
+                  </span>
+                )}
+              </>
+            )}
+          </>
+        ) : (
+          <span>
+            {statsError
+              ? 'Stats API total unavailable (stats request failed).'
+              : 'Stats API total unavailable.'}
+          </span>
+        )}
+      </p>
 
       {otherOpen && (
         <div className="mt-2 space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
@@ -702,7 +773,12 @@ function FunnelCard({
             <p className="text-[10px] font-bold uppercase tracking-[0.06em] text-slate-500">
               Other / Historical — unmapped backend statuses
             </p>
-            {otherStatuses.length > 0 ? (
+            {unavailable ? (
+              <p className="mt-1 text-[10.5px] font-medium text-red-700">
+                Unavailable — enquiry rows could not be loaded, so unmapped
+                statuses cannot be computed (not an empty set).
+              </p>
+            ) : otherStatuses.length > 0 ? (
               <div className="mt-1.5 flex flex-wrap gap-1.5">
                 {otherStatuses.map(({ status, count, mappedNote }) => (
                   <span
@@ -732,7 +808,12 @@ function FunnelCard({
             <p className="text-[10px] font-bold uppercase tracking-[0.06em] text-slate-500">
               All raw backend status values in loaded rows
             </p>
-            {rawStatusRows.length > 0 ? (
+            {unavailable ? (
+              <p className="mt-1 text-[10.5px] font-medium text-red-700">
+                Unavailable — raw backend status counts require loaded enquiry
+                rows.
+              </p>
+            ) : rawStatusRows.length > 0 ? (
               <div className="mt-1.5 grid gap-1 sm:grid-cols-2 xl:grid-cols-3">
                 {rawStatusRows.map(({ status, count, stages }) => (
                   <div
@@ -770,16 +851,25 @@ function FunnelCard({
                 />
                 Stats API <span className="font-semibold">ALL</span>:
                 <span className="font-bold tabular-nums text-slate-700">
-                  {Number(statsAll).toLocaleString('en-IN')}
+                  {statsAllNumber.toLocaleString('en-IN')}
                 </span>
-                <span>· loaded rows:</span>
-                <span className="font-bold tabular-nums text-slate-700">
-                  {Number(loadedTotal).toLocaleString('en-IN')}
-                </span>
-                {Number(statsAll) !== Number(loadedTotal) && (
-                  <span className="font-semibold text-amber-700">
-                    — differs (data changed while loading; refresh again)
+                {unavailable ? (
+                  <span className="font-semibold text-red-700">
+                    · aggregate total only — enquiry rows unavailable (not
+                    treated as 0 loaded rows)
                   </span>
+                ) : (
+                  <>
+                    <span>· loaded rows:</span>
+                    <span className="font-bold tabular-nums text-slate-700">
+                      {Number(loadedTotal).toLocaleString('en-IN')}
+                    </span>
+                    {statsAllNumber !== Number(loadedTotal) && (
+                      <span className="font-semibold text-amber-700">
+                        — differs (data changed while loading; refresh again)
+                      </span>
+                    )}
+                  </>
                 )}
               </>
             ) : (
@@ -812,6 +902,7 @@ function InsightsPanel({
   reasonBreakdown,
   hasReasonValue,
   loading,
+  unavailable = false,
 }) {
   const [open, setOpen] = useState(true);
   const pctOfTotal = (n) => (total > 0 ? (n / total) * 100 : 0);
@@ -876,13 +967,13 @@ function InsightsPanel({
         <span className="flex items-center gap-2">
           <span className="hidden items-center gap-1.5 text-[10px] font-semibold tabular-nums sm:flex">
             <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-emerald-700">
-              Converted {converted.toLocaleString('en-IN')}
+              Converted {unavailable ? '—' : converted.toLocaleString('en-IN')}
             </span>
             <span className="rounded-full bg-amber-50 px-2 py-0.5 text-amber-800">
-              Pending {pending.toLocaleString('en-IN')}
+              Pending {unavailable ? '—' : pending.toLocaleString('en-IN')}
             </span>
             <span className="rounded-full bg-red-50 px-2 py-0.5 text-[#991B1B]">
-              Not Converted {notConverted.toLocaleString('en-IN')}
+              Not Converted {unavailable ? '—' : notConverted.toLocaleString('en-IN')}
             </span>
           </span>
           {open ? (
@@ -899,13 +990,27 @@ function InsightsPanel({
             <p className="text-[10px] font-bold uppercase tracking-[0.06em] text-slate-400">
               Outcome partition (sums to 100% of loaded rows)
             </p>
+            {unavailable && (
+              <p
+                role="status"
+                className="mt-2 rounded-lg border border-dashed border-red-200 bg-red-50/60 px-2.5 py-2 text-[10.5px] font-medium text-red-700"
+              >
+                Conversion &amp; reason insights unavailable — enquiry rows
+                could not be loaded. Outcome counts and rates are shown as —
+                (not genuine zero).
+              </p>
+            )}
             <div className="mt-2 grid grid-cols-3 gap-2">
               {outcomeBoxes.map((box) => (
                 <div
                   key={box.key}
                   className="rounded-lg border p-2"
                   style={{ backgroundColor: box.bg, borderColor: box.border }}
-                  title={box.note}
+                  title={
+                    unavailable
+                      ? 'Unavailable — enquiry rows could not be loaded'
+                      : box.note
+                  }
                 >
                   <p className="text-[9.5px] font-bold uppercase tracking-wide text-slate-500">
                     {box.label}
@@ -915,13 +1020,15 @@ function InsightsPanel({
                   ) : (
                     <p
                       className="mt-0.5 text-[20px] font-extrabold leading-none tabular-nums"
-                      style={{ color: box.color }}
+                      style={{ color: unavailable ? '#94A3B8' : box.color }}
                     >
-                      {box.count.toLocaleString('en-IN')}
+                      {unavailable
+                        ? '—'
+                        : box.count.toLocaleString('en-IN')}
                     </p>
                   )}
                   <p className="mt-1 text-[9.5px] font-semibold tabular-nums text-slate-500">
-                    {formatPercent(box.pct)} of total
+                    {unavailable ? '— of total' : `${formatPercent(box.pct)} of total`}
                   </p>
                 </div>
               ))}
@@ -932,7 +1039,7 @@ function InsightsPanel({
                 <div className="flex items-center justify-between text-[10px] font-semibold text-slate-600">
                   <span>Conversion Rate</span>
                   <span className="font-bold tabular-nums text-[#047857]">
-                    {formatPercent(conversionRate)}
+                    {unavailable ? '—' : formatPercent(conversionRate)}
                   </span>
                 </div>
                 <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-slate-200">
@@ -949,7 +1056,7 @@ function InsightsPanel({
                 <div className="flex items-center justify-between text-[10px] font-semibold text-slate-600">
                   <span>Drop-off Rate</span>
                   <span className="font-bold tabular-nums text-[#991B1B]">
-                    {formatPercent(dropOffRate)}
+                    {unavailable ? '—' : formatPercent(dropOffRate)}
                   </span>
                 </div>
                 <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-slate-200">
@@ -977,11 +1084,18 @@ function InsightsPanel({
                 Why not converted — reason breakdown
               </p>
               <span className="shrink-0 text-[10px] tabular-nums text-slate-400">
-                {notConverted.toLocaleString('en-IN')} not converted
+                {unavailable
+                  ? '— not converted'
+                  : `${notConverted.toLocaleString('en-IN')} not converted`}
               </span>
             </div>
 
-            {notConverted === 0 ? (
+            {unavailable ? (
+              <p className="mt-2 rounded-lg border border-dashed border-red-200 bg-red-50/60 px-2.5 py-3 text-[11px] font-medium text-red-700" role="status">
+                Reason breakdown unavailable — enquiry rows could not be
+                loaded, so reasons are not shown as zero.
+              </p>
+            ) : notConverted === 0 ? (
               <p className="mt-2 rounded-lg border border-dashed border-slate-200 bg-slate-50/60 px-2.5 py-3 text-[11px] text-slate-500">
                 No not-converted (rejected / cancelled / lost) enquiries in the
                 loaded rows.
@@ -1088,7 +1202,7 @@ function TableSkeleton({ rows = 8, cols = 10 }) {
   );
 }
 
-function StageBoard({ rows, loading, onRowClick, onInspect }) {
+function StageBoard({ rows, loading, onRowClick, onInspect, unavailable = false }) {
   const groups = useMemo(() => {
     const map = {};
     BOARD_COLUMNS.forEach((col) => {
@@ -1123,6 +1237,27 @@ function StageBoard({ rows, loading, onRowClick, onInspect }) {
             </div>
           ))}
         </div>
+      </div>
+    );
+  }
+
+  if (unavailable) {
+    return (
+      <div
+        role="status"
+        className="rounded-xl border border-dashed border-red-200 bg-red-50/60 px-3 py-10 text-center shadow-[0_1px_2px_rgba(15,43,85,0.04)]"
+      >
+        <AlertCircle
+          className="mx-auto h-6 w-6 text-red-500"
+          aria-hidden="true"
+        />
+        <p className="mt-2 text-[12.5px] font-semibold text-red-800">
+          Stage Board unavailable — enquiry rows could not be loaded
+        </p>
+        <p className="mx-auto mt-1 max-w-[520px] text-[11px] leading-relaxed text-red-700/80">
+          Stage columns and counts are not shown because this is not an empty
+          pipeline. Use Refresh above to retry loading the enquiry list.
+        </p>
       </div>
     );
   }
@@ -1636,19 +1771,17 @@ export default function AdminEnquiries() {
     inFlight.current = true;
     if (manual) setRefreshing(true);
     else if (!silent) setLoading(true);
-    setError(null);
 
     try {
       const [rowsResult, statsResult] = await Promise.allSettled([
         fetchAllEnquiryRows(),
         adminEnquiryAPI.getStats(),
       ]);
-
-      if (rowsResult.status === 'rejected') throw rowsResult.reason;
-      const fetchedRows = Array.isArray(rowsResult.value) ? rowsResult.value : [];
       if (!mountedRef.current) return;
-      setRows(fetchedRows);
 
+      // Stats API is independent of the list endpoint. Process it even when
+      // the list request fails so real aggregate totals remain visible and
+      // clearly separated from the unavailable row data.
       if (statsResult.status === 'fulfilled') {
         const rawStat = statsResult.value?.data ?? {};
         const statData =
@@ -1666,21 +1799,76 @@ export default function AdminEnquiries() {
         setStatsError(true);
       }
 
-      setRateLimited(null);
-      setLastUpdated(new Date());
+      if (rowsResult.status === 'fulfilled') {
+        const fetchedRows = Array.isArray(rowsResult.value)
+          ? rowsResult.value
+          : [];
+        setRows(fetchedRows);
+        setRateLimited(null);
+        setError(null);
+        setLastUpdated(new Date());
+      } else {
+        const err = rowsResult.reason;
+        if (err?.response?.status === 429) {
+          const rawRetry =
+            err?.response?.headers?.['retry-after'] ??
+            err?.response?.headers?.['Retry-After'];
+          const retryAfter = Number(rawRetry);
+          setRateLimited(
+            Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 0
+          );
+          setError(null);
+        } else {
+          setRateLimited(null);
+          const status = err?.response?.status;
+          const body =
+            err?.response?.data &&
+            typeof err.response.data === 'object' &&
+            !Array.isArray(err.response.data)
+              ? err.response.data
+              : {};
+          const message =
+            (typeof body.message === 'string' && body.message.trim()) ||
+            (typeof body.error === 'string' && body.error.trim()) ||
+            (Number.isFinite(status) ? `Failed to load enquiries (HTTP ${status})` : '') ||
+            (typeof err?.message === 'string' && err.message.trim()) ||
+            'Failed to load enquiries';
+          const requestId =
+            body.requestId ||
+            body.request_id ||
+            err?.requestId ||
+            err?.response?.headers?.['x-request-id'] ||
+            null;
+          setError(
+            requestId && !String(message).includes(String(requestId))
+              ? `${message} · Request ID: ${requestId}`
+              : message
+          );
+        }
+      }
     } catch (err) {
       if (!mountedRef.current) return;
-      if (err?.response?.status === 429) {
-        const rawRetry =
-          err?.response?.headers?.['retry-after'] ??
-          err?.response?.headers?.['Retry-After'];
-        const retryAfter = Number(rawRetry);
-        setRateLimited(
-          Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 0
-        );
-      } else {
-        setError(err?.response?.data?.message || 'Failed to load enquiries');
-      }
+      const body =
+        err?.response?.data &&
+        typeof err.response.data === 'object' &&
+        !Array.isArray(err.response.data)
+          ? err.response.data
+          : {};
+      const requestId =
+        body.requestId ||
+        body.request_id ||
+        err?.requestId ||
+        err?.response?.headers?.['x-request-id'] ||
+        null;
+      const message =
+        (typeof body.message === 'string' && body.message.trim()) ||
+        (typeof body.error === 'string' && body.error.trim()) ||
+        'Failed to load enquiries';
+      setError(
+        requestId && !String(message).includes(String(requestId))
+          ? `${message} · Request ID: ${requestId}`
+          : message
+      );
     } finally {
       inFlight.current = false;
       if (mountedRef.current) {
@@ -1707,10 +1895,18 @@ export default function AdminEnquiries() {
         rateLimited > 0
           ? `Please try again in about ${rateLimited} seconds.`
           : 'Please try again shortly.';
-      return `Too many requests. The server asked us to slow down — ${when} Use Refresh when you are ready.`;
+      return `Too many requests. The server asked us to slow down — ${when}`;
+    }
+    if (error && rows.length > 0) {
+      return `Could not refresh enquiries — showing last loaded rows. ${error}`;
     }
     return error;
-  }, [rateLimited, error]);
+  }, [rateLimited, error, rows.length]);
+
+  // True when the list request failed and there are no rows to show. In this
+  // state every row-derived metric is UNAVAILABLE — never a genuine zero.
+  const dataUnavailable =
+    rows.length === 0 && (error !== null || rateLimited !== null);
 
   const analytics = useMemo(() => {
     const total = rows.length;
@@ -1854,11 +2050,14 @@ export default function AdminEnquiries() {
   }, [analytics]);
 
   const statsAllValue = stats && typeof stats === 'object' ? stats.ALL : undefined;
-  const statsMismatch =
+  const statsAllNumber = Number(statsAllValue);
+  const statsHasAll =
     statsAllValue !== undefined &&
     statsAllValue !== null &&
     statsAllValue !== '' &&
-    Number(statsAllValue) !== analytics.total;
+    Number.isFinite(statsAllNumber);
+  const statsMismatch =
+    statsHasAll && !dataUnavailable && statsAllNumber !== analytics.total;
 
   const cards = useMemo(() => {
     const total = analytics.total;
@@ -2417,9 +2616,13 @@ export default function AdminEnquiries() {
               </span>
               <span
                 className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] font-semibold tabular-nums text-white"
-                title="Conversion Rate = converted / total × 100 across all loaded enquiries"
+                title={
+                  dataUnavailable
+                    ? 'Enquiry rows unavailable — conversion rate is not shown as zero. Stats API aggregate total is shown in the funnel strip.'
+                    : 'Conversion Rate = converted / total × 100 across all loaded enquiries'
+                }
               >
-                Converted: {formatPercent(analytics.conversionRate)}
+                Converted: {dataUnavailable ? '—' : formatPercent(analytics.conversionRate)}
               </span>
               <button
                 type="button"
@@ -2437,29 +2640,53 @@ export default function AdminEnquiries() {
           {shownError && (
             <div
               role="alert"
-              className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[11.5px] font-medium ${
+              aria-live="assertive"
+              className={`flex flex-wrap items-start justify-between gap-2 rounded-xl border px-3 py-2.5 text-[11.5px] ${
                 rateLimited !== null
                   ? 'border-amber-200 bg-amber-50 text-amber-900'
                   : 'border-red-200 bg-red-50 text-red-700'
               }`}
             >
-              <span className="flex items-start gap-2">
+              <span className="flex min-w-[220px] flex-1 items-start gap-2">
                 <AlertCircle
                   className="mt-0.5 h-4 w-4 shrink-0"
                   aria-hidden="true"
                 />
-                {shownError}
+                <span className="min-w-0">
+                  <span className="block font-bold">
+                    {rateLimited !== null
+                      ? 'Rate limited — enquiries not refreshed'
+                      : dataUnavailable
+                        ? 'Failed to load enquiries'
+                        : 'Refresh failed — showing last loaded rows'}
+                  </span>
+                  <span className="mt-0.5 block font-medium">
+                    {shownError}
+                  </span>
+                  {dataUnavailable && (
+                    <span className="mt-1 block text-[10.5px] leading-relaxed opacity-90">
+                      Enquiry rows could not be loaded, so KPI cards, funnel,
+                      insights, stage board and table are marked unavailable
+                      (—) — they are not genuine zero. Use Retry to reload the
+                      list.
+                      {statsHasAll
+                        ? ` Stats API (/admin/enquiries/stats) is separately reachable and reports ${statsAllNumber.toLocaleString('en-IN')} total enquiries (aggregate only — not row data).`
+                        : ' Stats API totals are also unavailable.'}
+                    </span>
+                  )}
+                </span>
               </span>
               <button
                 type="button"
                 onClick={() => load({ manual: true })}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-current/20 bg-white/70 px-2.5 py-1 text-[11px] font-semibold text-inherit transition-colors hover:bg-white"
+                disabled={refreshing}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-current/20 bg-white/70 px-2.5 py-1 text-[11px] font-semibold text-inherit transition-colors hover:bg-white disabled:cursor-wait disabled:opacity-70"
               >
                 <RefreshCw
                   className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`}
                   aria-hidden="true"
                 />
-                Refresh
+                {refreshing ? 'Retrying…' : dataUnavailable ? 'Retry' : 'Refresh'}
               </button>
             </div>
           )}
@@ -2472,6 +2699,7 @@ export default function AdminEnquiries() {
                   key={card.key}
                   card={card}
                   loading={initialLoading}
+                  unavailable={dataUnavailable}
                   active={
                     card.key === 'TOTAL'
                       ? stageFilter === 'ALL'
@@ -2492,6 +2720,7 @@ export default function AdminEnquiries() {
             statsError={statsError}
             loadedTotal={rows.length}
             loading={initialLoading}
+            unavailable={dataUnavailable}
           />
 
           {/* ── Conversion & reason insights ─────────────────────────── */}
@@ -2505,6 +2734,7 @@ export default function AdminEnquiries() {
             reasonBreakdown={analytics.reasonBreakdown}
             hasReasonValue={analytics.hasReasonValue}
             loading={initialLoading}
+            unavailable={dataUnavailable}
           />
 
           {/* ── Filter command bar ────────────────────────────────────── */}
@@ -2551,8 +2781,12 @@ export default function AdminEnquiries() {
               <button
                 type="button"
                 onClick={exportFilteredCsv}
-                disabled={filteredRows.length === 0}
-                title="Download CSV of all currently filtered enquiries (client-side)"
+                disabled={filteredRows.length === 0 || dataUnavailable}
+                title={
+                  dataUnavailable
+                    ? 'Unavailable — enquiry rows could not be loaded'
+                    : 'Download CSV of all currently filtered enquiries (client-side)'
+                }
                 className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 shadow-[0_1px_2px_rgba(15,43,85,0.04)] transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <Download className="h-3.5 w-3.5" aria-hidden="true" />
@@ -2620,7 +2854,11 @@ export default function AdminEnquiries() {
                         active ? 'text-white/70' : 'text-slate-400'
                       }`}
                     >
-                      {initialLoading ? '…' : count.toLocaleString('en-IN')}
+                      {initialLoading
+                        ? '…'
+                        : dataUnavailable
+                          ? '—'
+                          : count.toLocaleString('en-IN')}
                     </span>
                   </button>
                 );
@@ -2816,6 +3054,23 @@ export default function AdminEnquiries() {
               <p className="text-[11px] font-semibold tabular-nums text-slate-600">
                 {initialLoading ? (
                   'Loading enquiries…'
+                ) : dataUnavailable ? (
+                  <>
+                    Enquiry rows unavailable — counts, conversion rate and queue
+                    metrics are not shown as genuine zero.
+                    {statsHasAll ? (
+                      <>
+                        {' '}
+                        Stats API aggregate total:{' '}
+                        <span className="font-bold text-slate-800">
+                          {statsAllNumber.toLocaleString('en-IN')}
+                        </span>
+                        .
+                      </>
+                    ) : (
+                      ' Stats API total is also unavailable.'
+                    )}
+                  </>
                 ) : (
                   <>
                     Showing{' '}
@@ -2945,35 +3200,67 @@ export default function AdminEnquiries() {
                       {pagedRows.length === 0 ? (
                         <tr>
                           <td colSpan={10} className="px-4 py-12 text-center">
-                            <div className="flex flex-col items-center gap-1.5">
-                              <Inbox
-                                className="h-6 w-6 text-slate-300"
-                                aria-hidden="true"
-                              />
-                              <p className="text-[12.5px] font-semibold text-slate-600">
-                                {rows.length === 0
-                                  ? 'No enquiries available.'
-                                  : 'No enquiries match the current filters.'}
-                              </p>
-                              <p className="text-[11px] text-slate-400">
-                                {rows.length === 0
-                                  ? 'Try Refresh to load enquiries.'
-                                  : 'Try clearing or widening your search and filters.'}
-                              </p>
-                              {hasActiveFilters && (
+                            {dataUnavailable ? (
+                              <div
+                                role="status"
+                                className="flex flex-col items-center gap-1.5"
+                              >
+                                <AlertCircle
+                                  className="h-6 w-6 text-red-500"
+                                  aria-hidden="true"
+                                />
+                                <p className="text-[12.5px] font-semibold text-red-800">
+                                  Enquiries unavailable — the list request failed
+                                </p>
+                                <p className="max-w-[520px] text-[11px] leading-relaxed text-red-700/80">
+                                  This is not an empty enquiry pipeline. No rows
+                                  are shown because GET /admin/enquiries could
+                                  not be loaded. Use Retry to fetch them again.
+                                </p>
                                 <button
                                   type="button"
-                                  onClick={resetFilters}
-                                  className="mt-1 inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[10.5px] font-semibold text-slate-600 transition-colors hover:bg-slate-50"
+                                  onClick={() => load({ manual: true })}
+                                  disabled={refreshing}
+                                  className="mt-1 inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-2.5 py-1 text-[10.5px] font-semibold text-red-700 transition-colors hover:bg-red-50 disabled:cursor-wait disabled:opacity-70"
                                 >
-                                  <RotateCcw
-                                    className="h-3 w-3"
+                                  <RefreshCw
+                                    className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`}
                                     aria-hidden="true"
                                   />
-                                  Reset Filters
+                                  {refreshing ? 'Retrying…' : 'Retry'}
                                 </button>
-                              )}
-                            </div>
+                              </div>
+                            ) : (
+                              <div className="flex flex-col items-center gap-1.5">
+                                <Inbox
+                                  className="h-6 w-6 text-slate-300"
+                                  aria-hidden="true"
+                                />
+                                <p className="text-[12.5px] font-semibold text-slate-600">
+                                  {rows.length === 0
+                                    ? 'No enquiries available.'
+                                    : 'No enquiries match the current filters.'}
+                                </p>
+                                <p className="text-[11px] text-slate-400">
+                                  {rows.length === 0
+                                    ? 'Try Refresh to load enquiries.'
+                                    : 'Try clearing or widening your search and filters.'}
+                                </p>
+                                {hasActiveFilters && (
+                                  <button
+                                    type="button"
+                                    onClick={resetFilters}
+                                    className="mt-1 inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[10.5px] font-semibold text-slate-600 transition-colors hover:bg-slate-50"
+                                  >
+                                    <RotateCcw
+                                      className="h-3 w-3"
+                                      aria-hidden="true"
+                                    />
+                                    Reset Filters
+                                  </button>
+                                )}
+                              </div>
+                            )}
                           </td>
                         </tr>
                       ) : (
@@ -3129,18 +3416,20 @@ export default function AdminEnquiries() {
 
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-3 py-2 text-[10.5px] tabular-nums text-slate-500">
                 <span>
-                  {filteredRows.length === 0
-                    ? `Showing 0 of ${rows.length.toLocaleString('en-IN')} loaded enquiries`
-                    : `Showing ${
-                        (currentPage - 1) * PAGE_SIZE + 1
-                      }–${Math.min(
-                        currentPage * PAGE_SIZE,
-                        filteredRows.length
-                      )} of ${filteredRows.length.toLocaleString(
-                        'en-IN'
-                      )} filtered (${rows.length.toLocaleString(
-                        'en-IN'
-                      )} total loaded)`}
+                  {dataUnavailable
+                    ? 'Enquiry rows unavailable — not showing 0 loaded enquiries as genuine'
+                    : filteredRows.length === 0
+                      ? `Showing 0 of ${rows.length.toLocaleString('en-IN')} loaded enquiries`
+                      : `Showing ${
+                          (currentPage - 1) * PAGE_SIZE + 1
+                        }–${Math.min(
+                          currentPage * PAGE_SIZE,
+                          filteredRows.length
+                        )} of ${filteredRows.length.toLocaleString(
+                          'en-IN'
+                        )} filtered (${rows.length.toLocaleString(
+                          'en-IN'
+                        )} total loaded)`}
                 </span>
                 {totalPages > 1 && (
                   <div className="flex items-center gap-2">
@@ -3171,6 +3460,7 @@ export default function AdminEnquiries() {
             <StageBoard
               rows={filteredRows}
               loading={initialLoading}
+              unavailable={dataUnavailable}
               onRowClick={openRow}
               onInspect={setInspectRow}
             />

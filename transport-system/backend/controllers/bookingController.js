@@ -18,6 +18,12 @@ const CanonicalFinancialService = require('../services/CanonicalFinancialService
 const { parseBookingQuery } = require('../validators/bookingQuery');
 const { validateRequest } = require('../middleware/validateRequest');
 const { logger } = require('../utils/logger');
+const {
+  newRequestId,
+  attachRequestId,
+  logEndpointError,
+  toJsonSafe,
+} = require('../utils/requestDiagnostics');
 
 const ADMIN_ROLES = ['admin', 'super_admin'];
 
@@ -248,14 +254,42 @@ function createBookingController(deps = {}) {
       });
     }
 
-    // Delegate to the query service (real or injected fake).
-    const result = await queryService.listBookings(data);
+    try {
+      // Delegate to the query service (real or injected fake).
+      const result = await queryService.listBookings(data);
 
-    return res.json({
-      success: true,
-      data: result.data,
-      pagination: result.pagination,
-    });
+      return res.json({
+        success: true,
+        data: toJsonSafe(result.data),
+        pagination: result.pagination,
+      });
+    } catch (err) {
+      // Short server-owned request id; structured server-side logging with
+      // sanitized query params (search redacted), never leaking stack/SQL/PII.
+      const requestId = newRequestId();
+      logEndpointError(logger, {
+        requestId,
+        route: 'GET /api/admin/bookings',
+        method: 'GET',
+        query: req.query || {},
+        allowKeys: [
+          'page', 'limit', 'status', 'quote_status', 'sort_by', 'sort_order',
+          'stage', 'cardFilter', 'assignment', 'archived', 'date_from', 'date_to',
+          'price_min', 'price_max', 'driver_id', 'vehicle_id', 'goods_type',
+          'pickup_city', 'drop_city',
+        ],
+        err,
+        tag: 'admin.bookings.list.error',
+      });
+      // Attach the request id so the centralized error handler logs and
+      // returns the same id, and delegate to next(err) so all booking
+      // endpoint failures keep the repo-wide error-handling contract
+      // (503 for DB outages, generic 500 with no stack/SQL/credential leak).
+      if (typeof res.setHeader === 'function') {
+        res.setHeader('X-Request-Id', requestId);
+      }
+      return next(attachRequestId(err, requestId));
+    }
   });
 
   /**

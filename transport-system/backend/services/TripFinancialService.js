@@ -39,15 +39,19 @@ class TripFinancialService {
    * @param {Object} admin - Admin user performing the action
    * @returns {Promise<Object>}
    */
-  async initializeTripFinancial(bookingId, admin = null) {
-    const tripFinancial = await this.tripFinancialRepo.findOrCreateByBookingId(bookingId);
+  async initializeTripFinancial(bookingId, admin = null, tx = null) {
+    const tripFinancial = await this.tripFinancialRepo.findOrCreateByBookingId(bookingId, tx);
 
     if (tripFinancial.status === 'DRAFT') {
-      await this.tripFinancialRepo.update(tripFinancial.trip_financial_id, {
-        status: 'CALCULATED',
-        calculated_by: admin?.user_id || null,
-        calculated_at: new Date(),
-      });
+      await this.tripFinancialRepo.update(
+        tripFinancial.trip_financial_id,
+        {
+          status: 'CALCULATED',
+          calculated_by: admin?.user_id || null,
+          calculated_at: new Date(),
+        },
+        tx
+      );
     }
 
     return tripFinancial;

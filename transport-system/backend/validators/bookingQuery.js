@@ -45,7 +45,7 @@ const QUOTE_STATUSES = [
 ];
 
 // Allowed sort fields (must be columns that exist on the Booking model).
-const SORTABLE_FIELDS = ['created_at', 'pickup_date', 'final_price', 'status', 'booking_reference'];
+const SORTABLE_FIELDS = ['created_at', 'pickup_date', 'final_price', 'status', 'booking_reference', 'booking_number'];
 const LIFECYCLE_STAGES = [
   'ALL',
   'ENQUIRY',
@@ -60,18 +60,34 @@ const LIFECYCLE_STAGES = [
   'COMPLETED',
   'POD_PENDING',
   'DELIVERED',
+  'DATA_ATTENTION',
 ];
 
+// Strict positive-integer parsing for pagination. Only plain base-10 digits
+// (or an actual integer number) are accepted — arrays, decimals, scientific
+// notation, hex, booleans and negative values are rejected instead of being
+// silently coerced by Number().
+const strictPositiveInt = (max) =>
+  z.preprocess((value) => {
+    if (typeof value === 'number') return value;
+    if (typeof value === 'string') {
+      const trimmed = value.trim();
+      if (!/^[0-9]+$/.test(trimmed)) return NaN;
+      return Number(trimmed);
+    }
+    return NaN;
+  }, z.number().int().min(1).max(max));
+
 const bookingQuerySchema = z.object({
-  page: z.coerce.number().int().min(1).default(1),
-  limit: z.coerce.number().int().min(1).max(100).default(20),
+  page: strictPositiveInt(100000).default(1),
+  limit: strictPositiveInt(100).default(20),
   status: z.string().optional().default(''),
   search: z.string().trim().max(200).optional().default(''),
   goods_type: z.string().trim().max(100).optional().default(''),
   pickup_city: z.string().trim().max(100).optional().default(''),
   drop_city: z.string().trim().max(100).optional().default(''),
-  date_from: z.string().optional().default(''),
-  date_to: z.string().optional().default(''),
+  date_from: z.string().trim().max(32).optional().default(''),
+  date_to: z.string().trim().max(32).optional().default(''),
   price_min: z.coerce.number().nonnegative().optional().default(''),
   price_max: z.coerce.number().nonnegative().optional().default(''),
   sort_by: z.string().optional().default('created_at'),
@@ -83,6 +99,8 @@ const bookingQuerySchema = z.object({
   // every actionable state (e.g. ?quote_status=PENDING,PREPARING).
   quote_status: z.string().optional().default(''),
   stage: z.string().optional().default(''),
+  // Fleet assignment state: '' (all) | 'assigned' | 'unassigned'.
+  assignment: z.enum(['', 'assigned', 'unassigned']).optional().default(''),
   // KPI card filter: 'total' | 'active' | 'vehiclePending' | 'inTransit' | 'delivered' | 'podPending' | 'completed' | 'outstanding' | 'commission'
   cardFilter: z.string().optional().default(''),
 }).refine((data) => {
@@ -135,7 +153,28 @@ const bookingQuerySchema = z.object({
     return false;
   }
   return true;
-}, { message: 'price_min must be <= price_max', path: ['price_min'] });
+}, { message: 'price_min must be <= price_max', path: ['price_min'] })
+.refine((data) => {
+  // Date filters are optional YYYY-MM-DD calendar dates. Rejecting malformed
+  // values here keeps them from reaching the query layer as arbitrary strings.
+  const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+  const isValid = (value) => {
+    if (!value) return true;
+    if (!dateRe.test(value)) return false;
+    const [y, m, d] = value.split('-').map(Number);
+    if (y < 1900 || y > 2200) return false;
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return (
+      dt.getUTCFullYear() === y &&
+      dt.getUTCMonth() === m - 1 &&
+      dt.getUTCDate() === d
+    );
+  };
+  if (!isValid(data.date_from)) return false;
+  if (!isValid(data.date_to)) return false;
+  if (data.date_from && data.date_to && data.date_from > data.date_to) return false;
+  return true;
+}, { message: 'date_from/date_to must be valid YYYY-MM-DD dates with date_from <= date_to', path: ['date_from'] });
 
 /**
  * Parse and validate booking query params.

@@ -312,10 +312,28 @@ export const adminEnquiryAPI = {
   // same routes under both prefixes so legacy callers keep working.
   getQuotation: (id) => api.get(`/admin/enquiries/${enc(id)}/quotation`),
   saveQuotation: (id, payload) => api.post(`/admin/enquiries/${enc(id)}/quotation`, payload),
+  /**
+   * Admin-created enquiry only: save the rate and create the Booking in ONE
+   * atomic backend transaction. The server verifies the enquiry's origin from
+   * persisted state; this flag is not a client-side permission.
+   */
+  saveRateAndCreateBooking: (id, payload) =>
+    api.post(`/admin/enquiries/${enc(id)}/quotation/rate-and-book`, payload, {
+      // The server runs quotation + Booking + Trip + audit in ONE transaction;
+      // on remote Postgres that can exceed the default 12s client timeout.
+      timeout: 60000,
+    }),
   sendQuotation: (id) => api.post(`/admin/enquiries/${enc(id)}/quotation/send`),
   downloadQuotation: (id) =>
     api.get(`/admin/enquiries/${enc(id)}/quotation/download`, { responseType: 'blob' }),
-  confirmQuotationOrder: (id) => api.post(`/admin/enquiries/${enc(id)}/quotation/confirm-order`),
+  confirmQuotationOrder: (id) =>
+    api.post(
+      `/admin/enquiries/${enc(id)}/quotation/confirm-order`,
+      {},
+      {
+        timeout: 60000,
+      },
+    ),
 };
 
 export const driverEnquiryAPI = {

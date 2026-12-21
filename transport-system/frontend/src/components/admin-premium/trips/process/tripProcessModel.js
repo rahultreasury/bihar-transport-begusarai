@@ -116,7 +116,7 @@ const LIFECYCLE_STAGE_TO_TAB = Object.freeze({
   LOADING: 'loading',
   DISPATCH: 'dispatch',
   TRANSIT: 'transit',
-  DELIVERY: 'pod',
+  DELIVERY: 'delivery',
   POD: 'pod',
   COMPLETED: 'pod',
 });

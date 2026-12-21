@@ -3,6 +3,9 @@
 -- drops them (idempotently) and creates the single-source-of-truth tables:
 -- one immutable BTB-XXXXXX referenceCode is Request ID = Enquiry ID =
 -- Booking ID for the whole lifecycle.
+--
+-- Idempotent: guards enum/table/index/constraint creation with IF NOT EXISTS
+-- / catalog checks so a re-run after a partial failure is safe.
 
 DROP TABLE IF EXISTS "transport_timeline_events" CASCADE;
 DROP TABLE IF EXISTS "shipment_timeline_events" CASCADE;
@@ -12,22 +15,32 @@ DROP TYPE IF EXISTS "BookingEnquiryStatus" CASCADE;
 DROP TYPE IF EXISTS "TransportRequestStatus" CASCADE;
 DROP TYPE IF EXISTS "WhatsAppAckStatus" CASCADE;
 
-CREATE TYPE "TransportRequestStatus" AS ENUM (
-  'REQUEST_RECEIVED',
-  'UNDER_REVIEW',
-  'QUOTE_PREPARED',
-  'QUOTE_SENT',
-  'CUSTOMER_ACCEPTED',
-  'BOOKING_CONFIRMED',
-  'VEHICLE_ASSIGNED',
-  'IN_TRANSIT',
-  'DELIVERED',
-  'CANCELLED'
-);
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'TransportRequestStatus') THEN
+    CREATE TYPE "TransportRequestStatus" AS ENUM (
+      'REQUEST_RECEIVED',
+      'UNDER_REVIEW',
+      'QUOTE_PREPARED',
+      'QUOTE_SENT',
+      'CUSTOMER_ACCEPTED',
+      'BOOKING_CONFIRMED',
+      'VEHICLE_ASSIGNED',
+      'IN_TRANSIT',
+      'DELIVERED',
+      'CANCELLED'
+    );
+  END IF;
+END $$;
 
-CREATE TYPE "WhatsAppAckStatus" AS ENUM ('PENDING', 'SENT', 'FAILED');
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'WhatsAppAckStatus') THEN
+    CREATE TYPE "WhatsAppAckStatus" AS ENUM ('PENDING', 'SENT', 'FAILED');
+  END IF;
+END $$;
 
-CREATE TABLE "transport_requests" (
+CREATE TABLE IF NOT EXISTS "transport_requests" (
     "id" TEXT NOT NULL,
     "referenceCode" VARCHAR(12) NOT NULL,
     "idempotencyKey" VARCHAR(64) NOT NULL,
@@ -64,7 +77,7 @@ CREATE TABLE "transport_requests" (
     CONSTRAINT "transport_requests_pkey" PRIMARY KEY ("id")
 );
 
-CREATE TABLE "transport_timeline_events" (
+CREATE TABLE IF NOT EXISTS "transport_timeline_events" (
     "id" TEXT NOT NULL,
     "requestId" TEXT NOT NULL,
     "stage" VARCHAR(40) NOT NULL,
@@ -76,14 +89,23 @@ CREATE TABLE "transport_timeline_events" (
     CONSTRAINT "transport_timeline_events_pkey" PRIMARY KEY ("id")
 );
 
-CREATE UNIQUE INDEX "transport_requests_referenceCode_key" ON "transport_requests"("referenceCode");
-CREATE UNIQUE INDEX "transport_requests_idempotencyKey_key" ON "transport_requests"("idempotencyKey");
-CREATE INDEX "idx_transport_request_status" ON "transport_requests"("status");
-CREATE INDEX "idx_transport_request_phone" ON "transport_requests"("customerPhone");
-CREATE INDEX "idx_transport_request_idempotency" ON "transport_requests"("idempotencyKey");
-CREATE INDEX "idx_transport_request_created" ON "transport_requests"("createdAt");
-CREATE INDEX "idx_transport_timeline_request_ordered" ON "transport_timeline_events"("requestId", "occurredAt" ASC);
+CREATE UNIQUE INDEX IF NOT EXISTS "transport_requests_referenceCode_key" ON "transport_requests"("referenceCode");
+CREATE UNIQUE INDEX IF NOT EXISTS "transport_requests_idempotencyKey_key" ON "transport_requests"("idempotencyKey");
+CREATE INDEX IF NOT EXISTS "idx_transport_request_status" ON "transport_requests"("status");
+CREATE INDEX IF NOT EXISTS "idx_transport_request_phone" ON "transport_requests"("customerPhone");
+CREATE INDEX IF NOT EXISTS "idx_transport_request_idempotency" ON "transport_requests"("idempotencyKey");
+CREATE INDEX IF NOT EXISTS "idx_transport_request_created" ON "transport_requests"("createdAt");
+CREATE INDEX IF NOT EXISTS "idx_transport_timeline_request_ordered" ON "transport_timeline_events"("requestId", "occurredAt" ASC);
 
-ALTER TABLE "transport_timeline_events"
-  ADD CONSTRAINT "transport_timeline_events_requestId_fkey"
-  FOREIGN KEY ("requestId") REFERENCES "transport_requests"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'transport_timeline_events_requestId_fkey'
+      AND conrelid = 'transport_timeline_events'::regclass
+  ) THEN
+    ALTER TABLE "transport_timeline_events"
+      ADD CONSTRAINT "transport_timeline_events_requestId_fkey"
+      FOREIGN KEY ("requestId") REFERENCES "transport_requests"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+  END IF;
+END $$;

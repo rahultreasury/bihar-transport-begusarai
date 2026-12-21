@@ -661,6 +661,62 @@ router.get('/dashboard', protect, async (req, res) => {
   }
 });
 
+// @route   GET /api/admin/staff
+// @desc    List active internal staff (admin / super_admin / operator)
+// @access  Private (Admin / Operator)
+router.get('/staff', protect, adminOnly, async (req, res) => {
+  try {
+    const search = String(req.query.search || '').trim();
+    const where = {
+      OR: [{ is_active: true }, { is_active: null }],
+      ...(search
+        ? {
+          AND: [
+            {
+              OR: [
+                { full_name: { contains: search, mode: 'insensitive' } },
+                { email: { contains: search, mode: 'insensitive' } },
+              ],
+            },
+          ],
+        }
+        : {}),
+    };
+
+    const staff = await prisma.admin.findMany({
+      where,
+      select: {
+        admin_id: true,
+        full_name: true,
+        email: true,
+        role: true,
+        is_active: true,
+      },
+      orderBy: { full_name: 'asc' },
+      take: 200,
+    });
+
+    return res.json({
+      success: true,
+      data: staff,
+      count: staff.length,
+    });
+  } catch (error) {
+    console.error('Get staff error:', error.code || error.name, error.message);
+    if (isDatabaseConnectionError(error)) {
+      return res.status(503).json({
+        success: false,
+        message: 'Database temporarily unavailable. Please try again shortly.',
+        errorCode: 'SERVICE_UNAVAILABLE',
+      });
+    }
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to load staff',
+    });
+  }
+});
+
 // @route   GET /api/admin/users
 // @desc    Get all customers
 // @access  Private (Admin)

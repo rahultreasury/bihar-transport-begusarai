@@ -29,6 +29,23 @@ const eventService = require('../services/EnquiryEventService');
 const { toAdminEnquiry, toAdminEnquiryRow } = require('../dtos/EnquiryDTO');
 const { logger } = require('../utils/logger');
 const { ValidationError, NotFoundError } = require('../utils/AppError');
+const { isDatabaseConnectionError } = require('../utils/dbErrors');
+const {
+  newRequestId,
+  attachRequestId,
+  logEndpointError,
+  toJsonSafe,
+} = require('../utils/requestDiagnostics');
+
+/** Safe positive integer for echoing pagination metadata (never throws). */
+function safePositiveInt(value, fallback, max = 100000) {
+  const raw = typeof value === 'string' ? value.trim() : value;
+  if (typeof raw !== 'string' && typeof raw !== 'number') return fallback;
+  if (typeof raw === 'string' && !/^[0-9]+$/.test(raw)) return fallback;
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n < 1) return fallback;
+  return Math.min(n, max);
+}
 
 /**
  * Extract the verified admin principal from `req.user` (populated by `protect`).
@@ -101,27 +118,74 @@ async function resolveEnquiry(idOrNumber) {
 /**
  * GET /api/admin/enquiries
  */
-const listEnquiries = asyncHandler(async (req, res) => {
-  const result = await enquiryService.listForAdmin({
-    search: req.query.search || req.query.q,
-    status: req.query.status,
-    price_status: req.query.price_status,
-    pickup_date_from: req.query.pickup_date_from,
-    pickup_date_to: req.query.pickup_date_to,
-    page: req.query.page,
-    page_size: req.query.page_size || req.query.limit,
-  });
+const listEnquiries = asyncHandler(async (req, res, next) => {
+  try {
+    const result = await enquiryService.listForAdmin({
+      search: req.query.search || req.query.q,
+      status: req.query.status,
+      filter: req.query.filter,
+      price_status: req.query.price_status,
+      pickup_date: req.query.pickup_date,
+      pickup_date_from: req.query.pickup_date_from,
+      pickup_date_to: req.query.pickup_date_to,
+      sort: req.query.sort,
+      page: req.query.page,
+      page_size: req.query.page_size || req.query.limit,
+    });
 
-  res.json({
-    success: true,
-    data: result.rows,
-    pagination: {
-      total: result.total,
-      page: result.page,
-      page_size: result.pageSize,
-      total_pages: result.totalPages,
-    },
-  });
+    res.json({
+      success: true,
+      data: toJsonSafe(result.rows),
+      pagination: {
+        total: result.total,
+        page: result.page,
+        page_size: result.pageSize,
+        total_pages: result.totalPages,
+      },
+    });
+  } catch (err) {
+    // Generate a short server-owned request id, log structured diagnostics
+    // (sanitized query params only — never raw search terms/PII) and return a
+    // generic message with no stack/SQL/credential leakage.
+    const requestId = newRequestId();
+    logEndpointError(logger, {
+      requestId,
+      route: 'GET /api/admin/enquiries',
+      method: 'GET',
+      query: req.query || {},
+      allowKeys: [
+        'page', 'page_size', 'limit', 'status', 'filter', 'price_status',
+        'pickup_date', 'pickup_date_from', 'pickup_date_to', 'sort',
+      ],
+      err,
+      tag: 'admin.enquiries.list.error',
+    });
+    if (typeof res.setHeader === 'function') {
+      res.setHeader('X-Request-Id', requestId);
+    }
+
+    // Connection outages keep the repo-wide 503 contract via errorHandler.
+    if (isDatabaseConnectionError(err)) {
+      return next(attachRequestId(err, requestId));
+    }
+
+    const pageSize = safePositiveInt(req.query?.page_size || req.query?.limit, 25, 100);
+    return res.status(500).json({
+      success: false,
+      error: 'Internal server error',
+      message: 'Internal server error',
+      errorCode: 'INTERNAL_ERROR',
+      requestId,
+      data: [],
+      pagination: {
+        total: 0,
+        page: safePositiveInt(req.query?.page, 1),
+        page_size: pageSize,
+        total_pages: 1,
+      },
+      timestamp: new Date().toISOString(),
+    });
+  }
 });
 
 /**
@@ -155,7 +219,7 @@ const getStats = asyncHandler(async (req, res) => {
     CANCELLED: (counts.CANCELLED || 0) + (counts.CUSTOMER_REJECTED || 0),
   };
 
-  res.json({ success: true, data: chips });
+  res.json({ success: true, data: toJsonSafe(chips) });
 });
 
 /**

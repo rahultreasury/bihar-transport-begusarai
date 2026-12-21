@@ -499,6 +499,9 @@ router.post('/:id/documents/upload', protect, adminOnly, async (req, res) => {
       issued_at: req.body.issued_at || null,
       expires_at: req.body.expires_at || null,
       file_url: fileUrl,
+      // Preserve the operator's original filename on the document row (the
+      // storage layer prefixes it with a timestamp in file_url).
+      file_name: req.body.file_name || null,
       remarks: req.body.remarks || null,
     }, req.user);
 

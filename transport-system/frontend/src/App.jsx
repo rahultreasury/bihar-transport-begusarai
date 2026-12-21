@@ -39,6 +39,7 @@ const AdminDashboard = lazy(() => import('./pages/AdminDashboard'));
 // the legacy booking screens the Order pages link out to.
 const AdminOrders = lazy(() => import('./pages/AdminOrders'));
 const AdminOrderMaster = lazy(() => import('./pages/AdminOrderMaster'));
+const AdminTotalOrders = lazy(() => import('./pages/AdminTotalOrders'));
 const AdminLifecycleDetail = lazy(() => import('./pages/AdminLifecycleDetail'));
 const AdminBookings = lazy(() => import('./pages/AdminBookings'));
 const AdminCreateOrder = lazy(() => import('./pages/AdminCreateOrder'));
@@ -475,7 +476,7 @@ function AppContent() {
           path="/admin/bookings/overview"
           element={
             <ProtectedRoute>
-              <Suspense fallback={<PageLoader label="Loading..." />}><AdminLifecycleDetail /></Suspense>
+              <Suspense fallback={<PageLoader label="Loading..." />}><AdminTotalOrders /></Suspense>
             </ProtectedRoute>
           }
         />

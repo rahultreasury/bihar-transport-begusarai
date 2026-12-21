@@ -2,43 +2,28 @@ const {
   AppError,
 } = require('../utils/AppError');
 const { logger } = require('../utils/logger');
-
-// Prisma / PostgreSQL connection-error codes that indicate the database is
-// temporarily unreachable. These MUST be treated as infrastructure failures
-// (503 Service Unavailable), never as invalid credentials (401) or generic
-// server errors (500).
-const DB_CONNECTION_ERROR_CODES = new Set([
-  'P1001', // Can't reach database server
-  'P1002', // Database connection timed out
-  'P1003', // Database connection was closed
-  'P1008', // Operations timed out
-  'P1010', // Can't reach database server (connection limit)
-  'P1011', // Connection acquisition timed out
-  'P1012', // Connection pool timeout
-  'P1013', // Connection closed
-  'P2024', // Timed out fetching a connection from the pool (Neon wakeup/load)
-  'P2034', // Too many database connections
-]);
-
-function isDatabaseConnectionError(err) {
-  if (!err) return false;
-  if (err.code && DB_CONNECTION_ERROR_CODES.has(err.code)) return true;
-  if (err.name === 'PrismaClientInitializationError') return true;
-  if (typeof err.message === 'string' && err.message.includes("Can't reach database server")) return true;
-  return false;
-}
+const { isDatabaseConnectionError } = require('../utils/dbErrors');
 
 function isAppError(err) {
   return err instanceof AppError || (err && typeof err === 'object' && err.errorCode && err.statusCode);
 }
 
 function toErrorDetails(err) {
-  if (err && Array.isArray(err.details)) return err.details;
+  if (isAppError(err) && err && Array.isArray(err.details)) return err.details;
   return [];
+}
+
+function requestPath(req) {
+  const raw = (req && (req.originalUrl || req.url || req.path)) || '';
+  if (typeof raw !== 'string') return '';
+  const queryIndex = raw.indexOf('?');
+  return queryIndex === -1 ? raw : raw.slice(0, queryIndex);
 }
 
 module.exports = function errorHandler(err, req, res, next) {
   // eslint-disable-line no-unused-vars
+  const requestId = err?.requestId || (req && req.id) || null;
+  const path = requestPath(req);
 
   // Database connection failures are infrastructure issues, not application
   // errors. Return 503 so clients know to retry, and never treat them as
@@ -47,11 +32,13 @@ module.exports = function errorHandler(err, req, res, next) {
     const timestamp = new Date().toISOString();
     logger.error(
       {
-        requestId: req.id,
+        requestId,
         method: req.method,
-        url: req.originalUrl || req.url,
+        route: `${req.method} ${path}`,
+        url: path,
         statusCode: 503,
         errorCode: 'SERVICE_UNAVAILABLE',
+        code: err?.code,
         userId: req.user?.user_id || null,
         err: {
           name: err?.name,
@@ -64,11 +51,12 @@ module.exports = function errorHandler(err, req, res, next) {
     );
     return res.status(503).json({
       success: false,
+      error: 'Database temporarily unavailable. Please try again shortly.',
       message: 'Database temporarily unavailable. Please try again shortly.',
       errorCode: 'SERVICE_UNAVAILABLE',
       details: [],
       timestamp,
-      requestId: req.id,
+      requestId,
     });
   }
 
@@ -79,35 +67,41 @@ module.exports = function errorHandler(err, req, res, next) {
 
   const timestamp = new Date().toISOString();
 
-  // Structured logging: capture request id, method, url, and error context.
-  // We never swallow errors — they are logged and forwarded as a response.
+  // Structured logging: capture request id, method, sanitized route/url, and
+  // error context. Query strings are never logged here because they may carry
+  // customer search terms/PII; list controllers log allow-listed, redacted
+  // query params separately. Internal error details stay server-side only.
   logger.error(
     {
-      requestId: req.id,
+      requestId,
       method: req.method,
-      url: req.originalUrl || req.url,
+      route: `${req.method} ${path}`,
+      url: path,
       statusCode,
       errorCode,
+      code: err?.code,
       userId: req.user?.user_id || null,
       err: {
         name: err?.name,
         message: err?.message,
+        code: err?.code,
         stack: err?.stack,
       },
     },
     'request.error'
   );
 
-  // Don’t leak stack traces in production
-  const devMessage = process.env.NODE_ENV === 'development' ? (err && err.message ? err.message : message) : message;
-
+  // Never leak stack traces, SQL, database/driver error text, or PII in
+  // responses. Only explicit AppError messages (validation/business errors)
+  // are client-safe; every unexpected failure returns a generic message.
   res.status(statusCode).json({
     success: false,
-    message: devMessage,
+    error: message,
+    message,
     errorCode,
     details,
     timestamp,
-    requestId: req.id,
+    requestId,
   });
 };
 

@@ -8,7 +8,7 @@
  *   /admin/trips/:tripId/loading    → Loading Workspace
  *   /admin/trips/:tripId/dispatch   → Dispatch Workspace
  *   /admin/trips/:tripId/transit    → dedicated Transit tab in the central workspace
- *   /admin/trips/:tripId/delivery   → redirects to the central workspace POD tab
+ *   /admin/trips/:tripId/delivery   → redirects to the central workspace Delivery view
  *   /admin/trips/:tripId/pod        → redirects to the central workspace POD tab
  *   /admin/trips/:tripId/completed  → redirects to the central workspace POD tab
  *
@@ -304,7 +304,7 @@ export default function AdminTripProcess() {
   const phaseTarget =
     {
       transit: { tab: 'transit', stage: 'TRANSIT' },
-      delivery: { tab: 'pod', stage: 'DELIVERY' },
+      delivery: { tab: 'delivery', stage: 'DELIVERY' },
       pod: { tab: 'pod', stage: 'POD' },
       completed: { tab: 'pod', stage: 'COMPLETED' },
     }[key];

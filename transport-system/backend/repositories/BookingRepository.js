@@ -87,6 +87,35 @@ const ACTIONABLE_QUOTE_STATUSES = [
 ];
 
 /**
+ * Strict positive integer coercion for optional id filters. Invalid values
+ * are ignored rather than forwarded to Prisma as NaN (which throws).
+ * @param {*} value
+ * @returns {number|null}
+ */
+function strictPositiveIntOrNull(value) {
+  if (value === null || value === undefined || value === '') return null;
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
+  }
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!/^[0-9]+$/.test(trimmed)) return null;
+  const n = Number(trimmed);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+/**
+ * Finite non-negative number for optional price bounds (null when invalid).
+ * @param {*} value
+ * @returns {number|null}
+ */
+function finitePriceOrNull(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+/**
  * Shared Prisma `include` shape for fetching a booking with its relations.
  */
 const CARD_FILTER_STAGE_MAP = {
@@ -142,6 +171,23 @@ const BookingInclude = {
       current_status: true,
     },
   },
+  // Offline / walk-in client linked to the booking (when there is no User row).
+  // Bookings created through Manual Order only carry client_id, so without this
+  // relation the admin list showed "Not linked" even though a real customer
+  // existed on the Client master.
+  client: {
+    select: {
+      client_id: true,
+      client_code: true,
+      company_name: true,
+      contact_person: true,
+      phone: true,
+      email: true,
+      address: true,
+      city: true,
+      state: true,
+    },
+  },
   partner: {
     select: {
       partner_id: true,
@@ -174,6 +220,10 @@ const BookingInclude = {
       delivery_notes: true,
     },
   },
+  // Latest linked Trip, hydrated with the operational Vehicle / Driver / Owner
+  // relations. Previously this selected ids only, so the order list could not
+  // show the real vehicle plate or driver and fell back to "—". The relations
+  // are read-only and additive — no Prisma schema change is required.
   trips: {
     orderBy: { trip_id: 'desc' },
     take: 1,
@@ -183,11 +233,60 @@ const BookingInclude = {
       status: true,
       driver_id: true,
       vehicle_id: true,
+      transport_owner_id: true,
       pickup_location: true,
+      pickup_city: true,
       drop_location: true,
+      drop_city: true,
+      distance_km: true,
+      freight_amount: true,
       trip_date: true,
+      expected_delivery_date: true,
+      trip_delivered_date: true,
+      dispatched_at: true,
+      loading_completed_at: true,
+      completed_at: true,
+      cancelled_at: true,
+      pod_required: true,
+      documents_required: true,
       created_at: true,
       updated_at: true,
+      vehicle: {
+        select: {
+          vehicle_id: true,
+          vehicle_number: true,
+          vehicle_name: true,
+          vehicle_type: true,
+          capacity_kg: true,
+          current_status: true,
+        },
+      },
+      driver: {
+        select: {
+          driver_id: true,
+          driver_name: true,
+          mobile: true,
+          license_number: true,
+          rating: true,
+          total_deliveries: true,
+          user: {
+            select: {
+              first_name: true,
+              last_name: true,
+              phone: true,
+            },
+          },
+        },
+      },
+      transportOwner: {
+        select: {
+          owner_id: true,
+          owner_code: true,
+          owner_name: true,
+          company_name: true,
+          mobile: true,
+        },
+      },
     },
   },
 };
@@ -219,6 +318,16 @@ class BookingRepository {
       data: {
         booking_reference: data.booking_reference || tempBookingNumber,
         booking_number: tempBookingNumber,
+        // Prisma's checked create input (selected because `user` is connected
+        // below) rejects scalar FK columns such as `client_id`; link every
+        // optional FK through its relation instead.
+        client: data.client_id != null ? { connect: { client_id: Number(data.client_id) } } : undefined,
+        partner: data.partner_id != null ? { connect: { partner_id: Number(data.partner_id) } } : undefined,
+        vehicleOwner:
+          data.vehicle_owner_id != null
+            ? { connect: { owner_id: Number(data.vehicle_owner_id) } }
+            : undefined,
+        confirmed_at: data.confirmed_at || null,
         user: {
           connect: {
             user_id: data.user_id,
@@ -617,6 +726,54 @@ class BookingRepository {
           { trips: { some: { status: 'COMPLETED' } } }
         ]
       };
+    } else if (key === 'DATA_ATTENTION') {
+      // Data Attention: rows an operator should review because their records
+      // are incomplete or contradict each other:
+      //   1. no customer linkage at all (neither user nor offline client)
+      //   2. operational order whose linked trip has no vehicle/driver and the
+      //      booking row itself is missing one of them
+      //   3. booking still marked pending/confirmed while its trip has already
+      //      moved into loading/dispatch/transit/delivery/completion
+      return {
+        OR: [
+          {
+            AND: [
+              { user_id: null },
+              { client_id: null },
+            ],
+          },
+          {
+            AND: [
+              { status: { in: ['confirmed', 'driver_assigned', 'pickup_completed', 'in_transit'] } },
+              { OR: [{ vehicle_id: null }, { driver_id: null }] },
+              {
+                trips: {
+                  none: {
+                    AND: [
+                      { vehicle_id: { not: null } },
+                      { driver_id: { not: null } },
+                    ],
+                  },
+                },
+              },
+            ],
+          },
+          {
+            AND: [
+              { status: { in: ['pending', 'confirmed', 'driver_assigned'] } },
+              {
+                trips: {
+                  some: {
+                    status: {
+                      in: ['LOADED', 'DISPATCHED', 'IN_TRANSIT', 'DELIVERED', 'COMPLETED'],
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        ],
+      };
     }
     return {};
   }
@@ -625,8 +782,14 @@ class BookingRepository {
     const where = {};
 
     // By default, exclude archived bookings from the active list.
-    // Pass ?archived=true to view archived records.
-    if (filters.archived) {
+    // Only an explicit truthy flag (?archived=true / 1) shows archived rows;
+    // a literal string "false" must not switch the list to archived.
+    const wantsArchived =
+      filters.archived === true ||
+      filters.archived === 1 ||
+      (typeof filters.archived === 'string' &&
+        ['true', '1'].includes(filters.archived.trim().toLowerCase()));
+    if (wantsArchived) {
       where.archived_at = { not: null };
     } else {
       where.archived_at = null;
@@ -653,15 +816,12 @@ class BookingRepository {
         where.quote_status = { in: statuses };
       }
     }
-    if (filters.partner_id) {
-      where.partner_id = Number(filters.partner_id);
-    }
-    if (filters.driver_id) {
-      where.driver_id = Number(filters.driver_id);
-    }
-    if (filters.vehicle_id) {
-      where.vehicle_id = Number(filters.vehicle_id);
-    }
+    const partnerId = strictPositiveIntOrNull(filters.partner_id);
+    if (partnerId !== null) where.partner_id = partnerId;
+    const driverId = strictPositiveIntOrNull(filters.driver_id);
+    if (driverId !== null) where.driver_id = driverId;
+    const vehicleId = strictPositiveIntOrNull(filters.vehicle_id);
+    if (vehicleId !== null) where.vehicle_id = vehicleId;
     if (filters.goods_type) {
       where.goods_type = { contains: String(filters.goods_type), mode: 'insensitive' };
     }
@@ -682,14 +842,54 @@ class BookingRepository {
     }
     if (filters.date_from || filters.date_to) {
       where.pickup_date = {};
-      if (filters.date_from) where.pickup_date.gte = filters.date_from;
-      if (filters.date_to) where.pickup_date.lte = filters.date_to;
+      if (typeof filters.date_from === 'string' && filters.date_from.trim()) {
+        where.pickup_date.gte = filters.date_from.trim();
+      }
+      if (typeof filters.date_to === 'string' && filters.date_to.trim()) {
+        where.pickup_date.lte = filters.date_to.trim();
+      }
+      if (Object.keys(where.pickup_date).length === 0) delete where.pickup_date;
     }
-    if (filters.price_min !== '' && filters.price_min != null) {
-      where.final_price = { ...(where.final_price || {}), gte: Number(filters.price_min) };
+    const priceMin = finitePriceOrNull(filters.price_min);
+    if (priceMin !== null) {
+      where.final_price = { ...(where.final_price || {}), gte: priceMin };
     }
-    if (filters.price_max !== '' && filters.price_max != null) {
-      where.final_price = { ...(where.final_price || {}), lte: Number(filters.price_max) };
+    const priceMax = finitePriceOrNull(filters.price_max);
+    if (priceMax !== null) {
+      where.final_price = { ...(where.final_price || {}), lte: priceMax };
+    }
+
+    // Assignment filter (server-side): whether a real vehicle AND driver are
+    // linked either on the booking row or on a linked trip. Additive query
+    // parameter validated by `bookingQuery.js`.
+    if (filters.assignment === 'assigned') {
+      where.AND = where.AND
+        ? [...where.AND, {
+            OR: [
+              { AND: [{ vehicle_id: { not: null } }, { driver_id: { not: null } }] },
+              { trips: { some: { AND: [{ vehicle_id: { not: null } }, { driver_id: { not: null } }] } } },
+            ],
+          }]
+        : [{
+            OR: [
+              { AND: [{ vehicle_id: { not: null } }, { driver_id: { not: null } }] },
+              { trips: { some: { AND: [{ vehicle_id: { not: null } }, { driver_id: { not: null } }] } } },
+            ],
+          }];
+    } else if (filters.assignment === 'unassigned') {
+      where.AND = where.AND
+        ? [...where.AND, {
+            AND: [
+              { OR: [{ vehicle_id: null }, { driver_id: null }] },
+              { trips: { none: { AND: [{ vehicle_id: { not: null } }, { driver_id: { not: null } }] } } },
+            ],
+          }]
+        : [{
+            AND: [
+              { OR: [{ vehicle_id: null }, { driver_id: null }] },
+              { trips: { none: { AND: [{ vehicle_id: { not: null } }, { driver_id: { not: null } }] } } },
+            ],
+          }];
     }
 
     // Lifecycle stage filter (server-side)
@@ -722,12 +922,20 @@ class BookingRepository {
 
     const sortField = filters.sort_by || 'created_at';
     const sortOrder = filters.sort_order === 'asc' ? 'asc' : 'desc';
-    const allowedSortFields = ['created_at', 'pickup_date', 'final_price', 'status', 'booking_reference'];
+    const allowedSortFields = ['created_at', 'pickup_date', 'final_price', 'status', 'booking_reference', 'booking_number'];
     const orderByField = allowedSortFields.includes(sortField) ? sortField : 'created_at';
     const orderBy = { [orderByField]: sortOrder };
 
-    const page = Number(filters.page) || 1;
-    const limit = Math.min(Number(filters.limit) || 20, 100);
+    const parsedPage = Number(filters.page);
+    const page =
+      Number.isSafeInteger(parsedPage) && parsedPage >= 1
+        ? Math.min(parsedPage, 100000)
+        : 1;
+    const parsedLimit = Number(filters.limit);
+    const limit =
+      Number.isSafeInteger(parsedLimit) && parsedLimit >= 1
+        ? Math.min(parsedLimit, 100)
+        : 20;
     const skip = (page - 1) * limit;
 
     // ── Resolve cardFilter=outstanding in two passes ────────────────────────
@@ -759,7 +967,7 @@ class BookingRepository {
           : where,
         include: BookingInclude,
         orderBy,
-        take: outstandingIds ? limit : undefined,
+        take: limit,
         skip: outstandingIds ? 0 : skip,
       }),
       outstandingIds ? Promise.resolve(outstandingIds.length) : prisma.booking.count({ where }),

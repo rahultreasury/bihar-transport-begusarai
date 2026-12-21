@@ -168,30 +168,52 @@ class TripProvisioningService {
       status: vehicleId && driverId ? 'ASSIGNED' : 'PENDING',
     };
 
-    const trip = await client.$transaction(async (txClient) => {
-      // Re-check inside the transaction: a concurrent confirmation may have
-      // created the trip between our read and this write.
-      const raced = await txClient.trip.findFirst({
-        where: { booking_id: id },
-        orderBy: { trip_id: 'asc' },
-      });
-      if (raced) return raced;
+    const trip = tx
+      ? await (async () => {
+          // Already inside the caller's transaction: re-check and create in
+          // the SAME transaction. A nested `$transaction` would open a second
+          // connection and could commit independently, breaking the atomic
+          // quotation + booking + trip guarantee.
+          const raced = await client.trip.findFirst({
+            where: { booking_id: id },
+            orderBy: { trip_id: 'asc' },
+          });
+          if (raced) return raced;
+          return this.tripRepo.createTripWithCanonicalNumber(data, client);
+        })()
+      : await client.$transaction(async (txClient) => {
+          // Re-check inside the transaction: a concurrent confirmation may have
+          // created the trip between our read and this write.
+          const raced = await txClient.trip.findFirst({
+            where: { booking_id: id },
+            orderBy: { trip_id: 'asc' },
+          });
+          if (raced) return raced;
 
-      return this.tripRepo.createTripWithCanonicalNumber(data, txClient);
-    });
+          return this.tripRepo.createTripWithCanonicalNumber(data, txClient);
+        });
 
     // --- Post-creation side effects (outside the trip-creation transaction) ---
     // These are idempotent and safe to retry. They are deliberately NOT inside
     // the trip-creation transaction so a financial/timeline failure never rolls
     // back an already-committed Trip.
+    //
+    // When the CALLER supplied a transaction, they are part of that transaction
+    // instead: a failure must roll the whole conversion back rather than leave
+    // a booking without its financial anchor/timeline.
 
     // TripFinancial: one DRAFT record per booking, idempotent.
     try {
-      await this.tripFinancialService.initializeTripFinancial(id, {
-        user_id: actorId ?? booking.user_id,
-        role: 'system',
-      });
+      await this.tripFinancialService.initializeTripFinancial(
+        id,
+        {
+          user_id: actorId ?? booking.user_id,
+          role: 'system',
+        },
+        tx
+      );
     } catch (finErr) {
+      if (tx) throw finErr;
       // Financial init failure must not orphan the Trip. Log and continue;
       // the caller can retry financial initialization independently.
       // eslint-disable-next-line no-console
@@ -221,6 +243,7 @@ class TripProvisioningService {
         tx
       );
     } catch (tlErr) {
+      if (tx) throw tlErr;
       // Timeline failure must not orphan the Trip.
       // eslint-disable-next-line no-console
       console.error(
@@ -301,46 +324,56 @@ class TripProvisioningService {
     // The route/dates come from the ENQUIRY (the booking may not exist yet),
     // never invented. No vehicle, no driver, PENDING — which is precisely what
     // "waiting for a vehicle" means.
-    const trip = await client.$transaction(async (txClient) => {
-      // Re-check inside the transaction: a concurrent provision may have won
-      // between our read and this write. The UNIQUE partial index on
-      // trips.enquiry_id is the backstop that makes a double-create impossible.
-      const raced = await txClient.trip.findFirst({
-        where: { enquiry_id: id },
-        orderBy: { trip_id: 'asc' },
-      });
-      if (raced) return raced;
+    const data = {
+      enquiry_id: id,
+      booking_id: enquiry.booking_id ?? null,
+      transport_owner_id: null,
+      vehicle_id: null,
+      driver_id: null,
 
-      const data = {
-        enquiry_id: id,
-        booking_id: enquiry.booking_id ?? null,
-        transport_owner_id: null,
-        vehicle_id: null,
-        driver_id: null,
+      pickup_location: enquiry.pickup_location || '',
+      pickup_city: enquiry.pickup_location || '',
+      drop_location: enquiry.drop_location || '',
+      drop_city: enquiry.drop_location || '',
+      distance_km: Number.isFinite(Number(enquiry.distance_km))
+        ? Number(enquiry.distance_km)
+        : null,
 
-        pickup_location: enquiry.pickup_location || '',
-        pickup_city: enquiry.pickup_location || '',
-        drop_location: enquiry.drop_location || '',
-        drop_city: enquiry.drop_location || '',
-        distance_km: Number.isFinite(Number(enquiry.distance_km))
-          ? Number(enquiry.distance_km)
-          : null,
+      trip_date: this._parsePickupDate(enquiry.pickup_date),
+      // The CUSTOMER freight, when the admin has already priced it. NOT a
+      // vehicle-hire figure: the gross hire is agreed on the Vehicle Hire
+      // page. Zero before a price exists is honest, and is overwritten by
+      // the real customer price the moment the quote is saved.
+      freight_amount: Number.isFinite(Number(enquiry.final_quoted_price))
+        ? Number(enquiry.final_quoted_price)
+        : 0,
+      notes: enquiry.special_instructions || null,
 
-        trip_date: this._parsePickupDate(enquiry.pickup_date),
-        // The CUSTOMER freight, when the admin has already priced it. NOT a
-        // vehicle-hire figure: the gross hire is agreed on the Vehicle Hire
-        // page. Zero before a price exists is honest, and is overwritten by
-        // the real customer price the moment the quote is saved.
-        freight_amount: Number.isFinite(Number(enquiry.final_quoted_price))
-          ? Number(enquiry.final_quoted_price)
-          : 0,
-        notes: enquiry.special_instructions || null,
+      status: 'PENDING',
+    };
 
-        status: 'PENDING',
-      };
+    const trip = tx
+      ? await (async () => {
+          // Caller owns the transaction: re-check and create in it directly.
+          const raced = await client.trip.findFirst({
+            where: { enquiry_id: id },
+            orderBy: { trip_id: 'asc' },
+          });
+          if (raced) return raced;
+          return this.tripRepo.createTripWithCanonicalNumber(data, client);
+        })()
+      : await client.$transaction(async (txClient) => {
+          // Re-check inside the transaction: a concurrent provision may have won
+          // between our read and this write. The UNIQUE partial index on
+          // trips.enquiry_id is the backstop that makes a double-create impossible.
+          const raced = await txClient.trip.findFirst({
+            where: { enquiry_id: id },
+            orderBy: { trip_id: 'asc' },
+          });
+          if (raced) return raced;
 
-      return this.tripRepo.createTripWithCanonicalNumber(data, txClient);
-    });
+          return this.tripRepo.createTripWithCanonicalNumber(data, txClient);
+        });
 
     return { trip, created: true, linked: false };
   }

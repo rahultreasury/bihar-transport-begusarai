@@ -96,6 +96,9 @@ router.get('/:id/quotation', readLimiter, quotationController.getQuotation);
 /** POST /:id/quotation — "[Save Quotation]": saves the rate. */
 router.post('/:id/quotation', writeLimiter, quotationController.saveQuotation);
 
+/** POST /:id/quotation/rate-and-book — admin-created enquiries: save + book atomically. */
+router.post('/:id/quotation/rate-and-book', writeLimiter, quotationController.saveRateAndCreateBooking);
+
 /** POST /:id/send-quotation — alias for [Send Quotation]. */
 router.post('/:id/send-quotation', writeLimiter, quotationController.sendQuotation);
 

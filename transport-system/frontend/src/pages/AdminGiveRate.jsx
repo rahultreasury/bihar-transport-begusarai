@@ -53,6 +53,7 @@ import AdminShell from '../components/admin-premium/layout/AdminShell';
 import { DEFAULT_NAV_ITEMS } from '../components/admin-premium/layout/AdminSidebar';
 import { AuthContext } from '../contexts/AuthContext';
 import { adminEnquiryAPI } from '../services/enquiryAPI';
+import { broadcastDataChange } from '../hooks/useCrossPageSync';
 
 /* ── Constants ──────────────────────────────────────────────────────────── */
 
@@ -186,6 +187,22 @@ function signatureOf(form) {
   return JSON.stringify(form);
 }
 
+/**
+ * Pull the REAL server message out of an axios error so a 409/400/500 is
+ * always shown to the operator rather than failing silently.
+ */
+function apiErrorMessage(err, fallback) {
+  const data = err?.response?.data;
+  if (data) {
+    if (typeof data === 'string' && data.trim()) return data;
+    if (typeof data.message === 'string' && data.message.trim()) return data.message;
+    if (typeof data.error === 'string' && data.error.trim()) return data.error;
+    if (typeof data.detail === 'string' && data.detail.trim()) return data.detail;
+  }
+  if (typeof err?.message === 'string' && err.message.trim()) return err.message;
+  return fallback;
+}
+
 /* ── Shared atoms ───────────────────────────────────────────────────────── */
 
 function CardTitle({ icon: Icon, children }) {
@@ -287,10 +304,14 @@ export default function AdminGiveRate() {
 
   const [actionError, setActionError] = useState(null);
   const [toast, setToast] = useState(null);
-  const [busy, setBusy] = useState(null); // save | download | send | confirm
+  const [busy, setBusy] = useState(null); // save | book | download | send | confirm
   const [errors, setErrors] = useState({});
   const [shareOpen, setShareOpen] = useState(false);
   const [copied, setCopied] = useState(false);
+  // Admin-created enquiries only. Default ON: the operator opened this screen
+  // because the customer is already on the call and has accepted the rate.
+  const [autoBook, setAutoBook] = useState(true);
+  const [createdBooking, setCreatedBooking] = useState(null);
 
   /* ── Form state ──────────────────────────────────────────────────────── */
   const [rateType, setRateType] = useState('FIXED');
@@ -313,6 +334,7 @@ export default function AdminGiveRate() {
 
   const prefilledRef = useRef(false);
   const savedSignatureRef = useRef(null);
+  const bookingRedirectRef = useRef(null);
 
   /* ── Derived enquiry facts ───────────────────────────────────────────── */
   const referenceCode =
@@ -335,6 +357,8 @@ export default function AdminGiveRate() {
   const quotationStatus = quotation?.status || null;
   const enquiryStatus = enquiry?.status || null;
   const hasOrder = Boolean(enquiry?.booking || enquiry?.commercial?.has_order);
+  // Persisted server flag. Never inferred from a URL/query or client source.
+  const isAdminCreated = Boolean(enquiry?.is_admin_created);
 
   const isConfirmed =
     hasOrder ||
@@ -359,6 +383,21 @@ export default function AdminGiveRate() {
         ? 'QUOTED'
         : 'NEW';
   const isLocked = isConfirmed || quotationStatus === 'CONVERTED';
+
+  // The authoritative Booking, whether it was just created in this session or
+  // already existed when the page loaded (e.g. BTB-2509 after reload). Drives
+  // the "View Booking →" CTA on the locked screen.
+  const existingBooking =
+    enquiry?.booking && typeof enquiry.booking === 'object' ? enquiry.booking : null;
+  const bookingNumber =
+    createdBooking?.booking_number ||
+    createdBooking?.reference_code ||
+    existingBooking?.booking_number ||
+    existingBooking?.reference_code ||
+    null;
+  const bookingHref = bookingNumber
+    ? `/admin/bookings/${encodeURIComponent(bookingNumber)}`
+    : null;
 
   /* ── Live money preview (mirrors QuotationService) ───────────────────── */
 
@@ -526,6 +565,15 @@ export default function AdminGiveRate() {
 
   const isDirty = prefilledRef.current && savedSignatureRef.current !== formSignature;
 
+  // Errors from the sticky bottom bar are set near the bottom of a long page;
+  // bring the dismissible alert into view so a 409/400/500 is never missed.
+  const errorBannerRef = useRef(null);
+  useEffect(() => {
+    if (actionError && errorBannerRef.current?.scrollIntoView) {
+      errorBannerRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [actionError]);
+
   const validUntilDate = useMemo(
     () => formatDate(dateFromToday(toNumber(validityDays) || 15)),
     [validityDays],
@@ -547,7 +595,7 @@ export default function AdminGiveRate() {
         setLoadError(null);
       } catch (err) {
         setLoadError(
-          err?.response?.data?.message || 'Failed to load this enquiry. Please try again.',
+          apiErrorMessage(err, 'Failed to load this enquiry. Please try again.'),
         );
       } finally {
         setLoading(false);
@@ -712,6 +760,13 @@ export default function AdminGiveRate() {
     const timer = setTimeout(() => setToast(null), 4500);
     return () => clearTimeout(timer);
   }, [toast]);
+
+  useEffect(
+    () => () => {
+      if (bookingRedirectRef.current) clearTimeout(bookingRedirectRef.current);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!copied) return undefined;
@@ -899,7 +954,7 @@ export default function AdminGiveRate() {
       return saved;
     } catch (err) {
       setActionError(
-        err?.response?.data?.message || 'The quotation could not be saved. Please try again.',
+        apiErrorMessage(err, 'The quotation could not be saved. Please try again.'),
       );
       return null;
     } finally {
@@ -907,10 +962,106 @@ export default function AdminGiveRate() {
     }
   }, [busy, isLocked, validate, persist]);
 
+  /**
+   * Admin-created enquiry: save the rate AND create the Booking in one atomic
+   * backend call. The backend verifies `enquiries.source` (or the legacy
+   * ENQUIRY_CREATED event); this handler cannot grant that permission.
+   */
+  const handleRateAndBook = useCallback(async () => {
+    if (busy || isLocked) return null;
+    if (!validate()) return null;
+    setBusy('book');
+    setActionError(null);
+    try {
+      const response = await adminEnquiryAPI.saveRateAndCreateBooking(id, buildPayload());
+      const data = response?.data?.data || {};
+      setQuotation(data.quotation || null);
+      savedSignatureRef.current = formSignature;
+
+      const order = data.order || data.booking || null;
+      setCreatedBooking(order);
+      const bookingNo =
+        order?.booking_number ||
+        order?.reference_code ||
+        data.booking_number ||
+        data.reference_code ||
+        null;
+      const alreadyBooked = Boolean(data.already_booked || data.alreadyBooked);
+      if (bookingNo) {
+        setToast(
+          alreadyBooked
+            ? `Already booked — opening ${bookingNo}`
+            : `Booking ${bookingNo} created`,
+        );
+      } else {
+        setActionError(
+          'The rate was saved, but no booking was returned. Refresh and check the enquiry.',
+        );
+      }
+
+      // Refresh booking lists, enquiry chips, stats and any open Bookings tab.
+      broadcastDataChange('bookings');
+      broadcastDataChange('enquiries');
+      try {
+        window.dispatchEvent(new Event('enquiry-count:changed'));
+      } catch {
+        /* non-browser environment */
+      }
+
+      // Refresh this page so it renders the locked, confirmed state. Not
+      // awaited: the redirect below must not be blocked by a silent refresh.
+      load({ silent: true }).catch(() => {});
+
+      // Take the operator to the newly created Booking detail. A short delay
+      // lets the success toast be read before the route changes. On an
+      // idempotent replay (booking already existed, e.g. BTB-2509) stay on the
+      // page so the "View Booking →" action is visible instead of navigating
+      // away unexpectedly.
+      if (bookingNo && !alreadyBooked) {
+        if (bookingRedirectRef.current) clearTimeout(bookingRedirectRef.current);
+        bookingRedirectRef.current = setTimeout(() => {
+          bookingRedirectRef.current = null;
+          navigate(`/admin/bookings/${encodeURIComponent(bookingNo)}`);
+        }, 1200);
+      }
+      return data;
+    } catch (err) {
+      const message = apiErrorMessage(
+        err,
+        'The rate could not be saved and the booking could not be created. Please try again.',
+      );
+      // ADMIN-CREATED enquiries never surface the legacy "quotation has not
+      // been sent yet" dead-end; the server-side origin guard is the truth.
+      const unsentError = /has not been sent yet/i.test(message);
+      setActionError(
+        isAdminCreated && unsentError
+          ? 'The rate is ready. Use “Save Rate & Create Booking” to move it to a booking.'
+          : message,
+      );
+      return null;
+    } finally {
+      setBusy(null);
+    }
+  }, [
+    busy,
+    isLocked,
+    validate,
+    id,
+    buildPayload,
+    formSignature,
+    isAdminCreated,
+    load,
+    navigate,
+  ]);
+
   const ensureSaved = useCallback(async () => {
     if (isLocked) return quotation;
+    // Nothing changed since the persisted snapshot — do NOT POST a duplicate
+    // quotation save just to confirm/send. On an already-saved (or already
+    // converted) enquiry that redundant write was the source of the 409.
+    if (quotation && !isDirty) return quotation;
     if (!validate()) return null;
-    // Always persist the current form before an outward action, so the PDF,
+    // Always persist pending edits before an outward action, so the PDF,
     // WhatsApp message and confirmed Booking can never disagree with what is
     // on screen.
     const response = await adminEnquiryAPI.saveQuotation(id, buildPayload());
@@ -918,11 +1069,15 @@ export default function AdminGiveRate() {
     setQuotation(saved);
     savedSignatureRef.current = formSignature;
     return saved;
-  }, [isLocked, quotation, validate, id, buildPayload, formSignature]);
+  }, [isLocked, quotation, isDirty, validate, id, buildPayload, formSignature]);
 
   const handleSave = useCallback(() => {
+    if (isAdminCreated && autoBook) {
+      handleRateAndBook();
+      return;
+    }
     saveQuotation();
-  }, [saveQuotation]);
+  }, [isAdminCreated, autoBook, handleRateAndBook, saveQuotation]);
 
   const handleDownload = useCallback(async () => {
     if (busy) return;
@@ -946,8 +1101,10 @@ export default function AdminGiveRate() {
       setToast('Quotation PDF downloaded.');
     } catch (err) {
       setActionError(
-        err?.response?.data?.message ||
+        apiErrorMessage(
+          err,
           'The quotation PDF could not be generated. Save the quote first.',
+        ),
       );
     } finally {
       setBusy(null);
@@ -973,7 +1130,7 @@ export default function AdminGiveRate() {
       setShareOpen(true);
     } catch (err) {
       setActionError(
-        err?.response?.data?.message || 'The quotation could not be sent. Please try again.',
+        apiErrorMessage(err, 'The quotation could not be sent. Please try again.'),
       );
     } finally {
       setBusy(null);
@@ -983,7 +1140,17 @@ export default function AdminGiveRate() {
   const handleConfirm = useCallback(async () => {
     if (busy) return;
     if (isLocked) {
-      navigate(`/admin/enquiries/${id}`);
+      // Confirmed orders are read-only; send the operator to the real booking
+      // rather than re-posting the quotation (which would 409).
+      navigate(bookingHref || `/admin/enquiries/${id}`);
+      return;
+    }
+    // ADMIN-CREATED enquiries: Confirm order and "Save Rate & Create Booking"
+    // are the same atomic conversion. Never call the website-only quotation
+    // confirmation path here, because a rate-quoted admin enquiry has no
+    // separate Send step to satisfy its unsent guard.
+    if (isAdminCreated) {
+      await handleRateAndBook();
       return;
     }
     setBusy('confirm');
@@ -1002,12 +1169,22 @@ export default function AdminGiveRate() {
       navigate(`/admin/enquiries/${id}`);
     } catch (err) {
       setActionError(
-        err?.response?.data?.message || 'The order could not be confirmed. Please try again.',
+        apiErrorMessage(err, 'The order could not be confirmed. Please try again.'),
       );
     } finally {
       setBusy(null);
     }
-  }, [busy, isLocked, navigate, id, ensureSaved, referenceCode]);
+  }, [
+    busy,
+    isLocked,
+    bookingHref,
+    navigate,
+    id,
+    ensureSaved,
+    referenceCode,
+    isAdminCreated,
+    handleRateAndBook,
+  ]);
 
   /* ── Charges / milestones mutations ──────────────────────────────────── */
 
@@ -1210,6 +1387,12 @@ export default function AdminGiveRate() {
               <p className="mt-0.5 text-[12.5px] text-slate-500">
                 Build a clear quotation for the customer and choose how payment is collected.
               </p>
+              {isAdminCreated ? (
+                <span className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700">
+                  <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                  Admin-created · Direct Booking
+                </span>
+              ) : null}
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
@@ -1322,6 +1505,7 @@ export default function AdminGiveRate() {
 
         {actionError ? (
           <div
+            ref={errorBannerRef}
             role="alert"
             className="mt-4 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-[12.5px] text-red-700"
           >
@@ -1345,6 +1529,46 @@ export default function AdminGiveRate() {
               same ID{' '}
               <span className="font-mono font-bold">{referenceCode || id}</span>.
             </span>
+          </div>
+        ) : null}
+
+        {isLocked && bookingNumber ? (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-white px-4 py-3 text-[12.5px] text-emerald-800 shadow-sm">
+            <span>
+              Booking{' '}
+              <span className="font-mono font-bold">{bookingNumber}</span>{' '}
+              is ready.
+            </span>
+            <button
+              type="button"
+              onClick={() => navigate(bookingHref || `/admin/enquiries/${id}`)}
+              className={primaryActionClass}
+            >
+              View Booking
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
+
+        {isAdminCreated && !isLocked ? (
+          <div className="mt-4 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3">
+            <label className="flex cursor-pointer items-start gap-2.5 text-[12.5px] font-medium text-indigo-900">
+              <input
+                type="checkbox"
+                checked={autoBook}
+                onChange={(event) => setAutoBook(event.target.checked)}
+                disabled={Boolean(busy)}
+                className="mt-0.5 h-4 w-4 shrink-0 rounded border-indigo-300 text-indigo-700 focus:ring-indigo-500"
+              />
+              <span>
+                Customer already accepted this rate — auto-move to Booking
+                <span className="mt-0.5 block text-[11px] font-normal text-indigo-700/80">
+                  {autoBook
+                    ? 'Saving records the accepted rate, creates the Booking and provisions its Trip in one atomic step.'
+                    : 'Saving only prepares the quotation. Use Confirm order when the customer confirms.'}
+                </span>
+              </span>
+            </label>
           </div>
         ) : null}
 
@@ -2100,10 +2324,10 @@ export default function AdminGiveRate() {
               {isLocked ? (
                 <button
                   type="button"
-                  onClick={() => navigate('/admin/bookings')}
+                  onClick={() => navigate(bookingHref || '/admin/bookings')}
                   className={`${primaryActionClass} mt-3 w-full`}
                 >
-                  Open in Bookings
+                  {bookingNumber ? 'View Booking' : 'Open in Bookings'}
                   <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               ) : null}
@@ -2131,19 +2355,29 @@ export default function AdminGiveRate() {
             <div className="flex-1" />
 
             <div className="flex flex-wrap items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={handleSave}
-                disabled={Boolean(busy) || isLocked}
-                className={secondaryActionClass}
-              >
-                {busy === 'save' ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-                {busy === 'save' ? 'Saving…' : 'Save quotation'}
-              </button>
+              {!isLocked ? (
+                <button
+                  type="button"
+                  onClick={handleSave}
+                  disabled={Boolean(busy)}
+                  className={secondaryActionClass}
+                >
+                  {busy === 'save' || busy === 'book' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : isAdminCreated && autoBook ? (
+                    <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                  ) : (
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  {isAdminCreated && autoBook
+                    ? busy === 'book' || busy === 'save'
+                      ? 'Saving & booking…'
+                      : 'Save Rate & Create Booking'
+                    : busy === 'save'
+                      ? 'Saving…'
+                      : 'Save quotation'}
+                </button>
+              ) : null}
 
               <button
                 type="button"
@@ -2159,33 +2393,57 @@ export default function AdminGiveRate() {
                 {busy === 'download' ? 'Generating…' : 'Download quotation'}
               </button>
 
-              <button
-                type="button"
-                onClick={handleSend}
-                disabled={Boolean(busy) || isLocked}
-                className={secondaryActionClass}
-              >
-                {busy === 'send' ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-                {busy === 'send' ? 'Sending…' : 'Send quotation'}
-              </button>
+              {!isLocked ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleSend}
+                    disabled={Boolean(busy)}
+                    className={secondaryActionClass}
+                  >
+                    {busy === 'send' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    {busy === 'send' ? 'Sending…' : 'Send quotation'}
+                  </button>
 
-              <button
-                type="button"
-                onClick={handleConfirm}
-                disabled={Boolean(busy)}
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0F2942] px-4 py-2 text-[12.5px] font-semibold text-white shadow-sm transition hover:bg-[#16294a] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/30 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {busy === 'confirm' ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                ) : (
+                  <button
+                    type="button"
+                    onClick={handleConfirm}
+                    disabled={Boolean(busy)}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0F2942] px-4 py-2 text-[12.5px] font-semibold text-white shadow-sm transition hover:bg-[#16294a] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/30 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {busy === 'confirm' || (isAdminCreated && busy === 'book') ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    {isAdminCreated && busy === 'book'
+                      ? 'Booking…'
+                      : busy === 'confirm'
+                        ? 'Confirming…'
+                        : 'Confirm order'}
+                  </button>
+                </>
+              ) : bookingHref ? (
+                <Link
+                  to={bookingHref}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0F2942] px-4 py-2 text-[12.5px] font-semibold text-white shadow-sm transition hover:bg-[#16294a] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/30"
+                >
+                  View Booking
                   <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-                {busy === 'confirm' ? 'Confirming…' : 'Confirm order'}
-              </button>
+                </Link>
+              ) : (
+                <Link
+                  to={`/admin/enquiries/${id}`}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0F2942] px-4 py-2 text-[12.5px] font-semibold text-white shadow-sm transition hover:bg-[#16294a] focus:outline-none focus:ring-2 focus:ring-[#0F2942]/30"
+                >
+                  Back to enquiry
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </Link>
+              )}
             </div>
           </div>
         </div>
