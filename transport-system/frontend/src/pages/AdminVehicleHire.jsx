@@ -36,10 +36,17 @@ import { useParams, useSearchParams } from 'react-router-dom';
 
 import AdminShell from '../components/admin-premium/layout/AdminShell';
 import VehicleHireWorkspace from '../components/admin-premium/trips/process/VehicleHireWorkspace';
+import { normalizeTripId } from '../components/admin-premium/enquiries/hireHandoff';
 
 export default function AdminVehicleHire() {
   const { tripId } = useParams();
   const [searchParams] = useSearchParams();
+  // Validate the route parameter BEFORE the workspace can issue any API call.
+  // A literal `:tripId`, blank or non-numeric segment becomes null, and the
+  // workspace renders its existing error card with a safe way back instead of
+  // calling `/vehicle-hire/trips/:tripId/context` and receiving HTTP 400
+  // "Invalid trip id".
+  const validTripId = normalizeTripId(tripId);
 
   /**
    * EDIT MODE
@@ -56,7 +63,7 @@ export default function AdminVehicleHire() {
     <AdminShell activeKey="trips" onNav={() => {}} fullBleed>
       <div className="min-h-[calc(100vh-64px)] w-full bg-slate-100">
         <div className="mx-auto w-full max-w-[1680px] min-w-0 px-4 pb-10 pt-4 sm:px-6 lg:px-8 lg:pb-12 lg:pt-6">
-          <VehicleHireWorkspace tripId={tripId} editMode={editMode} />
+          <VehicleHireWorkspace tripId={validTripId} editMode={editMode} />
         </div>
       </div>
     </AdminShell>

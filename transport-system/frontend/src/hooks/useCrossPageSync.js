@@ -37,6 +37,9 @@ export function useCrossPageSync({ onChanged, enabled = true }) {
         detail.page === 'bookings' ||
         detail.page === 'enquiries' ||
         detail.page === 'vehicle-hire' ||
+        detail.page === 'vehicles' ||
+        detail.page === 'drivers' ||
+        detail.page === 'owners' ||
         !detail.page
       ) {
         handlerRef.current?.();

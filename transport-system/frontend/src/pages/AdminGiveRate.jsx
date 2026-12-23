@@ -335,6 +335,8 @@ export default function AdminGiveRate() {
   const prefilledRef = useRef(false);
   const savedSignatureRef = useRef(null);
   const bookingRedirectRef = useRef(null);
+  const mountedRef = useRef(false);
+  const loadAbortControllerRef = useRef(null);
 
   /* ── Derived enquiry facts ───────────────────────────────────────────── */
   const referenceCode =
@@ -584,30 +586,60 @@ export default function AdminGiveRate() {
   const load = useCallback(
     async ({ silent = false } = {}) => {
       if (!id) return;
+      if (mountedRef.current === false) return;
+      // Abort any older load so a StrictMode remount or rapid refresh cannot
+      // leave a second in-flight response racing the latest one.
+      if (loadAbortControllerRef.current) {
+        loadAbortControllerRef.current.abort();
+      }
+      const controller = new AbortController();
+      loadAbortControllerRef.current = controller;
       if (!silent) setLoading(true);
       try {
         const [enquiryRes, quotationRes] = await Promise.all([
-          adminEnquiryAPI.get(id),
-          adminEnquiryAPI.getQuotation(id),
+          adminEnquiryAPI.get(id, { signal: controller.signal }),
+          adminEnquiryAPI.getQuotation(id, { signal: controller.signal }),
         ]);
+        if (controller.signal.aborted || mountedRef.current === false) return;
         setEnquiry(enquiryRes?.data?.data || null);
         setQuotation(quotationRes?.data?.data?.quotation || null);
         setLoadError(null);
       } catch (err) {
+        if (
+          controller.signal.aborted ||
+          err?.name === 'AbortError' ||
+          err?.code === 'ERR_CANCELED' ||
+          mountedRef.current === false
+        ) {
+          return;
+        }
         setLoadError(
           apiErrorMessage(err, 'Failed to load this enquiry. Please try again.'),
         );
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (loadAbortControllerRef.current === controller) {
+          loadAbortControllerRef.current = null;
+          if (mountedRef.current !== false) {
+            setLoading(false);
+            setRefreshing(false);
+          }
+        }
       }
     },
     [id],
   );
 
   useEffect(() => {
+    mountedRef.current = true;
     setLoading(true);
     load();
+    return () => {
+      mountedRef.current = false;
+      if (loadAbortControllerRef.current) {
+        loadAbortControllerRef.current.abort();
+        loadAbortControllerRef.current = null;
+      }
+    };
   }, [load]);
 
   /* ── One-time prefill ────────────────────────────────────────────────── */

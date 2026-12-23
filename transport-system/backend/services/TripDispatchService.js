@@ -45,6 +45,7 @@ const AuditLogRepository = require('../repositories/AuditLogRepository');
 const TripDocumentService = require('./TripDocumentService');
 const dispatchPolicy = require('../config/dispatchPolicy');
 const tripStateMachine = require('../utils/TripStateMachine');
+const canonicalHireGate = require('../utils/canonicalHireGate');
 
 // ═══════════════════════════════════════════════════════════════════════════
 // PURE HELPERS
@@ -1713,6 +1714,27 @@ class TripDispatchService {
     const ewayBillNumber = clean.eway_bill_number || ctx.ewayBill?.eway_bill_number || null;
 
     const result = await this.prisma.$transaction(async (tx) => {
+      // The dispatch transition is gated inside the SAME transaction that
+      // writes DISPATCHED: the trip may only leave the loading point with a
+      // complete, active, free and compliant vehicle + driver pair.
+      const gateCtx = await canonicalHireGate.loadCanonicalHireGate(tx, {
+        vehicleId: trip.vehicle_id,
+        driverId: trip.driver_id,
+        vehicle: trip.vehicle || undefined,
+        driver: trip.driver || undefined,
+        excludeTripId: trip.trip_id,
+      });
+      if (!gateCtx.gate.canHire) {
+        throw canonicalHireGate.buildGateError(gateCtx.gate);
+      }
+      if (trip.vehicle_id != null && trip.driver_id != null) {
+        await canonicalHireGate.ensureVehicleDriverPair(tx, {
+          vehicleId: trip.vehicle_id,
+          driverId: trip.driver_id,
+          assignedBy: user?.user_id ?? user?.userId ?? null,
+        });
+      }
+
       const dispatchRow = await this._upsertDispatchRow(trip, clean, user, now, tx);
 
       const updatedTrip = await tx.trip.update({

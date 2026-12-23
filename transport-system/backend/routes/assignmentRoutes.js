@@ -24,6 +24,7 @@ const { protect, isDatabaseConnectionError } = require('../middleware/auth');
 const DriverVehicleAssignmentService = require('../services/DriverVehicleAssignmentService');
 
 const assignmentService = new DriverVehicleAssignmentService();
+const { buildErrorPayload } = require('../utils/httpErrorPayload');
 
 const NOT_FOUND_CODES = new Set([
   'NOT_FOUND',
@@ -71,38 +72,19 @@ function sendError(res, error, context) {
 
   // Operational/domain errors are safe to surface with their message.
   if (statusCode >= 400 && statusCode < 500) {
-    return res.status(statusCode).json({
-      success: false,
-      message: error.message,
-      errorCode: code || 'REQUEST_FAILED',
-      ...(error.data ? { data: error.data } : {}),
-    });
+    return res.status(statusCode).json(buildErrorPayload(error, { fallbackCode: code || 'REQUEST_FAILED' }));
   }
 
   if (NOT_FOUND_CODES.has(code) || error?.name === 'NotFoundError') {
-    return res.status(404).json({
-      success: false,
-      message: error.message || 'Not found',
-      errorCode: code || 'NOT_FOUND',
-      ...(error.data ? { data: error.data } : {}),
-    });
+    return res.status(404).json(buildErrorPayload(error, { fallbackCode: code || 'NOT_FOUND', fallbackMessage: 'Not found' }));
   }
 
   if (CONFLICT_CODES.has(code) || error?.name === 'ConflictError') {
-    return res.status(409).json({
-      success: false,
-      message: error.message || 'Conflict',
-      errorCode: code || 'CONFLICT',
-      ...(error.data ? { data: error.data } : {}),
-    });
+    return res.status(409).json(buildErrorPayload(error, { fallbackCode: code || 'CONFLICT', fallbackMessage: 'Conflict' }));
   }
 
   if (code === 'VALIDATION_ERROR' || error?.name === 'ValidationError') {
-    return res.status(400).json({
-      success: false,
-      message: error.message || 'Validation failed',
-      errorCode: 'VALIDATION_ERROR',
-    });
+    return res.status(400).json(buildErrorPayload(error, { fallbackCode: 'VALIDATION_ERROR', fallbackMessage: 'Validation failed' }));
   }
 
   if (code === 'P2025') {

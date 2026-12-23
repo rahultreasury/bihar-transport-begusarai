@@ -42,6 +42,7 @@ const {
   ForbiddenError,
   ConflictError,
 } = require('../utils/AppError');
+const { buildErrorPayload } = require('../utils/httpErrorPayload');
 
 const service = new VehicleHireWorkflowService();
 
@@ -58,23 +59,21 @@ const provisioningService = new TripProvisioningService();
  */
 function sendHireError(res, error, logLabel) {
   console.error(logLabel, error);
-  if (error instanceof ValidationError) {
-    return res.status(400).json({
-      success: false,
-      message: error.message,
-      ...(error.details?.length ? { blockers: error.details } : {}),
-    });
+  const status = Number(error?.statusCode);
+  const code = error?.code || error?.errorCode;
+  if (error instanceof ValidationError || status === 400 || code === 'VALIDATION_ERROR') {
+    return res.status(400).json(buildErrorPayload(error, { fallbackCode: 'VALIDATION_ERROR', fallbackMessage: 'Validation failed' }));
   }
-  if (error instanceof NotFoundError) {
-    return res.status(404).json({ success: false, message: error.message });
+  if (error instanceof NotFoundError || status === 404) {
+    return res.status(404).json(buildErrorPayload(error, { fallbackMessage: 'Not found' }));
   }
-  if (error instanceof ForbiddenError) {
-    return res.status(403).json({ success: false, message: error.message });
+  if (error instanceof ForbiddenError || status === 403) {
+    return res.status(403).json(buildErrorPayload(error, { fallbackMessage: 'Forbidden' }));
   }
-  if (error instanceof ConflictError) {
-    return res.status(409).json({ success: false, message: error.message });
+  if (error instanceof ConflictError || status === 409) {
+    return res.status(409).json(buildErrorPayload(error, { fallbackCode: 'CONFLICT', fallbackMessage: 'Conflict' }));
   }
-  return res.status(500).json({ success: false, message: error.message || 'Server error' });
+  return res.status(500).json(buildErrorPayload(error, { fallbackMessage: 'Server error' }));
 }
 
 /** Parse and validate a numeric path parameter. */

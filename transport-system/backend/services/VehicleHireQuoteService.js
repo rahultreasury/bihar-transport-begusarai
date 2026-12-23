@@ -36,6 +36,7 @@ const {
 } = require('./TransportRequestService');
 const realtime = require('../realtime/enquiryRealtime');
 const { getOperationalActiveTripWhere, OPERATIONAL_TRIP_STATUSES } = require('../utils/operationalTripStatus');
+const fleetReadiness = require('../utils/fleetReadiness');
 
 const WAITING_RATE_PER_DAY_INR = 100;
 
@@ -735,8 +736,22 @@ class VehicleHireQuoteService {
         orderBy: { vehicle_number: 'asc' },
         take: 100,
         include: {
-          driver: { select: { driver_id: true, driver_name: true, mobile: true } },
-          owner: { select: { owner_id: true, owner_name: true } },
+          driver: {
+            select: {
+              driver_id: true,
+              driver_code: true,
+              driver_name: true,
+              mobile: true,
+              status: true,
+              is_available: true,
+              license_number: true,
+              license_expiry: true,
+              license_class: true,
+              transport_owner_id: true,
+              current_vehicle_id: true,
+            },
+          },
+          owner: { select: { owner_id: true, owner_name: true, company_name: true, mobile: true } },
         },
       }),
       this.prisma.driver.findMany({
@@ -744,25 +759,68 @@ class VehicleHireQuoteService {
         orderBy: { driver_name: 'asc' },
         take: 200,
         include: {
-          currentVehicle: { select: { vehicle_id: true, vehicle_number: true, vehicle_type: true } },
+          transportOwner: { select: { owner_id: true, owner_name: true, company_name: true, mobile: true } },
+          currentVehicle: {
+            select: {
+              vehicle_id: true,
+              vehicle_number: true,
+              vehicle_type: true,
+              vehicle_name: true,
+              body_type: true,
+              capacity_kg: true,
+              current_status: true,
+              is_available: true,
+              owner_id: true,
+              registration_date: true,
+              insurance_number: true,
+              insurance_expiry: true,
+              permit_number: true,
+              permit_expiry: true,
+              pollution_certificate: true,
+              pollution_expiry: true,
+              tax_number: true,
+              tax_expiry: true,
+              fitness_number: true,
+              fitness_expiry: true,
+              national_permit_number: true,
+              national_permit_expiry: true,
+            },
+          },
         },
       }),
     ]);
 
+    const now = new Date();
     const wantedType = normalizeVehicleType(vehicleType);
     const termKey = normalizeVehicleType(term);
-    const toVehicleDTO = (v) => ({
-      vehicleId: v.vehicle_id,
-      vehicleNumber: v.vehicle_number,
-      vehicleType: v.vehicle_type,
-      vehicleName: v.vehicle_name || null,
-      capacityKg: v.capacity_kg ?? null,
-      baseLocation: v.base_location || null,
-      ownerName: v.owner?.owner_name || null,
-      pairedDriver: v.driver
-        ? { driverId: v.driver.driver_id, driverName: v.driver.driver_name, driverPhone: v.driver.mobile }
-        : null,
-    });
+    const toVehicleDTO = (v) => {
+      const readiness = fleetReadiness.computeVehicleReadiness(v, { now, active_trip: null });
+      return {
+        vehicleId: v.vehicle_id,
+        vehicleNumber: v.vehicle_number,
+        vehicleType: v.vehicle_type,
+        vehicleName: v.vehicle_name || null,
+        capacityKg: v.capacity_kg ?? null,
+        baseLocation: v.base_location || null,
+        ownerName: v.owner?.owner_name || null,
+        pairedDriver: v.driver
+          ? { driverId: v.driver.driver_id, driverName: v.driver.driver_name, driverPhone: v.driver.mobile }
+          : null,
+        canHire: readiness.canHire,
+        hireBlockers: readiness.hireBlockers,
+        hireWarnings: readiness.hireWarnings,
+        warnings: readiness.warnings,
+        readiness,
+        readiness_state: readiness.state,
+        readiness_label: readiness.state_label,
+        readiness_reasons: readiness.readiness_reasons,
+        driverMissingOnTrip: false,
+        driver_missing_on_trip: false,
+        reconciled_driver: readiness.reconciled_driver,
+        driver_source: readiness.driver_source,
+        gate: readiness.gate,
+      };
+    };
 
     const exactMatches = [];
     const otherAvailable = [];
@@ -778,15 +836,32 @@ class VehicleHireQuoteService {
     return {
       exactMatches,
       otherAvailable,
-      availableDrivers: drivers.map((d) => ({
-        driverId: d.driver_id,
-        driverName: d.driver_name,
-        driverPhone: d.mobile,
-        driverCode: d.driver_code || null,
-        pairedVehicleId: d.current_vehicle_id ?? null,
-        pairedVehicleNumber: d.currentVehicle?.vehicle_number || null,
-        inNoVehiclePool: !d.current_vehicle_id,
-      })),
+      availableDrivers: drivers.map((d) => {
+        const readiness = fleetReadiness.computeDriverReadiness(d, {
+          now,
+          active_trip: null,
+          assigned_vehicle: d.currentVehicle || null,
+        });
+        return {
+          driverId: d.driver_id,
+          driverName: d.driver_name,
+          driverPhone: d.mobile,
+          driverCode: d.driver_code || null,
+          pairedVehicleId: d.current_vehicle_id ?? null,
+          pairedVehicleNumber: d.currentVehicle?.vehicle_number || null,
+          inNoVehiclePool: !d.current_vehicle_id,
+          canHire: readiness.canHire,
+          hireBlockers: readiness.hireBlockers,
+          hireWarnings: readiness.hireWarnings,
+          warnings: readiness.warnings,
+          readiness,
+          readiness_state: readiness.state,
+          readiness_label: readiness.state_label,
+          readiness_reasons: readiness.readiness_reasons,
+          driverMissingOnTrip: false,
+          gate: readiness.gate,
+        };
+      }),
     };
   }
 
@@ -939,6 +1014,15 @@ class VehicleHireQuoteService {
             driverLicense: p.driverLicense,
           },
           assignedOwner: p.ownerId ? { ownerId: p.ownerId, ownerName: p.ownerName } : null,
+          canHire: p.canHire,
+          hireBlockers: p.hireBlockers,
+          hireWarnings: p.hireWarnings,
+          warnings: p.warnings,
+          readiness: p.readiness,
+          readiness_state: p.readiness_state,
+          readiness_label: p.readiness_label,
+          readiness_reasons: p.readiness_reasons,
+          gate: p.gate,
         });
       }
       // Driver entry
@@ -959,6 +1043,15 @@ class VehicleHireQuoteService {
             vehicleName: p.vehicleName,
           },
           assignedOwner: p.ownerId ? { ownerId: p.ownerId, ownerName: p.ownerName } : null,
+          canHire: p.driverReadiness?.canHire ?? false,
+          hireBlockers: p.driverReadiness?.hireBlockers || [],
+          hireWarnings: p.driverReadiness?.hireWarnings || [],
+          warnings: p.driverReadiness?.warnings || [],
+          readiness: p.driverReadiness || null,
+          readiness_state: p.driverReadiness?.state || null,
+          readiness_label: p.driverReadiness?.state_label || null,
+          readiness_reasons: p.driverReadiness?.readiness_reasons || [],
+          gate: p.driverReadiness?.gate || null,
         });
       }
       // Owner entry (aggregate readyPairCount)
@@ -1310,6 +1403,18 @@ class VehicleHireQuoteService {
       }
       if (ownerRecord && !ownerIdVal) ownerIdVal = toOptionalId(ownerRecord.owner_id);
 
+      const now = new Date();
+      const readinessVehicle = { ...v, driver: pairedDriver };
+      const vehicleReadiness = fleetReadiness.computeVehicleReadiness(readinessVehicle, {
+        now,
+        active_trip: null,
+      });
+      const driverReadiness = fleetReadiness.computeDriverReadiness(pairedDriver, {
+        now,
+        active_trip: null,
+        assigned_vehicle: readinessVehicle,
+      });
+
       pairedUnits.push({
         vehicleId,
         vehicleNumber: v.vehicle_number || '',
@@ -1329,6 +1434,22 @@ class VehicleHireQuoteService {
         ownerPhone: ownerRecord?.mobile || '',
         ownerGst: ownerRecord?.gst_number || ownerRecord?.gstin || '',
         status: 'READY_FOR_DISPATCH',
+        canHire: vehicleReadiness.canHire && driverReadiness.canHire,
+        hireBlockers: [...vehicleReadiness.hireBlockers, ...driverReadiness.hireBlockers],
+        hireWarnings: [...vehicleReadiness.hireWarnings, ...driverReadiness.hireWarnings],
+        warnings: [...vehicleReadiness.warnings, ...driverReadiness.warnings],
+        readiness: vehicleReadiness,
+        readiness_state: vehicleReadiness.state,
+        readiness_label: vehicleReadiness.state_label,
+        readiness_reasons: vehicleReadiness.readiness_reasons,
+        driverMissingOnTrip: false,
+        driver_missing_on_trip: false,
+        gate: {
+          canHire: vehicleReadiness.canHire && driverReadiness.canHire,
+          blockers: [...vehicleReadiness.hireBlockers, ...driverReadiness.hireBlockers],
+          warnings: [...vehicleReadiness.hireWarnings, ...driverReadiness.hireWarnings],
+        },
+        driverReadiness,
       });
     }
 

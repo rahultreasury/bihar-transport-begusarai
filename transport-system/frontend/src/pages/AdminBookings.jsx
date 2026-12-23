@@ -50,6 +50,7 @@ import { resolveOrder, STAGE_INDEX, ORDER_STAGE_FILTERS } from '../utils/orderSt
 import { Button } from '../components/admin-premium/ui/AdminUI';
 import PremiumKpiCard from '../components/admin-premium/booking/PremiumKpiCard';
 import ManualOrderForm from '../components/admin-premium/orders/ManualOrderForm';
+import { buildVehicleHirePath } from '../components/admin-premium/enquiries/hireHandoff';
 
 const NAV_ITEMS = [
   { key: 'dashboard', label: 'Dashboard', icon: '▦' },
@@ -606,7 +607,8 @@ const handleCreateOrder = useCallback(() => {
     fetchKpis();
     notifyChange();
     if (created.trip?.trip_id) {
-      navigate(`/admin/trips/${encodeURIComponent(created.trip.trip_id)}/vehicle-hire`);
+      const target = buildVehicleHirePath(created.trip.trip_id);
+      if (target) navigate(target);
     } else if (created.trip_number) {
       showToast(
         `Trip ${created.trip_number} is ready for vehicle assignment in Vehicle Hire`,

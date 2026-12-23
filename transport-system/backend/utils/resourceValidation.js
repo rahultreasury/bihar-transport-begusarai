@@ -149,8 +149,11 @@ function normalizeNumber(value) {
 function parsePagination(filters = {}, options = {}) {
   const defaultLimit = options.defaultLimit || 20;
   const maxLimit = options.maxLimit || 100;
-  const requestedPage = Number.parseInt(filters.page, 10);
-  const requestedLimit = Number.parseInt(filters.limit, 10);
+  const requestedPage = Number.parseInt(filters.page ?? filters.pageNumber ?? filters.page_number, 10);
+  const requestedLimit = Number.parseInt(
+    filters.limit ?? filters.pageSize ?? filters.page_size ?? filters.per_page,
+    10
+  );
   const page = Number.isInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1;
   const limitCandidate = Number.isInteger(requestedLimit) && requestedLimit > 0
     ? requestedLimit

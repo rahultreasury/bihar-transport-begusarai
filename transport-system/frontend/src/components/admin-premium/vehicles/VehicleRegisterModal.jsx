@@ -43,7 +43,7 @@ const VEHICLE_TYPES = [
   'Other'
 ];
 
-export default function VehicleRegisterModal({ isOpen, onClose, onSuccess, ownerId }) {
+export default function VehicleRegisterModal({ isOpen, onClose, onSuccess, ownerId, owner = null }) {
   const navigate = useNavigate();
   const [form, setForm] = useState({ ...INITIAL_FORM });
   const [errors, setErrors] = useState({});
@@ -127,12 +127,17 @@ export default function VehicleRegisterModal({ isOpen, onClose, onSuccess, owner
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Pre-select owner if ownerId is provided
+  // Pre-select owner if ownerId (and optionally the owner row) is provided
+  const presetOwnerId = ownerId ?? owner?.owner_id ?? null;
   useEffect(() => {
-    if (isOpen && ownerId) {
-      setForm(prev => ({ ...prev, owner_id: String(ownerId) }));
+    if (!isOpen || !presetOwnerId) return;
+    setForm(prev => ({ ...prev, owner_id: String(presetOwnerId) }));
+    if (owner && (owner.owner_id === presetOwnerId || String(owner.owner_id) === String(presetOwnerId))) {
+      setSelectedOwner(owner);
+      setOwnerType(owner.owner_type || '');
+      setOwnerSearch('');
     }
-  }, [isOpen, ownerId]);
+  }, [isOpen, presetOwnerId, owner]);
 
   const handleChange = useCallback((e) => {
     const { name, value, type } = e.target;

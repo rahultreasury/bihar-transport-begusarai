@@ -43,9 +43,15 @@ import {
 } from 'lucide-react';
 
 import { adminEnquiryAPI } from '../services/enquiryAPI';
+import { vehicleHireAPI } from '../services/vehicleHireAPI';
 import { useAdminEnquiryRealtime } from '../hooks/useEnquiryRealtime';
 import AdminShell from '../components/admin-premium/layout/AdminShell';
 import { DEFAULT_NAV_ITEMS } from '../components/admin-premium/layout/AdminSidebar';
+import {
+  buildVehicleHirePath,
+  normalizeTripId,
+} from '../components/admin-premium/enquiries/hireHandoff';
+import { apiErrorMessage } from '../components/admin-premium/enquiries/enquiryStatus';
 import {
   formatINR,
   formatFareRange,
@@ -1424,6 +1430,10 @@ function DrawerSection({ title, icon: Icon, children }) {
 }
 
 function InspectDrawer({ row, onClose, onOpenGiveRate }) {
+  const navigate = useNavigate();
+  const [openingHire, setOpeningHire] = useState(false);
+  const [hireError, setHireError] = useState(null);
+
   useEffect(() => {
     if (!row) return undefined;
     const onKey = (e) => {
@@ -1432,6 +1442,74 @@ function InspectDrawer({ row, onClose, onOpenGiveRate }) {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [row, onClose]);
+
+  useEffect(() => {
+    setOpeningHire(false);
+    setHireError(null);
+  }, [row]);
+
+  /**
+   * Open the canonical Vehicle Hire workspace for this row's real Trip.
+   *
+   * 1. A row that already carries a valid `trip_id` navigates straight there.
+   * 2. No Trip yet: on this explicit click only, resolve it through the
+   *    existing assignment lookup, then the existing idempotent provisioning
+   *    endpoint. Nothing is provisioned on render.
+   * 3. The resulting id is validated before navigation; failures stay in the
+   *    drawer with an actionable message instead of producing a 400.
+   */
+  const openHiredVehicle = useCallback(async () => {
+    if (!row || openingHire) return;
+    setHireError(null);
+
+    const directRoute = buildVehicleHirePath(row.trip_id);
+    if (directRoute) {
+      onClose();
+      navigate(directRoute);
+      return;
+    }
+
+    const bookingId = normalizeTripId(row.booking_id);
+    const enquiryId = normalizeTripId(row.enquiry_id);
+    if (!bookingId && !enquiryId) {
+      setHireError('This enquiry has no trip yet and no booking or enquiry reference to resolve it.');
+      return;
+    }
+
+    setOpeningHire(true);
+    try {
+      // Existing canonical assignment read (returns null when no Trip exists).
+      const assignmentRes = await vehicleHireAPI.getAssignmentByBooking({
+        booking_id: bookingId || undefined,
+        enquiry_id: enquiryId || undefined,
+      });
+      let route = buildVehicleHirePath(assignmentRes?.data?.data?.trip_id);
+
+      if (!route) {
+        // Existing idempotent provisioning flow — same one used by the
+        // Enquiry workspace's "Assign Vehicle & Driver" action.
+        const provisionRes = await vehicleHireAPI.provision(
+          enquiryId ? { enquiry_id: enquiryId } : { booking_id: bookingId }
+        );
+        if (!provisionRes?.data?.success) {
+          throw new Error(
+            provisionRes?.data?.message || 'Unable to open the Vehicle Hire workspace.'
+          );
+        }
+        route = buildVehicleHirePath(provisionRes?.data?.data?.trip?.trip_id);
+      }
+
+      if (!route) {
+        throw new Error('The server did not return a valid trip for this enquiry.');
+      }
+      onClose();
+      navigate(route);
+    } catch (err) {
+      setHireError(apiErrorMessage(err, 'Unable to open the Vehicle Hire workspace.'));
+    } finally {
+      setOpeningHire(false);
+    }
+  }, [row, openingHire, onClose, navigate]);
 
   if (!row) return null;
 
@@ -1655,6 +1733,14 @@ function InspectDrawer({ row, onClose, onOpenGiveRate }) {
           </DrawerSection>
         </div>
 
+        {hireError ? (
+          <p
+            role="alert"
+            className="shrink-0 border-t border-rose-200 bg-rose-50 px-3.5 py-2 text-[11px] font-medium text-rose-700"
+          >
+            {hireError}
+          </p>
+        ) : null}
         <footer className="flex shrink-0 items-center justify-between gap-2 border-t border-slate-200 bg-white px-3.5 py-2.5">
           <p className="text-[9.5px] text-slate-400">
             Read-only — no edits are submitted from this drawer.
@@ -1667,6 +1753,17 @@ function InspectDrawer({ row, onClose, onOpenGiveRate }) {
             >
               Close
             </button>
+            {cls.waitingVH ? (
+              <button
+                type="button"
+                onClick={openHiredVehicle}
+                disabled={openingHire}
+                aria-busy={openingHire || undefined}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F2744] px-2.5 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-[#15345B] disabled:cursor-wait disabled:opacity-70"
+              >
+                Open Hired Vehicle
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={() => onOpenGiveRate(row)}
@@ -1702,16 +1799,33 @@ async function fetchAllEnquiryRows() {
   totalPages = Math.min(Math.max(1, totalPages), 500);
 
   let allRows = firstRows.slice();
-  for (let p = 2; p <= totalPages; p += 1) {
-    const res = await adminEnquiryAPI.list({ page: p, page_size: MAX_PAGE_SIZE });
-    const payload = res?.data ?? {};
-    const pageRows = Array.isArray(payload)
-      ? payload
-      : Array.isArray(payload.data)
-        ? payload.data
-        : [];
-    if (pageRows.length === 0) break;
-    allRows = allRows.concat(pageRows);
+  if (totalPages > 1) {
+    // Remaining pages are independent once the first response tells us how many
+    // there are. Fetch them concurrently in small bounded batches instead of a
+    // strictly sequential chain, so a multi-page list costs one page latency
+    // per batch rather than one per page. (Page 1 stays the gate: a failure
+    // there still rejects immediately with the real error.)
+    const BATCH_SIZE = 4;
+    for (let start = 2; start <= totalPages; start += BATCH_SIZE) {
+      const pages = [];
+      for (let p = start; p < start + BATCH_SIZE && p <= totalPages; p += 1) {
+        pages.push(p);
+      }
+      const results = await Promise.all(
+        pages.map(async (p) => {
+          const res = await adminEnquiryAPI.list({ page: p, page_size: MAX_PAGE_SIZE });
+          const payload = res?.data ?? {};
+          return Array.isArray(payload)
+            ? payload
+            : Array.isArray(payload.data)
+              ? payload.data
+              : [];
+        })
+      );
+      for (const pageRows of results) {
+        if (pageRows.length > 0) allRows = allRows.concat(pageRows);
+      }
+    }
   }
 
   const seen = new Set();
@@ -3402,7 +3516,7 @@ export default function AdminEnquiries() {
                                     className="h-3 w-3"
                                     aria-hidden="true"
                                   />
-                                  Inspect
+                                  Action
                                 </button>
                               </td>
                             </tr>

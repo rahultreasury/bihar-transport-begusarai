@@ -43,6 +43,7 @@ import { Panel, FactGrid, CompletedRecord, Action } from './TripProcessShell';
 import { DetailRow } from '../../ui';
 import VehicleHireWorkspace, { MoneyLine } from './VehicleHireWorkspace';
 import { inr } from './dispatchAtoms';
+import { buildVehicleHirePath } from '../../enquiries/hireHandoff';
 
 /** Money as a bare number, for placing inside a ₹ prefix. */
 function amount(value) {
@@ -64,6 +65,7 @@ export default function VehicleWorkspace({ trip, hire, hireStatus, ops, onRun, b
   );
 
   const tripId = trip?.trip_id;
+  const editHirePath = buildVehicleHirePath(tripId, { edit: true });
   const hired = Boolean(hire) && String(hireStatus || '').toUpperCase() !== 'WAITING_FOR_VEHICLE';
 
   try {
@@ -191,21 +193,25 @@ export default function VehicleWorkspace({ trip, hire, hireStatus, ops, onRun, b
           {/* Changing the vehicle later re-opens the hire form pre-filled. It updates
               the hire and preserves the old vehicle in the trip's vehicle
               history rather than overwriting it. */}
-          <Link
-            to={`/admin/trips/${tripId}/vehicle-hire?edit=1`}
-            className="inline-flex min-h-[36px] items-center justify-center rounded-lg border border-bt-border bg-white px-3 py-1.5 text-[12px] font-semibold text-bt-navy hover:bg-bt-surface-soft"
-          >
-            Change Vehicle
-          </Link>
+          {editHirePath ? (
+            <Link
+              to={editHirePath}
+              className="inline-flex min-h-[36px] items-center justify-center rounded-lg border border-bt-border bg-white px-3 py-1.5 text-[12px] font-semibold text-bt-navy hover:bg-bt-surface-soft"
+            >
+              Change Vehicle
+            </Link>
+          ) : null}
 
           {/* The same form again, from the standalone route. Both open the one
               workspace; neither can add a second hire. */}
-          <Link
-            to={`/admin/trips/${tripId}/vehicle-hire?edit=1`}
-            className="inline-flex min-h-[36px] items-center justify-center rounded-lg border border-bt-border bg-white px-3 py-1.5 text-[12px] font-semibold text-bt-navy hover:bg-bt-surface-soft"
-          >
-            Edit Vehicle Hire
-          </Link>
+          {editHirePath ? (
+            <Link
+              to={editHirePath}
+              className="inline-flex min-h-[36px] items-center justify-center rounded-lg border border-bt-border bg-white px-3 py-1.5 text-[12px] font-semibold text-bt-navy hover:bg-bt-surface-soft"
+            >
+              Edit Vehicle Hire
+            </Link>
+          ) : null}
 
           {/*
             Vendor PAYMENT lives in the Trip ledger, never in this form. A hire

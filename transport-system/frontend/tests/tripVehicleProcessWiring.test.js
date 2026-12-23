@@ -106,11 +106,17 @@ test('VehicleWorkspace links into the hire form, never back into itself', () => 
     !/\/admin\/trips\/\$\{[^}]+\}\/hire`/.test(vehicleWorkspace),
     'must not link to the /hire segment that resolves back to this page',
   );
-  assert.match(vehicleWorkspace, /vehicle-hire/);
+  assert.match(
+    vehicleWorkspace,
+    /import \{ buildVehicleHirePath \} from '\.\.\/\.\.\/enquiries\/hireHandoff'/,
+    'the hire link is built through the validated path helper',
+  );
+  assert.match(vehicleWorkspace, /buildVehicleHirePath\(tripId, \{ edit: true \}\)/);
 });
 
 test('editing an existing hire reuses the same form with ?edit=1', () => {
-  assert.match(vehicleWorkspace, /vehicle-hire\?edit=1/);
+  assert.match(vehicleWorkspace, /buildVehicleHirePath\(tripId, \{ edit: true \}\)/);
+  assert.match(vehicleWorkspace, /to=\{editHirePath\}/);
 });
 
 test('vendor payment is NOT inside the vehicle form', () => {

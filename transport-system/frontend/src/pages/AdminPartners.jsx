@@ -1,875 +1,1228 @@
-import React, { useEffect, useState, useCallback, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { adminAPI, financialAPI } from '../services/api';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Building2,
+  ChevronLeft,
+  ChevronRight,
+  Loader2,
+  Power,
+  RefreshCw,
+  Trash2,
+  X,
+} from 'lucide-react';
 
+import { adminAPI } from '../services/api';
 import AdminShell from '../components/admin-premium/layout/AdminShell';
-import KpiCard from '../components/admin-premium/ui/KpiCard';
-import PremiumTable from '../components/admin-premium/ui/PremiumTable';
-import EmptyState from '../components/admin-premium/ui/EmptyState';
+import { DEFAULT_NAV_ITEMS } from '../components/admin-premium/layout/adminNavigation';
 import { LoadingSkeleton } from '../components/admin-premium/ui/LoadingSkeleton';
+import FleetKpiCards from '../components/admin-premium/fleet/FleetKpiCards';
+import FleetReadinessBar from '../components/admin-premium/fleet/FleetReadinessBar';
+import QuickPairModal from '../components/admin-premium/fleet/QuickPairModal';
+import TripPickerForHireModal from '../components/admin-premium/fleet/TripPickerForHireModal';
+import VehicleDetailDrawer from '../components/admin-premium/fleet/VehicleDetailDrawer';
+import VehicleOwnerRegisterModal from '../components/admin-premium/owners/VehicleOwnerRegisterModal';
+import VehicleRegisterModal from '../components/admin-premium/vehicles/VehicleRegisterModal';
+import VendorOwnerDrawer from '../components/admin-premium/owners/VendorOwnerDrawer';
+import VendorPaymentModal from '../components/admin-premium/owners/VendorPaymentModal';
+import OwnerApplicationsTab from '../components/admin-premium/owners/OwnerApplicationsTab';
+import OwnerSettlementsTab from '../components/admin-premium/owners/OwnerSettlementsTab';
+import OwnerMasterTable, { OwnerCardsView } from '../components/admin-premium/owners/OwnerMasterTable';
+import VehicleDocumentRenewModal from '../components/admin-premium/owners/VehicleDocumentRenewModal';
+import {
+  OwnerTitleRow,
+  OwnerToolbar,
+  OwnerTopBar,
+} from '../components/admin-premium/owners/OwnerConsoleChrome';
+import {
+  apiErrorDetails,
+  formatINR,
+  isHireReady,
+  ownerKycMeta,
+  ownerRolePillLabel,
+} from '../components/admin-premium/owners/ownerConsoleUtils';
+import {
+  broadcastDataChange,
+  useCrossPageSync,
+} from '../hooks/useCrossPageSync';
+import {
+  copyText,
+  downloadCsv,
+  formatPlate,
+  normalizeMobile,
+  useDebouncedValue,
+} from '../components/admin-premium/fleet/fleetUtils';
 
-const NAV_ITEMS = [
-  { key: 'dashboard', label: 'Dashboard', icon: '▦' },
-  { key: 'bookings', label: 'Bookings', icon: '⟐' },
-  { key: 'owners', label: 'Transport Owners', icon: '⧉' },
-  { key: 'vehicles', label: 'Vehicles', icon: '🚛' },
-  { key: 'drivers', label: 'Drivers', icon: '⌁' },
-  { key: 'analytics', label: 'Analytics', icon: '◷' },
-  { key: 'reports', label: 'Reports', icon: '📊' },
-  { key: 'ai', label: 'AI Insights', icon: '✦' }
+const PAGE_SIZE = 10;
+const DEFAULT_SORT_BY = 'vehicles';
+const DEFAULT_SORT_ORDER = 'desc';
+const DEFAULT_SORT_VALUE = 'vehicles:desc';
+
+// Page-local label override only: canonical navigation data (routes, icons,
+// order) is reused untouched so the global Operations Console header and
+// sidebar behaviour stay identical.
+const OWNER_CONSOLE_NAV_ITEMS = DEFAULT_NAV_ITEMS.map((item) => (
+  item.key === 'owners' ? { ...item, label: 'Vendor Owners' } : item
+));
+
+const EXPORT_COLUMNS = [
+  { label: 'Owner ID', value: (row) => row.owner_id ?? '' },
+  { label: 'Owner Code', value: (row) => row.owner_code || '' },
+  { label: 'Owner Name', value: (row) => row.owner_name || '' },
+  { label: 'Company / Alias', value: (row) => row.company_name || '' },
+  { label: 'Role', value: (row) => ownerRolePillLabel(row) },
+  { label: 'Owner Type', value: (row) => row.owner_type || '' },
+  { label: 'Status', value: (row) => row.status || '' },
+  { label: 'KYC', value: (row) => ownerKycMeta(row).label },
+  { label: 'Mobile', value: (row) => row.mobile || '' },
+  { label: 'Alternate Mobile', value: (row) => row.alternate_mobile || '' },
+  { label: 'City', value: (row) => row.city || '' },
+  { label: 'State', value: (row) => row.state || '' },
+  { label: 'GST Number', value: (row) => row.gst_number || '' },
+  { label: 'PAN Number', value: (row) => row.pan_number || '' },
+  { label: 'Owned Vehicles', value: (row) => (Array.isArray(row.vehicles) ? row.vehicles.length : 0) },
+  { label: 'Ready to Hire', value: (row) => Number(row.vehicleSummary?.readyToHire) || 0 },
+  { label: 'On Trip', value: (row) => Number(row.vehicleSummary?.onTrip) || 0 },
+  { label: 'Needs Driver', value: (row) => Number(row.vehicleSummary?.needsDriver) || 0 },
+  { label: 'Doc Alert', value: (row) => Number(row.vehicleSummary?.docAlert) || 0 },
+  { label: 'Same-Owner Pair Matches', value: (row) => Number(row.vehicleSummary?.sameOwnerMatches) || 0 },
+  { label: 'Payable Due', value: (row) => (row.payableAvailable === false ? '' : Number(row.payableDue) || 0) },
+  {
+    label: 'Payable Status',
+    value: (row) => {
+      if (row.payableAvailable === false) return 'Ledger unavailable';
+      const payable = Number(row.payableDue) || 0;
+      if (payable > 0) return 'Outstanding';
+      if (payable < 0) return 'Receivable';
+      return 'Settled';
+    },
+  },
 ];
 
-const ITEMS_PER_PAGE = 20;
-
-function useDebounce(value, delay = 300) {
-  const [debouncedValue, setDebouncedValue] = useState(value);
-  useEffect(() => {
-    const handler = setTimeout(() => setDebouncedValue(value), delay);
-    return () => clearTimeout(handler);
-  }, [value, delay]);
-  return debouncedValue;
-}
-
-function getInitials(name) {
-  if (!name) return 'OW';
-  const parts = name.trim().split(/\s+/);
-  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
-  return parts[0].slice(0, 2).toUpperCase();
-}
-
-function OwnerStatusBadge({ status }) {
-  const config = {
-    active: {
-      dot: 'bg-green-500',
-      text: 'text-green-700 dark:text-green-400',
-      bg: 'bg-green-50 dark:bg-green-500/10',
-    },
-    inactive: {
-      dot: 'bg-gray-400',
-      text: 'text-gray-600 dark:text-gray-400',
-      bg: 'bg-gray-50 dark:bg-gray-500/10',
-    },
-    suspended: {
-      dot: 'bg-red-500',
-      text: 'text-red-700 dark:text-red-400',
-      bg: 'bg-red-50 dark:bg-red-500/10',
-    },
-  };
-  const c = config[status] || config.inactive;
+function ErrorBanner({ error, onRetry, title }) {
+  if (!error) return null;
   return (
-    <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium ${c.bg} ${c.text}`}>
-      <span className={`w-1.5 h-1.5 rounded-full ${c.dot} flex-shrink-0`} />
-      {status ? status.charAt(0).toUpperCase() + status.slice(1) : 'Unknown'}
-    </span>
-  );
-}
-
-function ActionsDropdown({ owner, onViewProfile, onEdit, onDeactivate, onDelete }) {
-  const [open, setOpen] = useState(false);
-
-  return (
-    <div className="relative">
-      <button
-        onClick={(e) => { e.stopPropagation(); setOpen(!open); }}
-        className="w-9 h-9 rounded-lg flex items-center justify-center text-muted hover:text-text hover:bg-gray-100 dark:hover:bg-gray-800/60 transition-all duration-150 focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:ring-offset-1"
-        aria-label="More actions"
-      >
-        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 5v.01M12 12v.01M12 19v.01" />
-        </svg>
-      </button>
-      {open && (
-        <>
-          <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} />
-          <div className="absolute right-0 z-20 mt-1.5 w-48 rounded-xl border border-border/60 bg-white dark:bg-gray-900 shadow-[0_4px_16px_rgba(0,0,0,0.08)] dark:shadow-none py-1.5">
-            <button onClick={() => { setOpen(false); onViewProfile(owner); }} className="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-text hover:bg-gray-50 dark:hover:bg-gray-800/60 transition">
-              <svg className="w-4 h-4 text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" /></svg>
-              View Profile
-            </button>
-            <button onClick={() => { setOpen(false); onEdit(owner); }} className="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-text hover:bg-gray-50 dark:hover:bg-gray-800/60 transition">
-              <svg className="w-4 h-4 text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
-              Edit
-            </button>
-            <div className="border-t border-border/40 my-1" />
-            <button onClick={() => { setOpen(false); onDeactivate(owner); }} className="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-red-600 hover:bg-red-50 dark:hover:bg-red-500/5 transition">
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636" /></svg>
-              {owner.status === 'active' ? 'Deactivate' : 'Activate'}
-            </button>
-            <button onClick={() => { setOpen(false); onDelete(owner); }} className="w-full flex items-center gap-2.5 px-4 py-2.5 text-sm text-red-600 hover:bg-red-50 dark:hover:bg-red-500/5 transition">
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
-              Delete Owner
-            </button>
+    <div className="flex flex-wrap items-start justify-between gap-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-3" role="alert">
+      <div className="flex min-w-0 items-start gap-2">
+        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#B91C1C]" />
+        <div className="min-w-0">
+          <p className="break-words text-[12px] font-semibold leading-snug text-[#991B1B]">
+            {title}: {error.message}
+          </p>
+          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] text-[#B91C1C]/85">
+            {error.status ? <span>HTTP {error.status}</span> : null}
+            {error.code ? <span>Code: {error.code}</span> : null}
+            {error.requestId ? <span className="font-mono">Request ID: {error.requestId}</span> : null}
           </div>
-        </>
-      )}
+        </div>
+      </div>
+      <button
+        type="button"
+        onClick={onRetry}
+        className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-[#FCA5A5] bg-white px-2.5 text-[11px] font-semibold text-[#991B1B] hover:bg-[#FEE2E2]"
+      >
+        <RefreshCw className="h-3 w-3" /> Retry
+      </button>
     </div>
   );
 }
 
 export default function AdminPartners() {
-  const navigate = useNavigate();
-  const [owners, setOwners] = useState([]);
-  const [stats, setStats] = useState(null);
-  const [tripSummary, setTripSummary] = useState(null);
-  const [financialSummary, setFinancialSummary] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [pagination, setPagination] = useState({ page: 1, limit: ITEMS_PER_PAGE, total: 0, pages: 0 });
-  const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
-  const [sortField, setSortField] = useState('created_at');
-  const [sortDirection, setSortDirection] = useState('desc');
-  const [deleteTarget, setDeleteTarget] = useState(null);
-  const [deletingOwner, setDeletingOwner] = useState(false);
-  const [deleteOwnerError, setDeleteOwnerError] = useState(null);
-  const [toast, setToast] = useState(null);
-  const debouncedSearch = useDebounce(search, 300);
-
-  // Applications tab state
   const [activeTab, setActiveTab] = useState('owners');
-  const [applications, setApplications] = useState([]);
-  const [applicationsLoading, setApplicationsLoading] = useState(false);
-  const [applicationsError, setApplicationsError] = useState(null);
-  const [applicationsPagination, setApplicationsPagination] = useState({ page: 1, limit: ITEMS_PER_PAGE, total: 0, pages: 0 });
-  const [appStatusFilter, setAppStatusFilter] = useState('pending');
-  const [appTypeFilter, setAppTypeFilter] = useState('all');
-  const [reviewTarget, setReviewTarget] = useState(null);
-  const [reviewAction, setReviewAction] = useState(null); // 'approve' | 'reject'
-  const [reviewNotes, setReviewNotes] = useState('');
-  const [reviewing, setReviewing] = useState(false);
+  const [viewMode, setViewMode] = useState('table');
+  const [page, setPage] = useState(1);
+  const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 300);
+  const [statusFilter, setStatusFilter] = useState('');
+  const [cityFilter, setCityFilter] = useState('');
+  const [ownerGroup, setOwnerGroup] = useState('');
+  const [chip, setChip] = useState('');
+  const [sortBy, setSortBy] = useState(DEFAULT_SORT_BY);
+  const [sortOrder, setSortOrder] = useState(DEFAULT_SORT_ORDER);
+
+  const [owners, setOwners] = useState([]);
+  const [summary, setSummary] = useState(null);
+  const [pagination, setPagination] = useState({ page: 1, limit: PAGE_SIZE, total: 0, pages: 1 });
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState(null);
+  const [exporting, setExporting] = useState(false);
+  const [expanded, setExpanded] = useState(() => new Set());
+  const loadedOnceRef = useRef(false);
+  const requestRef = useRef(0);
+
+  const [applicationsCount, setApplicationsCount] = useState(null);
+  const [settlementsCount, setSettlementsCount] = useState(null);
+  const [settlementsFocus, setSettlementsFocus] = useState({ token: 0, search: '' });
+
+  const [registerOpen, setRegisterOpen] = useState(false);
+  const [editingOwner, setEditingOwner] = useState(null);
+  const [togglingId, setTogglingId] = useState(null);
+  const [deactivateTarget, setDeactivateTarget] = useState(null);
+  const [deactivateError, setDeactivateError] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleteError, setDeleteError] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const [drawerOwnerId, setDrawerOwnerId] = useState(null);
+  const [drawerSnapshot, setDrawerSnapshot] = useState(null);
+  const [drawerVersion, setDrawerVersion] = useState(0);
+
+  const [quickPair, setQuickPair] = useState({ open: false, focusIds: [] });
+  const [inspectVehicleId, setInspectVehicleId] = useState(null);
+  const [addVehicle, setAddVehicle] = useState({ open: false, owner: null });
+  const [renewVehicle, setRenewVehicle] = useState(null);
+  const [tripPicker, setTripPicker] = useState({
+    open: false,
+    vehicleId: null,
+    driverId: null,
+    vehicleLabel: '',
+    driverLabel: '',
+  });
+
+  const [paymentTarget, setPaymentTarget] = useState(null);
+  const [settlementsRefreshKey, setSettlementsRefreshKey] = useState(0);
+
+  const [toast, setToast] = useState(null);
+  const toastTimerRef = useRef(null);
+  const ignoreNextSyncRef = useRef(0);
 
   const showToast = useCallback((message, type = 'success') => {
     setToast({ message, type });
-    setTimeout(() => setToast(null), 4000);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToast(null), 4200);
   }, []);
 
-  const fetchOwners = useCallback(async (page = 1) => {
-    setLoading(true);
+  useEffect(() => () => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+  }, []);
+
+  const fetchApplicationsCount = useCallback(async () => {
+    try {
+      const res = await adminAPI.getPartnerApplications({
+        page: 1,
+        limit: 1,
+        status: 'pending',
+      });
+      const payload = res?.data || {};
+      if (payload.success) {
+        setApplicationsCount(Number(payload.pagination?.total) || 0);
+      }
+    } catch {
+      // The tab badge is non-blocking — keep the last known count on failure.
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchApplicationsCount();
+  }, [fetchApplicationsCount]);
+
+  const handleApplicationsCount = useCallback((count) => {
+    const next = Number(count);
+    setApplicationsCount(Number.isFinite(next) ? next : 0);
+  }, []);
+
+  const handleSettlementsCount = useCallback((count) => {
+    const next = Number(count);
+    setSettlementsCount(Number.isFinite(next) ? next : 0);
+  }, []);
+
+  const fetchOwners = useCallback(async ({
+    targetPage = 1,
+    silent = false,
+    broadcast = false,
+  } = {}) => {
+    const reqId = ++requestRef.current;
+    if (silent) setRefreshing(true);
+    else setLoading(true);
     setError(null);
     try {
       const params = {
-        page,
-        limit: ITEMS_PER_PAGE,
-        search: debouncedSearch || undefined,
+        page: targetPage,
+        limit: PAGE_SIZE,
+        search: debouncedSearch.trim() || undefined,
         status: statusFilter || undefined,
-        sort_by: sortField,
-        sort_order: sortDirection,
+        city: cityFilter || undefined,
+        owner_group: ownerGroup || undefined,
+        chip: chip || undefined,
+        sort_by: sortBy,
+        sort_order: sortOrder,
       };
-      const response = await adminAPI.getVehicleOwners(params);
-      if (response.data?.success) {
-        setOwners(response.data.data || []);
-        if (response.data.pagination) setPagination(response.data.pagination);
+      const res = await adminAPI.getVehicleOwners(params);
+      const payload = res?.data || {};
+      if (!payload.success) {
+        throw { response: { data: payload, status: res?.status } };
       }
-    } catch (err) {
-      setError(err.message || 'Failed to load owners');
-    } finally {
-      setLoading(false);
-    }
-  }, [debouncedSearch, statusFilter, sortField, sortDirection]);
+      if (reqId !== requestRef.current) return;
 
-  const fetchStats = useCallback(async () => {
-    try {
-      const response = await adminAPI.getVehicleOwnerStats();
-      if (response.data?.success) setStats(response.data.data);
-    } catch (err) { console.error('Error fetching owner stats:', err); }
-  }, []);
-
-  const fetchTripSummary = useCallback(async () => {
-    try {
-      const response = await adminAPI.getTripSummary();
-      if (response.data?.success) setTripSummary(response.data.data);
-    } catch (err) { console.error('Error fetching trip summary:', err); }
-  }, []);
-
-  const fetchFinancialSummary = useCallback(async () => {
-    try {
-      const response = await financialAPI.getSummary();
-      if (response.data?.success) setFinancialSummary(response.data.data);
-    } catch (err) { console.error('Error fetching financial summary:', err); }
-  }, []);
-
-  useEffect(() => { fetchOwners(1); fetchStats(); fetchTripSummary(); fetchFinancialSummary(); }, []);
-  useEffect(() => { fetchOwners(1); }, [debouncedSearch, statusFilter, sortField, sortDirection]);
-
-  // Applications fetch
-  const fetchApplications = useCallback(async (page = 1) => {
-    setApplicationsLoading(true);
-    setApplicationsError(null);
-    try {
-      const params = {
-        page,
-        limit: ITEMS_PER_PAGE,
-        status: appStatusFilter !== 'all' ? appStatusFilter : undefined,
-        partnership_type: appTypeFilter !== 'all' ? appTypeFilter : undefined,
-      };
-      const response = await adminAPI.getPartnerApplications(params);
-      if (response.data?.success) {
-        setApplications(response.data.data || []);
-        if (response.data.pagination) setApplicationsPagination(response.data.pagination);
+      setOwners(Array.isArray(payload.data) ? payload.data : []);
+      const nextSummary = payload.summary || null;
+      setSummary(nextSummary);
+      if (nextSummary && nextSummary.pendingSettlements !== undefined) {
+        setSettlementsCount(Number(nextSummary.pendingSettlements) || 0);
       }
+      const nextPagination = payload.pagination || { page: targetPage, limit: PAGE_SIZE, total: 0, pages: 1 };
+      setPagination(nextPagination);
+
+      const pages = Math.max(1, Number(nextPagination.pages) || 1);
+      if (Number(nextPagination.total) > 0 && targetPage > pages) {
+        setPage(pages);
+      }
+      if (broadcast) broadcastDataChange('owners');
     } catch (err) {
-      setApplicationsError(err.message || 'Failed to load applications');
+      if (reqId !== requestRef.current) return;
+      setError(apiErrorDetails(err, 'Failed to load vendor owners'));
     } finally {
-      setApplicationsLoading(false);
+      if (reqId === requestRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+        loadedOnceRef.current = true;
+      }
     }
-  }, [appStatusFilter, appTypeFilter]);
+  }, [debouncedSearch, statusFilter, cityFilter, ownerGroup, chip, sortBy, sortOrder]);
 
   useEffect(() => {
-    if (activeTab === 'applications') {
-      fetchApplications(1);
-    }
-  }, [activeTab, appStatusFilter, appTypeFilter, fetchApplications]);
+    fetchOwners({ targetPage: page, silent: loadedOnceRef.current });
+  }, [fetchOwners, page]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const handleApprove = useCallback(async () => {
-    if (!reviewTarget || !reviewAction) return;
-    setReviewing(true);
+  const handleSync = useCallback(() => {
+    if (ignoreNextSyncRef.current > 0) {
+      ignoreNextSyncRef.current -= 1;
+      return;
+    }
+    fetchOwners({ targetPage: page, silent: true });
+  }, [fetchOwners, page]);
+
+  useCrossPageSync({ onChanged: handleSync });
+
+  const refreshAfterWrite = useCallback(() => {
+    ignoreNextSyncRef.current += 1;
+    broadcastDataChange('owners');
+    fetchOwners({ targetPage: page, silent: true });
+    fetchApplicationsCount();
+    setDrawerVersion((v) => v + 1);
+    setSettlementsRefreshKey((k) => k + 1);
+  }, [fetchOwners, fetchApplicationsCount, page]);
+
+  const drawerOwner = useMemo(() => {
+    if (!drawerOwnerId) return null;
+    return owners.find((o) => o.owner_id === drawerOwnerId) || drawerSnapshot;
+  }, [owners, drawerOwnerId, drawerSnapshot]);
+
+  const openDrawer = useCallback((owner) => {
+    setDrawerSnapshot(owner);
+    setDrawerOwnerId(owner.owner_id);
+  }, []);
+
+  const closeDrawer = useCallback(() => {
+    setDrawerOwnerId(null);
+    setDrawerSnapshot(null);
+  }, []);
+
+  const toggleExpanded = useCallback((ownerId) => {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(ownerId)) next.delete(ownerId);
+      else next.add(ownerId);
+      return next;
+    });
+  }, []);
+
+  const allExpanded = owners.length > 0 && owners.every((o) => expanded.has(o.owner_id));
+  const expandAll = useCallback(() => {
+    setExpanded(new Set(owners.map((o) => o.owner_id)));
+  }, [owners]);
+  const collapseAll = useCallback(() => {
+    setExpanded(new Set());
+  }, []);
+
+  const toggleOwnerStatus = useCallback(async (owner, nextStatus, fromConfirm = false) => {
+    if (!owner || togglingId != null) return false;
+    setTogglingId(owner.owner_id);
+    if (fromConfirm) setDeactivateError(null);
     try {
-      const payload = reviewAction === 'approve'
-        ? { admin_notes: reviewNotes }
-        : { rejection_reason: reviewNotes };
-      const apiCall = reviewAction === 'approve'
-        ? adminAPI.approvePartnerApplication(reviewTarget.application_id, payload)
-        : adminAPI.rejectPartnerApplication(reviewTarget.application_id, payload);
-      const res = await apiCall;
-      if (res.data?.success) {
-        showToast(reviewAction === 'approve' ? 'Application approved' : 'Application rejected', 'success');
-        setReviewTarget(null);
-        setReviewAction(null);
-        setReviewNotes('');
-        fetchApplications(applicationsPagination.page);
-      } else {
-        showToast(res.data?.message || 'Action failed', 'error');
+      const res = await adminAPI.toggleVehicleOwnerStatus(owner.owner_id, nextStatus);
+      const data = res?.data || {};
+      if (!data.success) {
+        throw { response: { data, status: res?.status } };
       }
+      showToast(
+        nextStatus === 'active'
+          ? `${owner.owner_name || owner.company_name || 'Vendor Owner'} activated.`
+          : `${owner.owner_name || owner.company_name || 'Vendor Owner'} deactivated.`,
+        'success',
+      );
+      refreshAfterWrite();
+      return true;
     } catch (err) {
-      showToast(err.response?.data?.message || 'Server error', 'error');
+      const details = apiErrorDetails(err, 'Failed to update vendor owner status');
+      if (fromConfirm) {
+        setDeactivateError(details);
+      } else {
+        showToast(
+          `${details.message}${details.requestId ? ` (Request ID: ${details.requestId})` : ''}`,
+          'error',
+        );
+      }
+      return false;
     } finally {
-      setReviewing(false);
+      setTogglingId(null);
     }
-  }, [reviewTarget, reviewAction, reviewNotes, applicationsPagination.page, fetchApplications, showToast]);
+  }, [togglingId, refreshAfterWrite, showToast]);
 
-  const handleDeactivate = useCallback(async (owner) => {
-    const newStatus = owner.status === 'active' ? 'inactive' : 'active';
-    if (!window.confirm(`Are you sure you want to ${newStatus === 'active' ? 'activate' : 'deactivate'} ${owner.owner_name}?`)) return;
-    try {
-      await adminAPI.toggleVehicleOwnerStatus(owner.owner_id, newStatus);
-      fetchOwners(pagination.page);
-      fetchStats();
-    } catch (err) {
-      alert(err.response?.data?.message || 'Failed to update status');
+  const handleRequestToggleStatus = useCallback((owner) => {
+    if (!owner || togglingId != null) return;
+    if (String(owner.status || '').toLowerCase() === 'active') {
+      setDeactivateError(null);
+      setDeactivateTarget(owner);
+    } else {
+      toggleOwnerStatus(owner, 'active');
     }
-  }, [fetchOwners, fetchStats, pagination.page]);
+  }, [toggleOwnerStatus, togglingId]);
 
-  // Delete an owner — only shows success after the backend confirms the DB row is gone.
+  const handleConfirmDeactivate = useCallback(async () => {
+    if (!deactivateTarget || togglingId != null) return;
+    const ok = await toggleOwnerStatus(deactivateTarget, 'inactive', true);
+    if (ok) {
+      setDeactivateTarget(null);
+      setDeactivateError(null);
+    }
+  }, [deactivateTarget, toggleOwnerStatus, togglingId]);
+
+  const handleRequestDelete = useCallback((owner) => {
+    if (!owner) return;
+    setDeleteError(null);
+    setDeleteTarget(owner);
+  }, []);
+
   const handleDeleteOwner = useCallback(async () => {
-    if (!deleteTarget || deletingOwner) return;
-    setDeletingOwner(true);
-    setDeleteOwnerError(null);
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    setDeleteError(null);
     try {
-      const response = await adminAPI.deleteVehicleOwner(deleteTarget.owner_id);
-      const data = response.data || {};
+      const res = await adminAPI.deleteVehicleOwner(deleteTarget.owner_id);
+      const data = res?.data || {};
+      if (!data.success) {
+        throw { response: { data, status: res?.status } };
+      }
+      const message = String(data.message || 'Vendor Owner deleted')
+        .replace(/transport owner/gi, 'Vendor Owner');
+      showToast(message, 'success');
+      if (drawerOwnerId === deleteTarget.owner_id) closeDrawer();
       setDeleteTarget(null);
-      showToast('✓ ' + (data.message || 'Transport Owner deleted'), 'success');
-      fetchOwners(pagination.page);
-      fetchStats();
+      refreshAfterWrite();
     } catch (err) {
-      const structured = err?.response?.data?.error;
-      const msg = structured?.message || err?.response?.data?.message || err?.message || 'Failed to delete transport owner.';
-      setDeleteOwnerError(msg);
-      showToast('✗ ' + msg, 'error');
+      const details = apiErrorDetails(err, 'Failed to delete vendor owner');
+      details.message = String(details.message || '').replace(/transport owner/gi, 'Vendor Owner');
+      const raw = err?.response?.data;
+      const rawDetails = raw?.error?.details || raw?.details;
+      if (Array.isArray(rawDetails) && rawDetails.length > 0) {
+        const text = rawDetails.map((d) => (typeof d === 'string' ? d : d?.message)).filter(Boolean).join(' ');
+        if (text) details.message = `${details.message} ${text}`;
+      }
+      setDeleteError(details);
     } finally {
-      setDeletingOwner(false);
+      setDeleting(false);
     }
-  }, [deleteTarget, deletingOwner, pagination.page, fetchOwners, fetchStats, showToast]);
+  }, [deleteTarget, deleting, drawerOwnerId, closeDrawer, refreshAfterWrite, showToast]);
 
-  const formatCurrency = (amount) => {
-    if (amount === null || amount === undefined) return '₹0';
-    return new Intl.NumberFormat('en-IN', {
-      style: 'currency',
-      currency: 'INR',
-      maximumFractionDigits: 0,
-    }).format(amount);
-  };
+  const openQuickPair = useCallback((focusIds = []) => {
+    setQuickPair({ open: true, focusIds: Array.isArray(focusIds) ? focusIds : [] });
+  }, []);
 
-  const kpis = useMemo(() => {
-    if (!stats) return [];
+  const handlePairVehicle = useCallback((vehicle) => {
+    if (!vehicle?.vehicle_id) return;
+    openQuickPair([vehicle.vehicle_id]);
+  }, [openQuickPair]);
+
+  const handlePairSelfVehicle = useCallback((vehicle) => {
+    if (!vehicle?.vehicle_id) return;
+    openQuickPair([vehicle.vehicle_id]);
+  }, [openQuickPair]);
+
+  const handlePairSelfOwner = useCallback((owner) => {
+    if (!owner) return;
+    const vehicles = Array.isArray(owner.vehicles) ? owner.vehicles : [];
+    const unassigned = vehicles.filter((v) => !v?.assignedDriver && !v?.readiness?.has_driver);
+    const targets = unassigned.length > 0 ? unassigned : vehicles;
+    openQuickPair(targets.map((v) => v.vehicle_id).filter((id) => id != null));
+  }, [openQuickPair]);
+
+  const handleQuickPairOwner = useCallback((owner) => {
+    const vehicles = Array.isArray(owner?.vehicles) ? owner.vehicles : [];
+    const matched = vehicles.filter((v) => v?.isSameOwnerMatch);
+    const targets = matched.length > 0 ? matched : vehicles;
+    openQuickPair(targets.map((v) => v.vehicle_id).filter((id) => id != null));
+  }, [openQuickPair]);
+
+  const handleAddVehicle = useCallback((owner) => {
+    if (!owner?.owner_id) return;
+    setAddVehicle({ open: true, owner });
+  }, []);
+
+  const handleRenewDoc = useCallback((vehicle) => {
+    if (!vehicle?.vehicle_id) return;
+    setRenewVehicle(vehicle);
+  }, []);
+
+  const handleHireVehicle = useCallback((vehicle, owner) => {
+    if (!vehicle || !isHireReady(vehicle)) return;
+    const driver = vehicle.assignedDriver || vehicle.assigned_driver || vehicle.driver || null;
+    const driverId = driver?.driver_id ?? vehicle.driver_id ?? owner?.driverProfile?.driver_id ?? null;
+    const driverLabel = driver?.driver_name
+      || vehicle.driver_name
+      || owner?.driverProfile?.driver_name
+      || '';
+    setTripPicker({
+      open: true,
+      vehicleId: vehicle.vehicle_id,
+      driverId: driverId || null,
+      vehicleLabel: formatPlate(vehicle.vehicle_number),
+      driverLabel,
+    });
+  }, []);
+
+  const handlePaymentSuccess = useCallback((result) => {
+    const already = Boolean(result?.already_recorded);
+    const voucher = result?.voucher_number || result?.transaction?.voucher_number || '';
+    showToast(
+      already
+        ? 'Vendor payment was already recorded (idempotent replay).'
+        : `Vendor payment recorded${voucher ? ` · ${voucher}` : ''}.`,
+      'success',
+    );
+    setPaymentTarget(null);
+    refreshAfterWrite();
+  }, [refreshAfterWrite, showToast]);
+
+  const handleCopyMobile = useCallback(async (value) => {
+    const digits = normalizeMobile(value);
+    if (!digits) return;
+    const ok = await copyText(digits);
+    showToast(ok ? 'Mobile number copied.' : 'Could not copy mobile number.', ok ? 'success' : 'error');
+  }, [showToast]);
+
+  const handleTabChange = useCallback((key) => {
+    if (key === 'owners' && activeTab !== 'owners' && loadedOnceRef.current) {
+      fetchOwners({ targetPage: page, silent: true });
+    }
+    if (key !== 'owners') fetchApplicationsCount();
+    setActiveTab(key);
+  }, [activeTab, fetchApplicationsCount, fetchOwners, page]);
+
+  const handleChipClick = useCallback((key) => {
+    if (key === '') {
+      setChip('');
+      setOwnerGroup('');
+    } else if (key === 'fleet' || key === 'driver') {
+      setChip('');
+      setOwnerGroup(key);
+    } else {
+      setChip(key);
+      setOwnerGroup('');
+    }
+    setPage(1);
+  }, []);
+
+  const handleKpiSelect = useCallback((key) => {
+    if (key === 'total') {
+      setOwnerGroup('');
+      setChip('');
+      setStatusFilter('');
+      setCityFilter('');
+      setSearch('');
+      setPage(1);
+      return;
+    }
+    if (key === 'ownedVehicles') {
+      setOwnerGroup('');
+      setChip((prev) => (prev === 'has_vehicles' ? '' : 'has_vehicles'));
+      setPage(1);
+      return;
+    }
+    if (key === 'driverOwners') {
+      setChip('');
+      setOwnerGroup((prev) => (prev === 'driver' ? '' : 'driver'));
+      setPage(1);
+      return;
+    }
+    if (key === 'multiVehicle') {
+      setOwnerGroup('');
+      setChip((prev) => (prev === 'multi_vehicle' ? '' : 'multi_vehicle'));
+      setPage(1);
+      return;
+    }
+    if (key === 'readyToHire') {
+      setOwnerGroup('');
+      setChip((prev) => (prev === 'ready_to_hire' ? '' : 'ready_to_hire'));
+      setPage(1);
+      return;
+    }
+    if (key === 'pendingPayable') {
+      setOwnerGroup('');
+      setChip((prev) => (prev === 'payable_due' ? '' : 'payable_due'));
+      setPage(1);
+    }
+  }, []);
+
+  const handleResetFilters = useCallback(() => {
+    setSearch('');
+    setStatusFilter('');
+    setCityFilter('');
+    setOwnerGroup('');
+    setChip('');
+    setSortBy(DEFAULT_SORT_BY);
+    setSortOrder(DEFAULT_SORT_ORDER);
+    setPage(1);
+  }, []);
+
+  const handleSortChange = useCallback((value) => {
+    const [nextBy, nextOrder] = String(value || DEFAULT_SORT_VALUE).split(':');
+    setSortBy(nextBy || DEFAULT_SORT_BY);
+    setSortOrder(nextOrder || DEFAULT_SORT_ORDER);
+    setPage(1);
+  }, []);
+
+  const handleExportCsv = useCallback(async () => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const baseParams = {
+        limit: 100,
+        search: debouncedSearch.trim() || undefined,
+        status: statusFilter || undefined,
+        city: cityFilter || undefined,
+        owner_group: ownerGroup || undefined,
+        chip: chip || undefined,
+        sort_by: sortBy,
+        sort_order: sortOrder,
+      };
+      let rows = [];
+      let nextPage = 1;
+      let totalPages = 1;
+      do {
+        const res = await adminAPI.getVehicleOwners({ ...baseParams, page: nextPage });
+        const payload = res?.data || {};
+        if (!payload.success) {
+          throw { response: { data: payload, status: res?.status } };
+        }
+        rows = rows.concat(Array.isArray(payload.data) ? payload.data : []);
+        totalPages = Math.max(1, Number(payload.pagination?.pages) || 1);
+        nextPage += 1;
+      } while (nextPage <= totalPages && nextPage <= 50);
+      downloadCsv('vendor-owners.csv', EXPORT_COLUMNS, rows);
+      showToast(`Exported ${rows.length.toLocaleString('en-IN')} vendor owner${rows.length === 1 ? '' : 's'} to CSV.`, 'success');
+    } catch (err) {
+      const details = apiErrorDetails(err, 'Could not export vendor owners');
+      showToast(
+        `${details.message}${details.requestId ? ` (Request ID: ${details.requestId})` : ''}`,
+        'error',
+      );
+    } finally {
+      setExporting(false);
+    }
+  }, [exporting, debouncedSearch, statusFilter, cityFilter, ownerGroup, chip, sortBy, sortOrder, showToast]);
+
+  const handleOpenRegister = useCallback(() => {
+    setEditingOwner(null);
+    setRegisterOpen(true);
+  }, []);
+
+  const kpiItems = useMemo(() => {
+    const s = summary;
+    const hasSummary = Boolean(s);
+    const readNumber = (primary, alias) => {
+      if (!hasSummary) return null;
+      const raw = s[primary] !== undefined && s[primary] !== null ? s[primary] : s[alias];
+      if (raw === undefined || raw === null || raw === '') return null;
+      const n = Number(raw);
+      return Number.isFinite(n) ? n : null;
+    };
+    const total = readNumber('total', 'totalOwners');
+    const fleet = readNumber('fleetOwners', 'fleetOwnersCount');
+    const driver = readNumber('driverOwners', 'driverOwnersCount');
+    const owned = readNumber('ownedVehicles', 'ownedVehiclesCount');
+    const multi = readNumber('multiVehicleOwners', 'multiVehicleOwnersCount');
+    const driverValidDl = readNumber('driverOwnersWithValidDl', 'driverOwnersWithValidDlCount');
+    const ready = readNumber('readyToHire', 'readyToHireCount');
+    const ledgerAvailable = hasSummary && s.payableLedgerAvailable !== false;
+    const pendingRaw = hasSummary
+      ? (s.pendingPayableTotal !== undefined && s.pendingPayableTotal !== null
+          ? s.pendingPayableTotal
+          : s.payableDue)
+      : null;
+    const pendingValue = pendingRaw !== null && pendingRaw !== undefined && pendingRaw !== ''
+      ? Number(pendingRaw)
+      : null;
+    const payableValue = ledgerAvailable && pendingValue !== null && Number.isFinite(pendingValue)
+      ? pendingValue
+      : null;
     return [
       {
-        key: 'active',
-        title: 'Active Owners',
-        value: stats.activeOwners ?? 0,
-        sub: 'Currently active',
-        accent: 'green',
-        loading: false,
-        onClick: () => { setStatusFilter('active'); setSearch(''); },
-        ariaLabel: 'Filter owners by Active status',
+        key: 'total',
+        label: 'TOTAL VENDOR OWNERS',
+        value: total === null ? '—' : total,
+        sublabel: total === null ? '—' : `${fleet ?? 0} Fleet · ${driver ?? 0} Driver-Owners`,
+        color: '#0B1E3B',
       },
       {
-        key: 'totalVehicles',
-        title: 'Total Vehicles',
-        value: stats.totalVehicles ?? 0,
-        sub: 'Across all owners',
-        accent: 'blue',
-        loading: false,
-        onClick: () => navigate('/admin/vehicles'),
-        ariaLabel: 'View all vehicles',
+        key: 'ownedVehicles',
+        label: 'OWNED VEHICLES',
+        value: owned === null ? '—' : owned,
+        sublabel: owned === null ? '—' : `${multi ?? 0} multi-vehicle owners`,
+        color: '#0D9488',
       },
       {
-        key: 'totalDrivers',
-        title: 'Total Drivers',
-        value: stats.totalDrivers ?? 0,
-        sub: 'Across all owners',
-        accent: 'amber',
-        loading: false,
-        onClick: () => navigate('/admin/drivers'),
-        ariaLabel: 'View all drivers',
+        key: 'driverOwners',
+        label: 'DRIVER-OWNERS',
+        value: driver === null ? '—' : driver,
+        sublabel: driver === null ? '—' : `${driverValidDl ?? 0} with valid DL`,
+        color: '#6366F1',
       },
       {
-        key: 'activeTrips',
-        title: 'Active Trips',
-        value: tripSummary?.inTransit ?? 0,
-        sub: 'Currently in progress',
-        accent: 'purple',
-        loading: false,
-        onClick: () => navigate('/admin/bookings?status=IN_TRANSIT'),
-        ariaLabel: 'View active trips',
+        key: 'multiVehicle',
+        label: 'MULTI-VEHICLE (2+)',
+        value: multi === null ? '—' : multi,
+        sublabel: 'Owners with 2+ trucks',
+        color: '#2563EB',
       },
       {
-        key: 'pendingSettlements',
-        title: 'Pending Settlements',
-        value: formatCurrency(financialSummary?.totalPayable ?? 0),
-        sub: 'Needs attention',
-        accent: 'rose',
-        loading: false,
-        onClick: () => navigate('/admin/settlements'),
-        ariaLabel: 'View pending settlements',
+        key: 'readyToHire',
+        label: 'READY TO HIRE',
+        value: ready === null ? '—' : ready,
+        sublabel: 'Paired & docs valid',
+        color: '#10B981',
+      },
+      {
+        key: 'pendingPayable',
+        label: 'PENDING PAYABLE',
+        value: payableValue ?? 0,
+        displayValue: payableValue === null ? '—' : formatINR(payableValue),
+        sublabel: 'Open vendor balance',
+        color: '#F59E0B',
       },
     ];
-  }, [stats, tripSummary, financialSummary, navigate, setStatusFilter, setSearch]);
+  }, [summary]);
 
-  const columns = useMemo(() => [
-    {
-      key: 'owner',
-      header: 'Owner Code',
-      render: (r) => (
-        <div className="flex items-center gap-3 cursor-pointer" onClick={() => navigate(`/admin/vehicle-owners/${r.owner_id}`)}>
-          <div className="h-9 w-9 rounded-full bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center text-white font-bold text-xs shrink-0">
-            {getInitials(r.owner_name)}
-          </div>
-          <div className="min-w-0">
-            <div className="font-mono text-xs font-bold text-amber-600 dark:text-amber-400">{r.owner_code}</div>
-            <div className="text-sm font-semibold truncate max-w-[180px]">{r.company_name || r.owner_name}</div>
-          </div>
-        </div>
-      )
-    },
-    {
-      key: 'owner_name',
-      header: 'Owner Name',
-      render: (r) => <span className="text-sm">{r.owner_name || '—'}</span>
-    },
-    {
-      key: 'mobile',
-      header: 'Mobile',
-      render: (r) => <span className="text-sm font-mono">{r.mobile || '—'}</span>
-    },
-    {
-      key: 'city',
-      header: 'City',
-      render: (r) => <span className="text-sm text-muted">{r.city || '—'}</span>
-    },
-    {
-      key: 'vehicles',
-      header: 'Vehicles',
-      sortable: true,
-      render: (r) => <div className="text-center font-semibold">{r._count?.vehicles || 0}</div>
-    },
-    {
-      key: 'drivers',
-      header: 'Drivers',
-      render: (r) => <div className="text-center font-semibold">{r._count?.drivers || 0}</div>
-    },
-    {
-      key: 'bookings',
-      header: 'Bookings',
-      render: (r) => <div className="text-center font-semibold">{r._count?.bookings || 0}</div>
-    },
-    {
-      key: 'status',
-      header: 'Status',
-      render: (r) => <OwnerStatusBadge status={r.status} />
-    },
-    {
-      key: 'actions',
-      header: 'Actions',
-      render: (r) => (
-        <ActionsDropdown
-          owner={r}
-          onViewProfile={(o) => navigate(`/admin/vehicle-owners/${o.owner_id}`)}
-          onEdit={(o) => navigate(`/admin/vehicle-owners/${o.owner_id}?tab=edit`)}
-          onDeactivate={handleDeactivate}
-          onDelete={setDeleteTarget}
-        />
-      )
-    },
-  ], [navigate, handleDeactivate]);
+  const segments = useMemo(() => {
+    const s = summary || {};
+    const metric = (primary, alias) => Number(s[primary] ?? s[alias]) || 0;
+    return [
+      { key: 'READY_TO_HIRE', label: 'Ready', value: metric('readyToHire', 'readyToHireCount'), color: '#10B981' },
+      { key: 'ON_TRIP', label: 'On Trip', value: metric('onTrip', 'onTripCount'), color: '#2563EB' },
+      { key: 'NEEDS_DRIVER', label: 'Needs Driver', value: metric('needsDriver', 'needsDriverCount'), color: '#F59E0B' },
+      { key: 'DOC_ALERT', label: 'Doc Alert', value: metric('docAlert', 'docAlertCount'), color: '#EF4444' },
+      { key: 'INACTIVE', label: 'Inactive', value: metric('inactive', 'inactiveCount'), color: '#94A3B8' },
+    ];
+  }, [summary]);
 
-  // Get outstanding balance for each owner from their dashboard data
-  // Since we don't have per-owner balance in list, we show "--" for now (Phase 2 will add)
-  const enhancedOwners = useMemo(() => {
-    return (owners || []).map(o => ({
-      ...o,
-      outstandingBalance: 0, // Phase 2: populate from ledger
-    }));
-  }, [owners]);
+  const showInitialSkeleton = loading && !summary && owners.length === 0;
+  const showInitialError = Boolean(error) && !summary && owners.length === 0 && !loading;
+  const hasFilters = Boolean(search.trim() || statusFilter || cityFilter || ownerGroup || chip);
+  const activeKpiKey = chip === 'has_vehicles'
+    ? 'ownedVehicles'
+    : chip === 'multi_vehicle'
+      ? 'multiVehicle'
+      : chip === 'ready_to_hire'
+        ? 'readyToHire'
+        : chip === 'payable_due'
+          ? 'pendingPayable'
+          : ownerGroup === 'driver' && !chip
+            ? 'driverOwners'
+            : !ownerGroup && !chip && !statusFilter && !cityFilter && !search.trim()
+              ? 'total'
+              : null;
+  const pages = Math.max(1, Number(pagination.pages) || 1);
+  const total = Number(pagination.total) || 0;
+  const rangeStart = total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
+  const rangeEnd = Math.min(page * PAGE_SIZE, total);
+  const cities = Array.isArray(summary?.cities) ? summary.cities : [];
+
+  const allVehicles = useMemo(
+    () => owners.flatMap((o) => (Array.isArray(o.vehicles) ? o.vehicles : [])),
+    [owners],
+  );
 
   return (
-<AdminShell navItems={NAV_ITEMS} activeKey="owners" onNav={(k) => {}}>
-      {/* Registration now opens as a dedicated full-screen workspace at
-          /admin/drivers/register-resources (see the + Register button). */}
+    <AdminShell fullBleed navItems={OWNER_CONSOLE_NAV_ITEMS} activeKey="owners">
+      <div className="min-h-[calc(100vh-64px)] w-full min-w-0 max-w-full overflow-x-hidden bg-[#EEF2F7]">
+        <div className="mx-auto w-full min-w-0 max-w-[1600px] px-4 py-5 sm:px-6">
+          <div className="min-w-0 max-w-full space-y-4">
 
-      {/* Toast notification */}
-      {toast && (
-        <div className="fixed top-6 right-6 z-[100] animate-slide-down">
-          <div className={`px-5 py-3.5 rounded-2xl shadow-2xl border text-sm font-semibold flex items-center gap-3 ${
-            toast.type === 'success'
-              ? 'bg-emerald-50 dark:bg-emerald-900/50 border-emerald-200 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300'
-              : 'bg-red-50 dark:bg-red-900/50 border-red-200 dark:border-red-700 text-red-700 dark:text-red-300'
-          }`}>
-            <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              {toast.type === 'success' ? (
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-              ) : (
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L4.082 16.5c-.77.833.192 2.5 1.732 2.5z" />
-              )}
-            </svg>
-            <span>{toast.message}</span>
-            <button onClick={() => setToast(null)} className="ml-3 opacity-50 hover:opacity-100 transition">
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Delete Owner Confirmation Modal */}
-      {deleteTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="absolute inset-0 bg-black/40" onClick={() => setDeleteTarget(null)} />
-          <div className="relative w-full max-w-md bg-white dark:bg-gray-900 rounded-2xl shadow-2xl border border-border/60 p-6" role="dialog" aria-modal="true" aria-label="Delete Transport Owner">
-            <div className="text-center">
-              <div className="w-14 h-14 rounded-full bg-red-500/10 flex items-center justify-center mx-auto mb-4">
-                <svg className="w-7 h-7 text-red-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L4.082 16.5c-.77.833.192 2.5 1.732 2.5z" />
-                </svg>
-              </div>
-              <h3 className="text-lg font-bold mb-2">Delete Transport Owner?</h3>
-              <div className="mb-4 rounded-xl border border-border/60 bg-card/40 px-4 py-3 text-left space-y-1.5">
-                <div className="flex justify-between text-sm">
-                  <span className="text-muted">Owner:</span>
-                  <span className="font-semibold">{deleteTarget.owner_name || deleteTarget.company_name}</span>
-                </div>
-                <div className="flex justify-between text-sm">
-                  <span className="text-muted">Code:</span>
-                  <span className="font-mono font-semibold text-amber-600 dark:text-amber-400">{deleteTarget.owner_code}</span>
-                </div>
-              </div>
-              <p className="text-sm text-muted mb-6">
-                This action permanently removes the transport owner and its related non-protected records. If the owner has protected dependencies (drivers, vehicles, bookings, financial records), deletion will be rejected.
-              </p>
-              {deleteOwnerError && (
-                <div className="mb-4 rounded-xl border border-red-200 bg-red-50 dark:bg-red-500/10 dark:border-red-500/20 px-4 py-2.5 text-sm text-red-700 dark:text-red-400">
-                  {deleteOwnerError}
-                </div>
-              )}
-              <div className="flex gap-3">
-                <button
-                  onClick={() => setDeleteTarget(null)}
-                  disabled={deletingOwner}
-                  className="flex-1 px-4 py-2.5 rounded-xl border border-border/60 text-sm font-semibold hover:bg-hover/60 transition disabled:opacity-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={handleDeleteOwner}
-                  disabled={deletingOwner}
-                  className="flex-1 px-4 py-2.5 rounded-xl bg-red-500 text-white text-sm font-semibold hover:bg-red-600 transition disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2"
-                >
-                  {deletingOwner && (
-                    <svg className="animate-spin h-4 w-4" viewBox="0 0 24 24" fill="none">
-                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                    </svg>
-                  )}
-                  {deletingOwner ? 'Deleting...' : 'Delete Owner'}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      <div className="space-y-5">
-        {/* Tabs */}
-        <div className="flex items-center gap-1 p-1 bg-[#15345B]/5 rounded-xl w-fit">
-          <button
-            onClick={() => setActiveTab('owners')}
-            className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all ${
-              activeTab === 'owners'
-                ? 'bg-white text-[#15345B] shadow-sm'
-                : 'text-[#15345B]/60 hover:text-[#15345B]'
-            }`}
-          >
-            Transport Owners
-          </button>
-          <button
-            onClick={() => setActiveTab('applications')}
-            className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all ${
-              activeTab === 'applications'
-                ? 'bg-white text-[#15345B] shadow-sm'
-                : 'text-[#15345B]/60 hover:text-[#15345B]'
-            }`}
-          >
-            Applications
-          </button>
-        </div>
-
-        {activeTab === 'owners' && (
-          <>
-            <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
-              <div>
-                <h1 className="bt-page-title">Transport Owners</h1>
-                <p className="text-sm text-muted mt-1">
-                  {pagination.total > 0 ? `${pagination.total} owner${pagination.total !== 1 ? 's' : ''} registered` : 'Manage all transport owners'}
-                </p>
-              </div>
-              <div className="flex gap-2">
-                <button
-                  onClick={() => navigate('/admin/settlements')}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-border/60 text-sm font-semibold hover:bg-hover/60 transition"
-                >
-                  Settlements
-                </button>
-                  <button
-                    onClick={() => navigate('/admin/drivers/register-resources', { state: { context: { sourcePage: 'owners', resourceType: 'owner' } } })}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-500 text-white text-sm font-semibold hover:bg-amber-600 transition shadow-sm shadow-amber-500/20"
-                >
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M18 9v3m0 0v3m0-3h3m-3 0h-3m-2-5a4 4 0 11-8 0 4 4 0 018 0zM3 20a6 6 0 0112 0v1H3v-1z" />
-                  </svg>
-                  Register Owner
-                </button>
-              </div>
-            </div>
-
-        {stats && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-            {kpis.map(k => (
-              <KpiCard
-                key={k.key}
-                title={k.title}
-                value={k.value}
-                sub={k.sub}
-                accent={k.accent}
-                loading={false}
-                onClick={k.onClick}
-                active={k.key === 'active' && statusFilter === 'active'}
-                ariaLabel={k.ariaLabel}
-              />
-            ))}
-          </div>
-        )}
-
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="relative flex-1 min-w-[200px] max-w-md">
-            <div className="absolute inset-y-0 left-3 flex items-center pointer-events-none">
-              <svg className="w-4 h-4 text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-              </svg>
-            </div>
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search by name, code, mobile, city..."
-              className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-border/60 bg-card/40 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/30"
+            <OwnerTopBar
+              activeTab={activeTab}
+              onTabChange={handleTabChange}
+              summary={summary}
+              applicationsCount={applicationsCount}
+              onRegister={handleOpenRegister}
+              onExport={handleExportCsv}
+              exporting={exporting}
             />
-          </div>
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className="px-3 py-2.5 rounded-xl border border-border/60 bg-card/40 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/30"
-          >
-            <option value="">All Status</option>
-            <option value="active">Active</option>
-            <option value="inactive">Inactive</option>
-            <option value="suspended">Suspended</option>
-          </select>
-        </div>
 
-        {error && !loading && (
-          <div className="rounded-2xl border border-red-500/30 bg-red-500/5 p-6 text-center">
-            <div className="text-red-500 font-semibold mb-2">Failed to load owners</div>
-            <div className="text-sm text-muted mb-4">{error}</div>
-            <button onClick={() => fetchOwners(1)} className="px-5 py-2 rounded-xl bg-amber-500 text-white text-sm font-semibold hover:bg-amber-600 transition">Retry</button>
-          </div>
-        )}
+            {activeTab === 'owners' ? (
+              <div className="min-w-0 space-y-4">
+                <OwnerTitleRow
+                  quickPairCount={Number(summary?.sameOwnerMatches ?? summary?.sameOwnerMatchesCount) || 0}
+                  onQuickPair={() => openQuickPair([])}
+                />
 
-        {loading && (
-          <div className="space-y-4">
-            <LoadingSkeleton className="h-12 w-full" />
-            {Array.from({ length: 5 }).map((_, i) => <LoadingSkeleton key={i} className="h-16 w-full" />)}
-          </div>
-        )}
+                {showInitialSkeleton ? (
+                  <div className="space-y-4">
+                    <FleetKpiCards items={[]} loading variant="owners" />
+                    <FleetReadinessBar loading variant="owners" />
+                    <div className="rounded-2xl border border-[#E2E8F0] bg-white p-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)] sm:p-4">
+                      <div className="flex flex-col gap-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <LoadingSkeleton className="h-9 w-full sm:max-w-[420px]" />
+                          {[0, 1, 2].map((i) => <LoadingSkeleton key={i} className="h-9 w-28 rounded-[10px]" />)}
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {[0, 1, 2, 3, 4, 5].map((i) => <LoadingSkeleton key={i} className="h-7 w-24 rounded-full" />)}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+                      {[0, 1, 2, 3, 4].map((i) => (
+                        <div key={i} className="flex items-center gap-3 border-b border-[#F1F5F9] px-4 py-3 last:border-b-0">
+                          <LoadingSkeleton className="h-8 w-8 shrink-0 rounded-lg" />
+                          <div className="min-w-0 flex-1">
+                            <LoadingSkeleton className="h-4 w-44 max-w-full" />
+                            <LoadingSkeleton className="mt-1.5 h-3 w-28" />
+                          </div>
+                          <LoadingSkeleton className="hidden h-3 w-24 sm:block" />
+                          <LoadingSkeleton className="h-6 w-16 rounded-full" />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    {error && summary ? (
+                      <ErrorBanner
+                        error={error}
+                        title="Vendor Owners refresh failed"
+                        onRetry={() => fetchOwners({ targetPage: page, silent: true })}
+                      />
+                    ) : null}
 
-        {!loading && !error && enhancedOwners.length === 0 && (
-          <EmptyState title="No transport owners found" subtitle="Register your first transport owner to get started." />
-        )}
+                    <FleetKpiCards
+                      items={kpiItems}
+                      loading={false}
+                      activeKey={activeKpiKey}
+                      onSelect={handleKpiSelect}
+                      variant="owners"
+                    />
+                    <FleetReadinessBar
+                      title="Owned Fleet Readiness"
+                      segments={segments}
+                      total={summary ? Number(summary.ownedVehicles ?? summary.ownedVehiclesCount) || 0 : 0}
+                      ownersCount={summary ? Number(summary.ownersWithVehicles ?? summary.total ?? summary.totalOwners) || 0 : 0}
+                      formulaOrder={['READY_TO_HIRE', 'ON_TRIP', 'NEEDS_DRIVER', 'DOC_ALERT', 'INACTIVE']}
+                      readyKey="READY_TO_HIRE"
+                      variant="owners"
+                    />
 
-        {!loading && !error && enhancedOwners.length > 0 && (
-          <PremiumTable columns={columns} rows={enhancedOwners.map(o => ({ ...o, id: o.owner_id }))} loading={false} />
-        )}
+                    <OwnerToolbar
+                      search={search}
+                      onSearchChange={(value) => { setSearch(value); setPage(1); }}
+                      statusFilter={statusFilter}
+                      onStatusChange={(value) => { setStatusFilter(value); setPage(1); }}
+                      cityFilter={cityFilter}
+                      onCityChange={(value) => { setCityFilter(value); setPage(1); }}
+                      cities={cities}
+                      sortValue={`${sortBy}:${sortOrder}`}
+                      onSortChange={handleSortChange}
+                      viewMode={viewMode}
+                      onViewModeChange={setViewMode}
+                      chip={chip}
+                      ownerGroup={ownerGroup}
+                      onChipClick={handleChipClick}
+                      onExpandAll={expandAll}
+                      onCollapseAll={collapseAll}
+                      hasOwners={owners.length > 0}
+                      allExpanded={allExpanded}
+                    />
 
-        {!loading && !error && pagination.pages > 1 && (
-          <div className="flex items-center justify-between pt-2">
-            <div className="text-sm text-muted">
-              Showing {(pagination.page - 1) * pagination.limit + 1}–{Math.min(pagination.page * pagination.limit, pagination.total)} of {pagination.total}
-            </div>
-            <div className="flex items-center gap-2">
-              <button onClick={() => fetchOwners(pagination.page - 1)} disabled={pagination.page <= 1}
-                className="px-3 py-2 rounded-xl border border-border/60 bg-card/40 text-sm font-medium hover:bg-hover/60 transition disabled:opacity-40">← Prev</button>
-              <span className="text-sm text-muted">Page {pagination.page} of {pagination.pages}</span>
-              <button onClick={() => fetchOwners(pagination.page + 1)} disabled={pagination.page >= pagination.pages}
-                className="px-3 py-2 rounded-xl border border-border/60 bg-card/40 text-sm font-medium hover:bg-hover/60 transition disabled:opacity-40">Next →</button>
-            </div>
-          </div>
-        )}
-      </>
-    )}
-      </div>
-
-      {/* Applications Tab Content */}
-      {activeTab === 'applications' && (
-        <div className="space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
-            <div>
-              <h1 className="bt-page-title">Partner Applications</h1>
-              <p className="text-sm text-muted mt-1">
-                {applicationsPagination.total > 0 ? `${applicationsPagination.total} application${applicationsPagination.total !== 1 ? 's' : ''} found` : 'Review partner applications'}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <select
-              value={appStatusFilter}
-              onChange={(e) => setAppStatusFilter(e.target.value)}
-              className="px-3 py-2.5 rounded-xl border border-border/60 bg-card/40 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/30"
-            >
-              <option value="all">All Status</option>
-              <option value="pending">Pending</option>
-              <option value="approved">Approved</option>
-              <option value="rejected">Rejected</option>
-            </select>
-            <select
-              value={appTypeFilter}
-              onChange={(e) => setAppTypeFilter(e.target.value)}
-              className="px-3 py-2.5 rounded-xl border border-border/60 bg-card/40 text-sm focus:outline-none focus:ring-2 focus:ring-amber-500/30"
-            >
-              <option value="all">All Types</option>
-              <option value="vehicle_owner">Vehicle Owner</option>
-              <option value="transport_owner">Transport Owner</option>
-            </select>
-          </div>
-
-          {applicationsError && !applicationsLoading && (
-            <div className="rounded-2xl border border-red-500/30 bg-red-500/5 p-6 text-center">
-              <div className="text-red-500 font-semibold mb-2">Failed to load applications</div>
-              <div className="text-sm text-muted mb-4">{applicationsError}</div>
-              <button onClick={() => fetchApplications(1)} className="px-5 py-2 rounded-xl bg-amber-500 text-white text-sm font-semibold hover:bg-amber-600 transition">Retry</button>
-            </div>
-          )}
-
-          {applicationsLoading && (
-            <div className="space-y-4">
-              <LoadingSkeleton className="h-12 w-full" />
-              {Array.from({ length: 5 }).map((_, i) => <LoadingSkeleton key={i} className="h-16 w-full" />)}
-            </div>
-          )}
-
-          {!applicationsLoading && !applicationsError && applications.length === 0 && (
-            <EmptyState title="No applications found" subtitle="Applications will appear here when users submit them." />
-          )}
-
-          {!applicationsLoading && !applicationsError && applications.length > 0 && (
-            <>
-              <div className="bg-white rounded-2xl border border-[#15345B]/8 shadow-sm overflow-hidden">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-[#15345B]/10">
-                      <th className="text-left px-6 py-4 font-semibold text-[#15345B]/70">Application</th>
-                      <th className="text-left px-6 py-4 font-semibold text-[#15345B]/70">Applicant</th>
-                      <th className="text-left px-6 py-4 font-semibold text-[#15345B]/70">Type</th>
-                      <th className="text-left px-6 py-4 font-semibold text-[#15345B]/70">City</th>
-                      <th className="text-left px-6 py-4 font-semibold text-[#15345B]/70">Status</th>
-                      <th className="text-left px-6 py-4 font-semibold text-[#15345B]/70">Date</th>
-                      <th className="text-right px-6 py-4 font-semibold text-[#15345B]/70">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {applications.map((app) => (
-                      <tr key={app.application_id} className="border-b border-[#15345B]/5 hover:bg-[#F4F7FB]/50 transition">
-                        <td className="px-6 py-4">
-                          <div className="font-mono text-xs font-bold text-amber-600">{app.application_code}</div>
-                        </td>
-                        <td className="px-6 py-4">
-                          <div className="font-semibold text-[#15345B]">{app.first_name} {app.last_name}</div>
-                          <div className="text-xs text-[#15345B]/50">{app.email}</div>
-                          <div className="text-xs text-[#15345B]/50">{app.phone}</div>
-                        </td>
-                        <td className="px-6 py-4">
-                          <span className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${
-                            app.partnership_type === 'vehicle_owner'
-                              ? 'bg-blue-100 text-blue-700'
-                              : 'bg-purple-100 text-purple-700'
-                          }`}>
-                            {app.partnership_type === 'vehicle_owner' ? 'Vehicle Owner' : 'Transport Owner'}
-                          </span>
-                        </td>
-                        <td className="px-6 py-4 text-[#15345B]/70">{app.city}</td>
-                        <td className="px-6 py-4">
-                          <span className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${
-                            app.status === 'pending' ? 'bg-amber-100 text-amber-700' :
-                            app.status === 'approved' ? 'bg-green-100 text-green-700' :
-                            'bg-red-100 text-red-700'
-                          }`}>
-                            {app.status.charAt(0).toUpperCase() + app.status.slice(1)}
-                          </span>
-                        </td>
-                        <td className="px-6 py-4 text-[#15345B]/50 text-xs">
-                          {new Date(app.created_at).toLocaleDateString('en-IN')}
-                        </td>
-                        <td className="px-6 py-4 text-right">
-                          {app.status === 'pending' && (
-                            <div className="flex items-center justify-end gap-2">
+                    <section className="min-w-0 max-w-full overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+                      {showInitialError ? (
+                        <div className="px-4 py-8 sm:px-6" role="alert">
+                          <div className="mx-auto flex max-w-xl items-start gap-3">
+                            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-[#B91C1C]" />
+                            <div className="min-w-0">
+                              <p className="text-[13px] font-bold text-[#991B1B]">Failed to load vendor owners</p>
+                              <p className="mt-1 break-words text-[12px] leading-relaxed text-[#B91C1C]">
+                                {error?.message}
+                              </p>
+                              <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] text-[#B91C1C]/85">
+                                {error?.status ? <span>HTTP {error.status}</span> : null}
+                                {error?.code ? <span>Code: {error.code}</span> : null}
+                                {error?.requestId ? <span className="font-mono">Request ID: {error.requestId}</span> : null}
+                              </div>
                               <button
-                                onClick={() => { setReviewTarget(app); setReviewAction('approve'); setReviewNotes(''); }}
-                                className="px-3 py-1.5 rounded-lg bg-green-500 text-white text-xs font-semibold hover:bg-green-600 transition"
+                                type="button"
+                                onClick={() => fetchOwners({ targetPage: page, silent: false })}
+                                className="mt-3 inline-flex h-9 items-center gap-1.5 rounded-[10px] bg-[#0B1E3B] px-3.5 text-[12px] font-bold text-white hover:bg-[#14325B]"
                               >
-                                Approve
-                              </button>
-                              <button
-                                onClick={() => { setReviewTarget(app); setReviewAction('reject'); setReviewNotes(''); }}
-                                className="px-3 py-1.5 rounded-lg bg-red-500 text-white text-xs font-semibold hover:bg-red-600 transition"
-                              >
-                                Reject
+                                <RefreshCw className="h-3.5 w-3.5" /> Retry
                               </button>
                             </div>
-                          )}
-                          {app.status !== 'pending' && (
-                            <span className="text-xs text-[#15345B]/40">—</span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                          </div>
+                        </div>
+                      ) : loading && owners.length === 0 && summary ? (
+                        <div>
+                          {[0, 1, 2, 3, 4].map((i) => (
+                            <div key={i} className="flex items-center gap-3 border-b border-[#F1F5F9] px-4 py-3 last:border-b-0">
+                              <LoadingSkeleton className="h-8 w-8 shrink-0 rounded-lg" />
+                              <div className="min-w-0 flex-1">
+                                <LoadingSkeleton className="h-4 w-44 max-w-full" />
+                                <LoadingSkeleton className="mt-1.5 h-3 w-28" />
+                              </div>
+                              <LoadingSkeleton className="hidden h-3 w-24 sm:block" />
+                              <LoadingSkeleton className="h-6 w-16 rounded-full" />
+                            </div>
+                          ))}
+                        </div>
+                      ) : owners.length === 0 ? (
+                        <div className="px-4 py-10 text-center">
+                          <Building2 className="mx-auto h-6 w-6 text-[#94A3B8]" />
+                          <p className="mt-2 text-[13px] font-semibold text-[#334155]">No vendor owners found</p>
+                          <p className="mx-auto mt-1 max-w-md text-[11.5px] leading-relaxed text-[#64748B]">
+                            {hasFilters
+                              ? 'No vendor owners match the current search/status/city/category filters. Clear the filters to see all records.'
+                              : 'No vendor owners are registered yet. Register a Fleet Owner or Driver-Owner to get started.'}
+                          </p>
+                          <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                            {hasFilters ? (
+                              <button
+                                type="button"
+                                onClick={handleResetFilters}
+                                className="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-[#CBD5E1] bg-white px-3.5 text-[12px] font-semibold text-[#334155] hover:bg-[#F8FAFC]"
+                              >
+                                <X className="h-3.5 w-3.5" /> Clear filters
+                              </button>
+                            ) : null}
+                            <button
+                              type="button"
+                              onClick={handleOpenRegister}
+                              className="inline-flex h-9 items-center gap-1.5 rounded-[10px] bg-[#F59E0B] px-3.5 text-[12px] font-bold text-[#0B1E3B] hover:bg-[#D97706] hover:text-white"
+                            >
+                              Register Vendor Owner
+                            </button>
+                          </div>
+                        </div>
+                      ) : viewMode === 'cards' ? (
+                        <OwnerCardsView
+                          owners={owners}
+                          summary={summary}
+                          onToggle={toggleExpanded}
+                          onOpenDrawer={openDrawer}
+                          onAddVehicle={handleAddVehicle}
+                          onQuickPair={handleQuickPairOwner}
+                          onPairSelf={handlePairSelfOwner}
+                          onCopyMobile={handleCopyMobile}
+                        />
+                      ) : (
+                        <OwnerMasterTable
+                          owners={owners}
+                          expanded={expanded}
+                          summary={summary}
+                          loading={loading}
+                          onToggle={toggleExpanded}
+                          onOpenDrawer={openDrawer}
+                          onAddVehicle={handleAddVehicle}
+                          onQuickPair={handleQuickPairOwner}
+                          onPairSelf={handlePairSelfOwner}
+                          onCopyMobile={handleCopyMobile}
+                          onInspectVehicle={(vehicle) => setInspectVehicleId(vehicle.vehicle_id)}
+                          onPairVehicle={handlePairVehicle}
+                          onPairSelfVehicle={handlePairSelfVehicle}
+                          onHireVehicle={handleHireVehicle}
+                          onRenewDoc={handleRenewDoc}
+                        />
+                      )}
 
-              {applicationsPagination.pages > 1 && (
-                <div className="flex items-center justify-between pt-2">
-                  <div className="text-sm text-muted">
-                    Showing {(applicationsPagination.page - 1) * applicationsPagination.limit + 1}–{Math.min(applicationsPagination.page * applicationsPagination.limit, applicationsPagination.total)} of {applicationsPagination.total}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button onClick={() => fetchApplications(applicationsPagination.page - 1)} disabled={applicationsPagination.page <= 1}
-                      className="px-3 py-2 rounded-xl border border-border/60 bg-card/40 text-sm font-medium hover:bg-hover/60 transition disabled:opacity-40">← Prev</button>
-                    <span className="text-sm text-muted">Page {applicationsPagination.page} of {applicationsPagination.pages}</span>
-                    <button onClick={() => fetchApplications(applicationsPagination.page + 1)} disabled={applicationsPagination.page >= applicationsPagination.pages}
-                      className="px-3 py-2 rounded-xl border border-border/60 bg-card/40 text-sm font-medium hover:bg-hover/60 transition disabled:opacity-40">Next →</button>
-                  </div>
-                </div>
-              )}
-            </>
-          )}
+                      {owners.length > 0 ? (
+                        <div className="flex flex-col gap-2 border-t border-[#E2E8F0] px-3 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-4">
+                          <span className="text-[11.5px] text-[#64748B] tabular-nums">
+                            Showing {rangeStart}–{rangeEnd} of {total.toLocaleString('en-IN')} vendor owner{total === 1 ? '' : 's'}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setPage((p) => Math.max(1, p - 1))}
+                              disabled={page <= 1 || loading}
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 text-[11.5px] font-semibold text-[#334155] hover:bg-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                              <ChevronLeft className="h-3.5 w-3.5" /> Previous
+                            </button>
+                            <span className="px-1 text-[11.5px] font-medium tabular-nums text-[#475569]">
+                              Page {page} of {pages}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setPage((p) => Math.min(pages, p + 1))}
+                              disabled={page >= pages || loading}
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 text-[11.5px] font-semibold text-[#334155] hover:bg-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                              Next <ChevronRight className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
+                    </section>
+                  </>
+                )}
+              </div>
+            ) : null}
+
+            {activeTab === 'applications' ? (
+              <OwnerApplicationsTab
+                onToast={showToast}
+                onDataChanged={refreshAfterWrite}
+                onCount={handleApplicationsCount}
+              />
+            ) : null}
+
+            {activeTab === 'settlements' ? (
+              <OwnerSettlementsTab
+                refreshToken={settlementsRefreshKey}
+                onRecordPayment={(vendorRow) => setPaymentTarget(vendorRow)}
+                onCount={handleSettlementsCount}
+                focusToken={settlementsFocus.token}
+                focusSearch={settlementsFocus.search}
+              />
+            ) : null}
+          </div>
         </div>
-      )}
+      </div>
 
-      {/* Review Modal */}
-      {reviewTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="absolute inset-0 bg-black/40" onClick={() => { setReviewTarget(null); setReviewAction(null); setReviewNotes(''); }} />
-          <div className="relative w-full max-w-md bg-white dark:bg-gray-900 rounded-2xl shadow-2xl border border-border/60 p-6" role="dialog" aria-modal="true">
-            <div className="text-center">
-              <div className={`w-14 h-14 rounded-full flex items-center justify-center mx-auto mb-4 ${
-                reviewAction === 'approve' ? 'bg-green-500/10' : 'bg-red-500/10'
-              }`}>
-                <svg className={`w-7 h-7 ${reviewAction === 'approve' ? 'text-green-500' : 'text-red-500'}`} fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  {reviewAction === 'approve' ? (
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                  ) : (
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                  )}
-                </svg>
+      {/* Modals & Drawers */}
+      <VehicleOwnerRegisterModal
+        isOpen={registerOpen || Boolean(editingOwner)}
+        owner={editingOwner || undefined}
+        onClose={() => { setRegisterOpen(false); setEditingOwner(null); }}
+        onSuccess={() => { refreshAfterWrite(); }}
+      />
+
+      <VehicleRegisterModal
+        isOpen={addVehicle.open}
+        owner={addVehicle.owner}
+        ownerId={addVehicle.owner?.owner_id}
+        onClose={() => setAddVehicle({ open: false, owner: null })}
+        onSuccess={() => {
+          showToast('Vehicle added to vendor owner.', 'success');
+          refreshAfterWrite();
+        }}
+      />
+
+      <VehicleDocumentRenewModal
+        isOpen={Boolean(renewVehicle)}
+        vehicle={renewVehicle}
+        onClose={() => setRenewVehicle(null)}
+        onSuccess={(_data, message) => {
+          showToast(message || 'Vehicle documents updated.', 'success');
+          refreshAfterWrite();
+        }}
+      />
+
+      <QuickPairModal
+        isOpen={quickPair.open}
+        onClose={() => setQuickPair((prev) => ({ ...prev, open: false }))}
+        mode="vehicles"
+        focusIds={quickPair.focusIds}
+        seedVehicles={allVehicles}
+        onCompleted={() => refreshAfterWrite()}
+      />
+
+      <VehicleDetailDrawer
+        isOpen={Boolean(inspectVehicleId)}
+        vehicleId={inspectVehicleId}
+        onClose={() => setInspectVehicleId(null)}
+        onChanged={() => refreshAfterWrite()}
+      />
+
+      <TripPickerForHireModal
+        isOpen={tripPicker.open}
+        onClose={() => setTripPicker((prev) => ({ ...prev, open: false }))}
+        vehicleId={tripPicker.vehicleId}
+        driverId={tripPicker.driverId}
+        vehicleLabel={tripPicker.vehicleLabel}
+        driverLabel={tripPicker.driverLabel}
+      />
+
+      <VendorOwnerDrawer
+        isOpen={Boolean(drawerOwnerId)}
+        owner={drawerOwner}
+        dataVersion={drawerVersion}
+        onClose={closeDrawer}
+        onEdit={(owner) => {
+          closeDrawer();
+          setRegisterOpen(false);
+          setEditingOwner(owner);
+        }}
+        onRefresh={refreshAfterWrite}
+        onInspectVehicle={(vehicle) => setInspectVehicleId(vehicle.vehicle_id)}
+        onPairVehicle={handlePairVehicle}
+        onPairSelfVehicle={handlePairSelfVehicle}
+        onHireVehicle={handleHireVehicle}
+        onRecordPayment={(owner) => setPaymentTarget(owner)}
+        onRenewDoc={handleRenewDoc}
+        onToggleStatus={handleRequestToggleStatus}
+        onDelete={handleRequestDelete}
+        toggling={Boolean(drawerOwner && togglingId === drawerOwner.owner_id)}
+      />
+
+      <VendorPaymentModal
+        isOpen={Boolean(paymentTarget)}
+        vendor={paymentTarget}
+        onClose={() => setPaymentTarget(null)}
+        onSuccess={handlePaymentSuccess}
+      />
+
+      {/* Deactivate confirmation modal */}
+      {deactivateTarget ? (
+        <div className="fixed inset-0 z-[98] flex items-center justify-center p-4" role="presentation">
+          <button
+            type="button"
+            aria-label="Close deactivate dialog"
+            className="absolute inset-0 h-full w-full cursor-default bg-[#0F172A]/45"
+            onClick={() => { if (togglingId == null) { setDeactivateTarget(null); setDeactivateError(null); } }}
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="deactivate-vendor-owner-title"
+            className="relative w-full min-w-0 max-w-md rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-2xl sm:p-6"
+          >
+            <div className="flex items-start gap-3">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FFFBEB] text-[#B45309]">
+                <Power className="h-5 w-5" />
+              </span>
+              <div className="min-w-0">
+                <h3 id="deactivate-vendor-owner-title" className="text-[16px] font-bold text-[#0F172A]">
+                  Deactivate Vendor Owner?
+                </h3>
+                <p className="mt-0.5 break-words text-[12px] text-[#64748B]">
+                  {deactivateTarget.owner_name || deactivateTarget.company_name || 'Unnamed vendor owner'}
+                  {deactivateTarget.owner_code ? ` · ${deactivateTarget.owner_code}` : ''}
+                </p>
               </div>
-              <h3 className="text-lg font-bold mb-2">
-                {reviewAction === 'approve' ? 'Approve Application' : 'Reject Application'}
-              </h3>
-              <div className="mb-4 rounded-xl border border-border/60 bg-card/40 px-4 py-3 text-left space-y-1.5">
-                <div className="flex justify-between text-sm">
-                  <span className="text-muted">Applicant:</span>
-                  <span className="font-semibold">{reviewTarget.first_name} {reviewTarget.last_name}</span>
+            </div>
+            <p className="mt-3 text-[12px] leading-relaxed text-[#475569]">
+              Deactivating marks this vendor owner as inactive and flags KYC as missing. Existing vehicles, drivers, bookings and ledger history are preserved, and the owner can be reactivated at any time.
+            </p>
+            {deactivateError ? (
+              <div className="mt-3 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-3" role="alert">
+                <p className="break-words text-[12px] font-semibold leading-snug text-[#991B1B]">{deactivateError.message}</p>
+                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] text-[#B91C1C]/85">
+                  {deactivateError.status ? <span>HTTP {deactivateError.status}</span> : null}
+                  {deactivateError.code ? <span>Code: {deactivateError.code}</span> : null}
+                  {deactivateError.requestId ? <span className="font-mono">Request ID: {deactivateError.requestId}</span> : null}
                 </div>
-                <div className="flex justify-between text-sm">
-                  <span className="text-muted">Code:</span>
-                  <span className="font-mono font-semibold text-amber-600">{reviewTarget.application_code}</span>
-                </div>
-                <div className="flex justify-between text-sm">
-                  <span className="text-muted">Type:</span>
-                  <span className="font-semibold">{reviewTarget.partnership_type === 'vehicle_owner' ? 'Vehicle Owner' : 'Transport Owner'}</span>
-                </div>
               </div>
-              <div className="mb-4">
-                <label className="block text-sm font-semibold text-[#15345B] mb-1.5 text-left">
-                  {reviewAction === 'approve' ? 'Admin Notes (optional)' : 'Rejection Reason *'}
-                </label>
-                <textarea
-                  value={reviewNotes}
-                  onChange={(e) => setReviewNotes(e.target.value)}
-                  rows={3}
-                  required={reviewAction === 'reject'}
-                  className="w-full px-4 py-2.5 rounded-xl border border-[#15345B]/15 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#F5A000]/30 focus:border-[#F5A000]"
-                  placeholder={reviewAction === 'approve' ? 'Optional notes for the applicant...' : 'Please provide a reason for rejection...'}
-                />
-              </div>
-              <div className="flex gap-3">
-                <button
-                  onClick={() => { setReviewTarget(null); setReviewAction(null); setReviewNotes(''); }}
-                  disabled={reviewing}
-                  className="flex-1 px-4 py-2.5 rounded-xl border border-border/60 text-sm font-semibold hover:bg-hover/60 transition disabled:opacity-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={handleApprove}
-                  disabled={reviewing || (reviewAction === 'reject' && !reviewNotes.trim())}
-                  className={`flex-1 px-4 py-2.5 rounded-xl text-white text-sm font-semibold transition disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2 ${
-                    reviewAction === 'approve' ? 'bg-green-500 hover:bg-green-600' : 'bg-red-500 hover:bg-red-600'
-                  }`}
-                >
-                  {reviewing && (
-                    <svg className="animate-spin h-4 w-4" viewBox="0 0 24 24" fill="none">
-                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                    </svg>
-                  )}
-                  {reviewing ? 'Processing...' : (reviewAction === 'approve' ? 'Approve' : 'Reject')}
-                </button>
-              </div>
+            ) : null}
+            <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                onClick={() => { setDeactivateTarget(null); setDeactivateError(null); }}
+                disabled={togglingId != null}
+                className="inline-flex h-10 items-center justify-center rounded-[10px] border border-[#CBD5E1] bg-white px-4 text-[12.5px] font-semibold text-[#334155] hover:bg-[#F8FAFC] disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeactivate}
+                disabled={togglingId != null}
+                className="inline-flex h-10 items-center justify-center gap-2 rounded-[10px] bg-[#D97706] px-5 text-[12.5px] font-bold text-white hover:bg-[#B45309] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {togglingId != null ? <Loader2 className="h-4 w-4 animate-spin" /> : <Power className="h-4 w-4" />}
+                {togglingId != null ? 'Deactivating…' : 'Deactivate Vendor Owner'}
+              </button>
             </div>
           </div>
         </div>
-      )}
+      ) : null}
+
+      {/* Delete confirmation modal */}
+      {deleteTarget ? (
+        <div className="fixed inset-0 z-[98] flex items-center justify-center p-4" role="presentation">
+          <button
+            type="button"
+            aria-label="Close delete dialog"
+            className="absolute inset-0 h-full w-full cursor-default bg-[#0F172A]/45"
+            onClick={() => { if (!deleting) { setDeleteTarget(null); setDeleteError(null); } }}
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-vendor-owner-title"
+            className="relative w-full min-w-0 max-w-md rounded-2xl border border-[#E2E8F0] bg-white p-5 shadow-2xl sm:p-6"
+          >
+            <div className="flex items-start gap-3">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FEF2F2] text-[#B91C1C]">
+                <Trash2 className="h-5 w-5" />
+              </span>
+              <div className="min-w-0">
+                <h3 id="delete-vendor-owner-title" className="text-[16px] font-bold text-[#0F172A]">
+                  Delete Vendor Owner?
+                </h3>
+                <p className="mt-0.5 break-words text-[12px] text-[#64748B]">
+                  {deleteTarget.owner_name || deleteTarget.company_name || 'Unnamed vendor owner'}
+                  {deleteTarget.owner_code ? ` · ${deleteTarget.owner_code}` : ''}
+                </p>
+              </div>
+            </div>
+
+            <p className="mt-3 text-[12px] leading-relaxed text-[#475569]">
+              This removes the vendor owner and its non-protected records. If vehicles, drivers, bookings, applications, active trips or financial records depend on it, the backend rejects the delete and lists the dependencies.
+            </p>
+
+            {deleteError ? (
+              <div className="mt-3 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-3" role="alert">
+                <p className="break-words text-[12px] font-semibold leading-snug text-[#991B1B]">{deleteError.message}</p>
+                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] text-[#B91C1C]/85">
+                  {deleteError.status ? <span>HTTP {deleteError.status}</span> : null}
+                  {deleteError.code ? <span>Code: {deleteError.code}</span> : null}
+                  {deleteError.requestId ? <span className="font-mono">Request ID: {deleteError.requestId}</span> : null}
+                </div>
+              </div>
+            ) : null}
+
+            <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                onClick={() => { setDeleteTarget(null); setDeleteError(null); }}
+                disabled={deleting}
+                className="inline-flex h-10 items-center justify-center rounded-[10px] border border-[#CBD5E1] bg-white px-4 text-[12.5px] font-semibold text-[#334155] hover:bg-[#F8FAFC] disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteOwner}
+                disabled={deleting}
+                className="inline-flex h-10 items-center justify-center gap-2 rounded-[10px] bg-[#DC2626] px-5 text-[12.5px] font-bold text-white hover:bg-[#B91C1C] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {deleting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+                {deleting ? 'Deleting…' : 'Delete Vendor Owner'}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {toast ? (
+        <div
+          role="status"
+          className={`fixed bottom-4 right-4 z-[130] max-w-[92vw] rounded-xl border px-3.5 py-2.5 text-[12px] font-semibold shadow-lg ${
+            toast.type === 'error'
+              ? 'border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]'
+              : 'border-[#A7F3D0] bg-[#ECFDF5] text-[#065F46]'
+          }`}
+        >
+          {toast.message}
+        </div>
+      ) : null}
     </AdminShell>
   );
 }

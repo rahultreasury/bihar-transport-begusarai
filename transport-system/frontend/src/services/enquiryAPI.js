@@ -275,18 +275,32 @@ export const enquiryAPI = {
     }),
 };
 
+// Shared in-flight stats request: React StrictMode remounts and multiple
+// consumers (shell badge + page) join the same promise instead of firing
+// duplicate HTTP requests.
+let statsInFlight = null;
+
 export const adminEnquiryAPI = {
   /** List + search + filter + paginate. */
-  list: (params = {}) => api.get('/admin/enquiries', { params }),
+  list: (params = {}, config = {}) => api.get('/admin/enquiries', { ...config, params }),
 
   /** Filter chip counts. */
-  getStats: () => api.get('/admin/enquiries/stats'),
+  getStats: (config = {}) => {
+    if (!statsInFlight) {
+      statsInFlight = api
+        .get('/admin/enquiries/stats', config)
+        .finally(() => {
+          statsInFlight = null;
+        });
+    }
+    return statsInFlight;
+  },
 
   /** Assignable vehicles / drivers / partners / owners. */
   getOptions: () => api.get('/admin/enquiries/options'),
 
   /** Full workspace payload + audit history. */
-  get: (id) => api.get(`/admin/enquiries/${enc(id)}`),
+  get: (id, config = {}) => api.get(`/admin/enquiries/${enc(id)}`, config),
 
   /** Review state / internal note. */
   update: (id, payload) => api.patch(`/admin/enquiries/${enc(id)}`, payload),
@@ -310,7 +324,7 @@ export const adminEnquiryAPI = {
   // These use the /api/admin/enquiries prefix, matching the working Enquiry
   // Details page (GET /api/admin/enquiries/${id}). The backend registers the
   // same routes under both prefixes so legacy callers keep working.
-  getQuotation: (id) => api.get(`/admin/enquiries/${enc(id)}/quotation`),
+  getQuotation: (id, config = {}) => api.get(`/admin/enquiries/${enc(id)}/quotation`, config),
   saveQuotation: (id, payload) => api.post(`/admin/enquiries/${enc(id)}/quotation`, payload),
   /**
    * Admin-created enquiry only: save the rate and create the Booking in ONE

@@ -261,6 +261,7 @@ describe('dtos/EnquiryDTO hardening', () => {
         'reference_code',
         'requested_vehicle_name',
         'status',
+        'trip_id',
         'updated_at',
         'weight',
         'weight_unit',
@@ -296,8 +297,17 @@ describe('dtos/EnquiryDTO hardening', () => {
     assert.equal(row.final_quoted_price, null);
     assert.equal(row.assigned_driver_name, null);
     assert.equal(row.booking_number, null);
+    assert.equal(row.trip_id, null);
     assert.equal(row.updated_at, null);
     assert.deepEqual(row.created_at, new Date('2026-05-01T00:00:00.000Z'));
+  });
+
+  test('toAdminEnquiryRow exposes only a positive integer trip_id additively', () => {
+    assert.equal(toAdminEnquiryRow({ trip_id: 42 }).trip_id, 42);
+    assert.equal(toAdminEnquiryRow({ trip_id: '42' }).trip_id, 42);
+    for (const bad of [0, -1, '0', ':tripId', 'abc', null, undefined, 1.5]) {
+      assert.equal(toAdminEnquiryRow({ trip_id: bad }).trip_id, null, String(bad));
+    }
   });
 
   test('onlyKnownRelations drops unknown relations and keeps known ones', () => {
@@ -373,10 +383,11 @@ describe('EnquiryService.listForAdmin hardening', () => {
     assert.deepEqual(args.orderBy, [{ created_at: 'desc' }, { enquiry_id: 'desc' }]);
     assert.equal(args.skip, 0);
     assert.equal(args.take, 25);
-    assert.ok(args.include.assignedDriver.select.driver_name);
-    assert.ok(args.include.assignedVehicle.select.vehicle_number);
-    assert.ok(args.include.booking.select.booking_number);
-    assert.equal('quotation' in args.include, false);
+    assert.ok(args.select.assignedDriver.select.driver_name);
+    assert.ok(args.select.booking.select.booking_number);
+    assert.equal('assignedVehicle' in args.select, false);
+    assert.equal('include' in args, false);
+    assert.equal('quotation' in args.select, false);
     assert.deepEqual(calls.count[0].where, {});
     assert.equal(result.total, 38);
     assert.equal(result.page, 1);
@@ -385,6 +396,48 @@ describe('EnquiryService.listForAdmin hardening', () => {
     assert.equal(result.rows.length, 1);
     assert.equal(result.rows[0].reference_code, 'BTB-2026-0001');
     assert.equal(result.rows[0].quantity, 5);
+  });
+
+  test('listForAdmin adds the earliest canonical trip_id in one batched Trip read', async () => {
+    const rows = [
+      sampleRow({ enquiry_id: 11, booking_id: null }),
+      sampleRow({ enquiry_id: 12, booking_id: 55 }),
+      sampleRow({ enquiry_id: 13, booking_id: null }),
+    ];
+    const tripCalls = [];
+    const prisma = {
+      enquiry: {
+        findMany: async () => rows,
+        count: async () => rows.length,
+      },
+      trip: {
+        findMany: async (args) => {
+          tripCalls.push(args);
+          return [
+            { trip_id: 98, enquiry_id: 11, booking_id: null },
+            { trip_id: 99, enquiry_id: 11, booking_id: null },
+            { trip_id: 100, enquiry_id: null, booking_id: 55 },
+          ];
+        },
+      },
+    };
+    const svc = Object.create(EnquiryService.EnquiryService.prototype);
+    svc.prisma = prisma;
+
+    const result = await svc.listForAdmin({});
+
+    assert.equal(tripCalls.length, 1, 'one batched Trip query per page');
+    assert.deepEqual(tripCalls[0].orderBy, { trip_id: 'asc' });
+    assert.deepEqual(tripCalls[0].where.OR, [
+      { enquiry_id: { in: [11, 12, 13] } },
+      { booking_id: { in: [55] } },
+    ]);
+    assert.equal(result.rows[0].trip_id, 98, 'earliest Trip for the enquiry wins');
+    assert.equal(result.rows[1].trip_id, 100, 'booking_id finds the Trip when enquiry_id is not set');
+    assert.equal(result.rows[2].trip_id, null, 'no Trip stays null');
+    // Existing identifiers are untouched.
+    assert.equal(result.rows[1].reference_code, 'BTB-2026-0001');
+    assert.equal(result.rows[1].booking_number, null);
   });
 
   test('strict pagination parsing ignores arrays, floats, scientific notation, negatives and overflow', async () => {
@@ -512,6 +565,29 @@ describe('EnquiryService.listForAdmin hardening', () => {
       },
     };
     await assert.rejects(() => svc.listForAdmin(), (err) => err === failure);
+  });
+
+  test('loadForAdmin attaches trip_id by enquiry_id or booking_id without changing the row', async () => {
+    const enquiry = { enquiry_id: 7, booking_id: 55, reference_code: 'BTB-0007' };
+    const svc = Object.create(EnquiryService.EnquiryService.prototype);
+    svc.prisma = {
+      enquiry: {
+        findUnique: async () => enquiry,
+      },
+      trip: {
+        findMany: async ({ where }) => {
+          assert.deepEqual(where.OR, [
+            { enquiry_id: { in: [7] } },
+            { booking_id: { in: [55] } },
+          ]);
+          return [{ trip_id: 301, enquiry_id: 7, booking_id: 55 }];
+        },
+      },
+    };
+    const loaded = await svc.loadForAdmin(7);
+    assert.equal(loaded.trip_id, 301);
+    assert.equal(loaded.enquiry_id, 7);
+    assert.equal(loaded.reference_code, 'BTB-0007');
   });
 
   test('_mapStatusFilter maps known chips and yields empty array for unknown', () => {

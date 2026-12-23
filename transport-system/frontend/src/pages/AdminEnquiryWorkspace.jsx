@@ -49,7 +49,7 @@
  *   is on screen afterwards is the persisted truth, never a local guess.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   AlertCircle,
@@ -89,7 +89,7 @@ import EnquiryLifecycleRail from '../components/admin-premium/enquiries/EnquiryL
 import EnquiryRouteStrip from '../components/admin-premium/enquiries/EnquiryRouteStrip';
 import EnquiryActivityFeed from '../components/admin-premium/enquiries/EnquiryActivityFeed';
 import VehicleHireStatusCard from '../components/admin-premium/enquiries/VehicleHireStatusCard';
-import { describeHireAssignment } from '../components/admin-premium/enquiries/hireHandoff';
+import { buildTripPath, describeHireAssignment } from '../components/admin-premium/enquiries/hireHandoff';
 import { vehicleHireAPI } from '../services/vehicleHireAPI';
 
 /* ── Status sets, mirroring backend/utils/EnquiryStateMachine.js ─────────── */
@@ -202,6 +202,9 @@ function WorkspaceSkeleton() {
 export default function AdminEnquiryWorkspace() {
   const { id } = useParams();
 
+  const mountedRef = useRef(false);
+  const loadAbortControllerRef = useRef(null);
+
   const [enquiry, setEnquiry] = useState(null);
   // The single short id is the enquiry_number and mirrors reference_code; it is
   // the same value the list and the customer page display, so the operator URL
@@ -223,33 +226,70 @@ export default function AdminEnquiryWorkspace() {
   const [message, setMessage] = useState(null);
   const [actionError, setActionError] = useState(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async ({ signal } = {}) => {
     if (!id) return;
+    // Abort any older load so a StrictMode remount or rapid refresh cannot
+    // leave a second in-flight response racing the latest one.
+    if (loadAbortControllerRef.current) {
+      loadAbortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    loadAbortControllerRef.current = controller;
+    // Link an external (e.g. realtime hook) abort signal to our controller so
+    // teardown cancels the actual network requests, not just the state write.
+    const onExternalAbort = () => controller.abort();
+    if (signal) {
+      if (signal.aborted) controller.abort();
+      else signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
     try {
       // The reservation is read alongside the enquiry so the page can show the
       // vehicle and driver with the quote and gate sending on them. A failure
       // there must not fail the enquiry read, so it is settled separately.
       const [{ data }, assignmentRes] = await Promise.all([
-        adminEnquiryAPI.get(id),
+        adminEnquiryAPI.get(id, { signal: controller.signal }),
         vehicleHireAPI
-          .getAssignmentByBooking({ enquiry_id: id })
+          .getAssignmentByBooking({ enquiry_id: id }, { signal: controller.signal })
           .catch(() => null),
       ]);
+      if (controller.signal.aborted || mountedRef.current === false) return;
       const e = data?.data || null;
       setEnquiry(e);
       setAssignment(assignmentRes?.data?.data || null);
       setError(null);
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        err?.name === 'AbortError' ||
+        err?.name === 'CanceledError' ||
+        err?.code === 'ERR_CANCELED'
+      ) {
+        return;
+      }
       setError(err?.response?.data?.message || 'Failed to load this enquiry');
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (signal) signal.removeEventListener('abort', onExternalAbort);
+      if (loadAbortControllerRef.current === controller) {
+        loadAbortControllerRef.current = null;
+        if (mountedRef.current !== false) {
+          setLoading(false);
+          setRefreshing(false);
+        }
+      }
     }
   }, [id]);
 
   useEffect(() => {
+    mountedRef.current = true;
     setLoading(true);
     load();
+    return () => {
+      mountedRef.current = false;
+      if (loadAbortControllerRef.current) {
+        loadAbortControllerRef.current.abort();
+        loadAbortControllerRef.current = null;
+      }
+    };
   }, [load]);
 
   // A customer accepting or cancelling while this screen is open updates it
@@ -580,7 +620,7 @@ export default function AdminEnquiryWorkspace() {
                   pickup={enquiry.route?.pickup_location || enquiry.schedule?.pickup_location || null}
                   drop={enquiry.route?.drop_location || enquiry.schedule?.drop_location || null}
                   customerOfferUrl={`/booking/enquiry/${enquiry.reference_code || enquiry.enquiry_number}`}
-                  tripUrl={assignment?.trip_id ? `/admin/trips/${assignment.trip_id}` : null}
+                  tripUrl={buildTripPath(assignment?.trip_id)}
                   assignment={assignment}
                 />
               </Panel>

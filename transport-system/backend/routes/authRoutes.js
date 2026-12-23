@@ -2,7 +2,14 @@ const express = require('express');
 const router = express.Router();
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
-const { generateToken, protect, isDatabaseConnectionError, withDbRetry } = require('../middleware/auth');
+const {
+  generateToken,
+  protect,
+  isDatabaseConnectionError,
+  withDbRetry,
+  primeAdminAuthCache,
+  invalidateAdminAuthCache,
+} = require('../middleware/auth');
 const { body, validationResult } = require('express-validator');
 const { prisma } = require('../config/prisma');
 const { sendPasswordResetEmail } = require('../services/emailService');
@@ -790,12 +797,23 @@ router.post('/admin-login', [
 
     // Check if admin is active
     if (!admin.is_active) {
+      // Drop any cached identity so a deactivated admin cannot stay warm.
+      invalidateAdminAuthCache(admin.admin_id);
       console.log(`AUTH_ADMIN_LOGIN duration=${Date.now() - loginStart}ms dbLookup=${dbLookupMs}ms passwordVerify=${passwordVerifyMs}ms result=deactivated`);
       return res.status(401).json({
         success: false,
         message: 'Account is deactivated'
       });
     }
+
+    // Login just verified fresh admin fields — prime the short-TTL auth cache
+    // so the first page load's parallel requests reuse this identity.
+    primeAdminAuthCache({
+      admin_id: admin.admin_id,
+      full_name: admin.full_name,
+      email: admin.email,
+      role: admin.role,
+    });
 
     const tokenGenStart = Date.now();
     const token = generateToken(admin.admin_id, 'admin');

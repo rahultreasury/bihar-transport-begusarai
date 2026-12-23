@@ -52,6 +52,7 @@ const tripStateMachine = require('../utils/TripStateMachine');
 // reimplemented. Injectable so a test can supply its own.
 const defaultAvailabilityService = require('./EnquiryAssignmentService');
 const ResourceAvailabilityService = require('./ResourceAvailabilityService');
+const canonicalHireGate = require('../utils/canonicalHireGate');
 // Recognises a placeholder owner row so the UI can say "not recorded" instead of
 // printing "Orphan Driver Owner". It NEVER rewrites data and never substitutes a
 // different owner — payouts route on `owner_id`, and that must stay untouched.
@@ -480,7 +481,18 @@ class TripVehicleAssignmentService {
 
     const trip = await this.resolveTrip(ref);
 
-    if (!ASSIGNABLE_TRIP_STATUSES.includes(String(trip.status))) {
+    const tripStatus = String(trip.status || '');
+    const activeTripStatus = tripStateMachine.ACTIVE_TRIP_STATUSES.includes(tripStatus);
+    // Mid-flight controlled driver swap: while a vehicle is on an active trip,
+    // only its driver may be changed/repaired (never its vehicle/vendor). The
+    // replacement driver must still be active, free and hold a valid DL.
+    const controlledDriverSwap = activeTripStatus
+      && requestedDriver !== null
+      && requestedVehicle === null
+      && trip.vehicle_id != null
+      && (requestedVendor === null || Number(requestedVendor) === Number(trip.transport_owner_id));
+
+    if (!ASSIGNABLE_TRIP_STATUSES.includes(tripStatus) && !controlledDriverSwap) {
       throw new ValidationError(
         `A vehicle cannot be assigned to a trip that is ${String(trip.status).toLowerCase()}.`
       );
@@ -502,6 +514,7 @@ class TripVehicleAssignmentService {
           vehicle_name: true,
           vehicle_type: true,
           owner_id: true,
+          driver_id: true,
         },
       });
       if (!vehicle) throw new ValidationError(`Vehicle ${vehicleId} was not found`);
@@ -524,6 +537,7 @@ class TripVehicleAssignmentService {
           mobile: true,
           status: true,
           transport_owner_id: true,
+          current_vehicle_id: true,
         },
       });
       if (!driver) throw new ValidationError(`Driver ${driverId} was not found`);
@@ -556,11 +570,34 @@ class TripVehicleAssignmentService {
     const vehicleChanged = vehicle && vehicle.vehicle_id !== previousVehicleId;
     const driverChanged = driver && driver.driver_id !== previousDriverId;
     const vendorChanged = vendor && vendor.owner_id !== previousVendorId;
+    const pairNeedsRepair = Boolean(
+      vehicle
+      && driver
+      && ((vehicle.driver_id != null && Number(vehicle.driver_id) !== Number(driver.driver_id))
+        || (driver.current_vehicle_id != null && Number(driver.current_vehicle_id) !== Number(vehicle.vehicle_id)))
+    );
 
-    if (!vehicleChanged && !driverChanged && !vendorChanged) {
+    if (!vehicleChanged && !driverChanged && !vendorChanged && !pairNeedsRepair) {
+      let hasActiveLink = true;
+      if (
+        vehicle
+        && driver
+        && this.prisma.vehicleAssignment
+        && typeof this.prisma.vehicleAssignment.findFirst === 'function'
+      ) {
+        const link = await this.prisma.vehicleAssignment.findFirst({
+          where: {
+            vehicle_id: Number(vehicle.vehicle_id),
+            driver_id: Number(driver.driver_id),
+            status: 'active',
+          },
+          select: { assignment_id: true },
+        });
+        hasActiveLink = Boolean(link);
+      }
       // Idempotent: re-saving the same assignment is a harmless no-op rather
       // than a duplicate record or a misleading history entry.
-      return this.getCurrentAssignment({ tripId: trip.trip_id });
+      if (hasActiveLink) return this.getCurrentAssignment({ tripId: trip.trip_id });
     }
 
     // A vehicle change while the trip already holds a hire must not silently
@@ -628,6 +665,36 @@ class TripVehicleAssignmentService {
       // Availability checks run after locks are held so concurrent assignments serialize.
       const resolvedEnquiry = await this._assertResourcesAvailable(trip, vehicleId, driverId, tx);
 
+      // ── CANONICAL READINESS GATE (server-authoritative) ─────────────────
+      // Re-read the resources inside the transaction and apply the ONE
+      // shared gate. Pre-operational trips (PENDING/ASSIGNED) may still take
+      // a one-sided assignment (vehicle only or driver only), but as soon as
+      // BOTH sides are present, or the trip is already operational, the pair
+      // must be complete, active, free of conflicting active trips and
+      // compliant (expired documents/licence block; missing data is a
+      // warning unless the strict flags are enabled).
+      const operationalTrip = !['PENDING', 'ASSIGNED'].includes(tripStatus);
+      const hasVehicle = vehicleId !== null && vehicleId !== undefined;
+      const hasDriver = driverId !== null && driverId !== undefined;
+      const requirePair = operationalTrip || controlledDriverSwap || (hasVehicle && hasDriver);
+      const gateCtx = await canonicalHireGate.loadCanonicalHireGate(tx, {
+        vehicleId: hasVehicle ? vehicleId : null,
+        driverId: hasDriver ? driverId : null,
+        vehicle: hasVehicle ? vehicle : undefined,
+        driver: hasDriver ? driver : undefined,
+        excludeTripId: trip.trip_id,
+        requireVehicle: requirePair || hasVehicle,
+        requireDriver: requirePair || hasDriver,
+      });
+      if (!gateCtx.gate.canHire) {
+        const gateError = canonicalHireGate.buildGateError(gateCtx.gate);
+        if (controlledDriverSwap) {
+          gateError.message = `Cannot change driver on active trip ${canonicalHireGate.activeTripRef(trip)}: ${gateError.message}`;
+          gateError.data = { ...(gateError.data || {}), trip_id: trip.trip_id, trip_ref: canonicalHireGate.activeTripRef(trip) };
+        }
+        throw gateError;
+      }
+
       // Persist a timezone-aware occupancy window for DB-level exclusion constraints.
       const windowStart = resolvedEnquiry?.pickup_date
         ? new Date(`${resolvedEnquiry.pickup_date}T${resolvedEnquiry.pickup_time || '00:00'}:00`)
@@ -647,6 +714,20 @@ class TripVehicleAssignmentService {
         where: { trip_id: trip.trip_id },
         data: assignmentPatch,
       });
+
+      // 1b. ATOMIC PAIR-ON-HIRE — the canonical vehicle_assignments link and
+      //     both pointer columns (transport_vehicles.driver_id /
+      //     drivers.current_vehicle_id) are written in THIS transaction once
+      //     the pair has passed the gate. A vehicle can never enter an active
+      //     trip paired to nobody, and assigning both sides from the UI cannot
+      //     leave a half-linked pair.
+      if (hasVehicle && hasDriver) {
+        await canonicalHireGate.ensureVehicleDriverPair(tx, {
+          vehicleId,
+          driverId,
+          assignedBy: user?.userId ?? user?.user_id ?? null,
+        });
+      }
 
       // 2. HISTORY — append-only. The outgoing vehicle/driver are recorded
       //    BEFORE being superseded, so an old vehicle stays in the movement

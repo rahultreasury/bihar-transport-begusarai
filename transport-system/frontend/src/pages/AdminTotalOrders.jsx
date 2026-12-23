@@ -34,6 +34,7 @@ import TotalOrdersPagination from '../components/admin-premium/orders/TotalOrder
 import OrdersBulkBar from '../components/admin-premium/orders/OrdersBulkBar';
 import OrderQuickViewDrawer from '../components/admin-premium/orders/OrderQuickViewDrawer';
 import { downloadOrdersCsv } from '../components/admin-premium/orders/csvExport';
+import { buildVehicleHirePath } from '../components/admin-premium/enquiries/hireHandoff';
 import {
   DEFAULT_LIMIT,
   DEFAULT_SORT,
@@ -513,7 +514,8 @@ export default function AdminTotalOrders() {
       fetchCounts();
       const tripId = created?.trip?.trip_id;
       if (tripId) {
-        navigate(`/admin/trips/${encodeURIComponent(tripId)}/vehicle-hire`);
+        const target = buildVehicleHirePath(tripId);
+        if (target) navigate(target);
       }
     },
     [fetchCounts, navigate]

@@ -2592,3 +2592,27 @@ html.admin-dark body {
     padding: 0 !important;
   }
 }
+
+/* Owners console — same global mobile form rule as above (16px type + 12px
+   padding !important) clips the compact toolbar selects and pushes the search
+   placeholder under its icon on /admin/owners. Scoped overrides keep the iOS
+   zoom guard and touch target while restoring the console insets. */
+@media (max-width: 768px) {
+  .bt-owners-search {
+    height: 40px !important;
+    padding: 0 36px 0 36px !important;
+    font-size: 16px !important;
+  }
+
+  .bt-owners-select {
+    height: 40px !important;
+    padding: 0 30px 0 10px !important;
+    font-size: 16px !important;
+  }
+
+  .bt-owners-pagesize {
+    height: 32px !important;
+    padding: 0 18px 0 6px !important;
+    font-size: 16px !important;
+  }
+}

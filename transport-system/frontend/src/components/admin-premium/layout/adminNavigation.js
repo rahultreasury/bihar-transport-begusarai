@@ -265,12 +265,24 @@ export function resolveModuleLabel(pathname = '', items = DEFAULT_NAV_ITEMS) {
  *
  * @returns {number|null} null = unknown, 0 = none pending
  */
+// Coalesce concurrent badge refreshes (StrictMode double-effect, multiple
+// shells/consumers) so one mount issues at most one stats request.
+let pendingCountInFlight = null;
+function fetchPendingEnquiryCount() {
+  if (!pendingCountInFlight) {
+    pendingCountInFlight = adminEnquiryAPI.getStats().finally(() => {
+      pendingCountInFlight = null;
+    });
+  }
+  return pendingCountInFlight;
+}
+
 export function usePendingEnquiryCount() {
   const [pendingEnquiries, setPendingEnquiries] = useState(null);
 
   const refresh = useCallback(async () => {
     try {
-      const res = await adminEnquiryAPI.getStats();
+      const res = await fetchPendingEnquiryCount();
       const total = res?.data?.data?.NEW;
       setPendingEnquiries(Number.isFinite(total) ? total : null);
     } catch {

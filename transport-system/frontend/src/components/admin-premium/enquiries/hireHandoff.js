@@ -178,21 +178,80 @@ export const UNKNOWN_HIRE_STATE_VIEW = {
 export const HIRE_ROUTE_PATTERN = '/admin/trips/:tripId/vehicle-hire';
 
 /**
- * The Universal Vehicle Hire URL for a consignment.
+ * Normalise a Trip id to the canonical positive decimal string, or null.
+ *
+ * Rejects route placeholders (`:tripId`), blank values, zero, negatives,
+ * fractions, leading-zero strings and anything outside safe-integer range. The
+ * backend `readId` accepts only positive integers and returns HTTP 400
+ * `Invalid trip id` for everything else, so no URL should ever be built for a
+ * value this helper refuses.
+ *
+ * @param {number|string|null|undefined} tripId
+ * @returns {string|null}
+ */
+export function normalizeTripId(tripId) {
+  if (tripId === null || tripId === undefined) return null;
+  if (typeof tripId === 'number') {
+    return Number.isSafeInteger(tripId) && tripId > 0 ? String(tripId) : null;
+  }
+  if (typeof tripId !== 'string') return null;
+  const id = tripId.trim();
+  if (!/^[1-9]\d*$/.test(id)) return null;
+  const n = Number(id);
+  return Number.isSafeInteger(n) ? id : null;
+}
+
+/**
+ * The one validated builder for the Universal Vehicle Hire route.
  *
  * @param {number|string|null|undefined} tripId
  * @param {{edit?:boolean}} [options]
- * @returns {string} `/admin/trips/<tripId>/vehicle-hire` (optionally `?edit=1`)
+ * @returns {string|null} `/admin/trips/<tripId>/vehicle-hire` (optionally
+ *          `?edit=1`), or null when there is no valid Trip id
  */
-export function hireRouteFor(tripId, options = {}) {
-  const id = tripId === null || tripId === undefined ? '' : String(tripId).trim();
+export function buildVehicleHirePath(tripId, options = {}) {
+  const id = normalizeTripId(tripId);
   // NO TRIP, NO TRIP URL. Before the customer accepts there is no Trip at all,
   // and `/admin/trips//vehicle-hire` collapses to `/admin/trips/vehicle-hire`,
   // which React Router reads as tripId="vehicle-hire" and the API rejects with 400.
   // Returning null makes the caller render the enquiry-stage reservation action
   // instead of navigating somewhere that cannot exist.
-  if (!/^\d+$/.test(id)) return null;
-  return `/admin/trips/${id}/vehicle-hire${options.edit ? '?edit=1' : ''}`;
+  if (!id) return null;
+  const params = new URLSearchParams();
+  if (options?.edit) params.set('edit', '1');
+  const validPositive = (value) => {
+    if (value === null || value === undefined || value === '') return null;
+    const n = Number(value);
+    return Number.isSafeInteger(n) && n > 0 ? String(n) : null;
+  };
+  const vehicleId = validPositive(options?.vehicleId);
+  const driverId = validPositive(options?.driverId);
+  if (vehicleId) params.set('vehicleId', vehicleId);
+  if (driverId) params.set('driverId', driverId);
+  const query = params.toString();
+  return `/admin/trips/${id}/vehicle-hire${query ? `?${query}` : ''}`;
+}
+
+/**
+ * Backward-compatible alias for `buildVehicleHirePath`.
+ *
+ * @param {number|string|null|undefined} tripId
+ * @param {{edit?:boolean}} [options]
+ * @returns {string|null}
+ */
+export function hireRouteFor(tripId, options = {}) {
+  return buildVehicleHirePath(tripId, options);
+}
+
+/**
+ * The validated Trip Workspace URL, or null when tripId is not a real id.
+ *
+ * @param {number|string|null|undefined} tripId
+ * @returns {string|null}
+ */
+export function buildTripPath(tripId) {
+  const id = normalizeTripId(tripId);
+  return id ? `/admin/trips/${id}` : null;
 }
 
 /** True when the server says a hire record exists for this consignment. */

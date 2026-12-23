@@ -70,10 +70,12 @@ const {
   pickupWindow,
   tripWindow,
   rangesOverlap,
-  ACTIVE_TRIP_STATUSES,
   ENQUIRY_HOLD_STATUSES,
 } = require('./EnquiryAssignmentService');
+const { getOperationalActiveTripWhere } = require('../utils/operationalTripStatus');
 const { rankResources } = require('../utils/resourceAvailability');
+const fleetReadiness = require('../utils/fleetReadiness');
+const canonicalHireGate = require('../utils/canonicalHireGate');
 
 const hireService = new VehicleHireService();
 const { roundMoney } = VehicleHireService;
@@ -287,24 +289,30 @@ function checkDriverUsable(driver, allowDriverId = null) {
  * @returns {Promise<{vehicle_conflict:Object|null, driver_conflict:Object|null}>}
  */
 async function findActiveTripConflicts(client, { vehicleId, driverId, excludeTripId }) {
-  // Use centralized ACTIVE_TRIP_STATUSES from TripStateMachine to ensure
-  // all operationally engaged statuses are checked (including loading/dispatch stages).
-  const activeStatuses = tripStateMachine.ACTIVE_TRIP_STATUSES;
+  // Use the ONE canonical operational active-trip predicate so a PENDING
+  // placeholder without operational substance cannot block a hire, while any
+  // live trip that genuinely engages the resource always does.
+  const activeTripWhere = getOperationalActiveTripWhere();
+  const excludeClause = excludeTripId ? [{ trip_id: { not: excludeTripId } }] : [];
 
   const [vehicleConflict, driverConflict] = await Promise.all([
     client.trip.findFirst({
       where: {
-        vehicle_id: vehicleId,
-        status: { in: activeStatuses },
-        ...(excludeTripId ? { trip_id: { not: excludeTripId } } : {}),
+        AND: [
+          { vehicle_id: vehicleId },
+          activeTripWhere,
+          ...excludeClause,
+        ],
       },
       select: { trip_id: true, trip_number: true, status: true, booking_id: true, booking: { select: { booking_number: true } } },
     }),
     client.trip.findFirst({
       where: {
-        driver_id: driverId,
-        status: { in: activeStatuses },
-        ...(excludeTripId ? { trip_id: { not: excludeTripId } } : {}),
+        AND: [
+          { driver_id: driverId },
+          activeTripWhere,
+          ...excludeClause,
+        ],
       },
       select: { trip_id: true, trip_number: true, status: true, booking_id: true, booking: { select: { booking_number: true } } },
     }),
@@ -326,6 +334,53 @@ class VehicleHireWorkflowService {
     this.prisma = deps.prisma || defaultPrisma;
     this.timelineRepo = new TripTimelineRepository({ prisma: this.prisma });
     this.auditRepo = new AuditLogRepository({ prisma: this.prisma });
+  }
+
+  /**
+   * Re-evaluate the ONE canonical hire gate against fresh state.
+   *
+   * The legacy expired-document acknowledgement flow (super_admin only) is
+   * preserved for `_resolveTerms`: when an acknowledgement is requested we let
+   * the existing role/acknowledgement checks below decide between allowed and
+   * Forbidden, while every other blocker still hard-fails here.
+   */
+  async _enforceHireGate(client, {
+    vehicleId,
+    driverId,
+    excludeTripId,
+    user = null,
+    input = {},
+    ignoreExpiredDocs = false,
+    requireDriver = true,
+    requireVehicle = true,
+  }) {
+    const ctx = await canonicalHireGate.loadCanonicalHireGate(client, {
+      vehicleId,
+      driverId,
+      excludeTripId,
+      requireDriver,
+      requireVehicle,
+    });
+    let blockers = ctx.gate.blockers || [];
+    const expiredBlockers = blockers.filter((b) => String(b.code || '').startsWith('DOC_EXPIRED_'));
+    const ackRequested = input?.documents_expired_ack === true;
+    const roleAllowed = policy.EXPIRED_DOCUMENT_OVERRIDE_ROLES.includes(String(user?.role || ''));
+    if (ignoreExpiredDocs || (ackRequested && roleAllowed)) {
+      blockers = blockers.filter((b) => !String(b.code || '').startsWith('DOC_EXPIRED_'));
+    }
+    if (blockers.length > 0) {
+      let message = blockers.map((b) => b.message).join(' ');
+      if (expiredBlockers.length > 0 && !ackRequested && !ignoreExpiredDocs) {
+        message = `Vehicle document expired: ${expiredBlockers
+          .map((b) => b.message)
+          .join(', ')}. Acknowledge the expiry before hiring.`;
+      }
+      throw canonicalHireGate.buildGateError({ ...ctx.gate, blockers, message });
+    }
+    return {
+      ...ctx,
+      gate: { ...ctx.gate, blockers: [], canHire: true },
+    };
   }
 
   // =========================================================================
@@ -764,8 +819,15 @@ class VehicleHireWorkflowService {
           ? {
             OR: [
               { vehicle_number: { contains: term, mode: 'insensitive' } },
+              { vehicle_code: { contains: term, mode: 'insensitive' } },
               { vehicle_type: { contains: term, mode: 'insensitive' } },
               { vehicle_name: { contains: term, mode: 'insensitive' } },
+              { body_type: { contains: term, mode: 'insensitive' } },
+              { owner: { owner_name: { contains: term, mode: 'insensitive' } } },
+              { owner: { company_name: { contains: term, mode: 'insensitive' } } },
+              { owner: { mobile: { contains: term } } },
+              { driver: { driver_name: { contains: term, mode: 'insensitive' } } },
+              { driver: { mobile: { contains: term } } },
             ],
           }
           : {},
@@ -779,7 +841,13 @@ class VehicleHireWorkflowService {
           ? {
             OR: [
               { driver_name: { contains: term, mode: 'insensitive' } },
+              { driver_code: { contains: term, mode: 'insensitive' } },
               { mobile: { contains: term } },
+              { license_number: { contains: term, mode: 'insensitive' } },
+              { transportOwner: { owner_name: { contains: term, mode: 'insensitive' } } },
+              { transportOwner: { mobile: { contains: term } } },
+              { currentVehicle: { vehicle_number: { contains: term, mode: 'insensitive' } } },
+              { currentVehicle: { vehicle_type: { contains: term, mode: 'insensitive' } } },
             ],
           }
           : {},
@@ -809,21 +877,56 @@ class VehicleHireWorkflowService {
         select: {
           vehicle_id: true,
           vehicle_number: true,
+          vehicle_code: true,
           vehicle_type: true,
           vehicle_name: true,
           body_type: true,
           capacity_kg: true,
+          capacity_volume: true,
+          registration_date: true,
+          insurance_number: true,
+          insurance_expiry: true,
+          permit_number: true,
+          permit_expiry: true,
+          pollution_certificate: true,
+          pollution_expiry: true,
+          tax_number: true,
+          tax_expiry: true,
+          fitness_number: true,
+          fitness_expiry: true,
+          national_permit_number: true,
+          national_permit_expiry: true,
           current_status: true,
           is_available: true,
           owner_id: true,
-          owner: { select: { owner_id: true, owner_name: true, mobile: true } },
+          owner: { select: { owner_id: true, owner_name: true, company_name: true, mobile: true } },
           driver: {
             select: {
               driver_id: true,
               driver_name: true,
+              driver_code: true,
               mobile: true,
               status: true,
               is_available: true,
+              license_number: true,
+              license_expiry: true,
+              license_class: true,
+              transport_owner_id: true,
+              current_vehicle_id: true,
+            },
+          },
+          trips: {
+            where: getOperationalActiveTripWhere(),
+            take: 2,
+            orderBy: { trip_id: 'desc' },
+            select: {
+              trip_id: true,
+              trip_number: true,
+              status: true,
+              trip_date: true,
+              vehicle_id: true,
+              driver_id: true,
+              driver: { select: { driver_id: true, driver_name: true, driver_code: true, mobile: true } },
             },
           },
         },
@@ -849,28 +952,115 @@ class VehicleHireWorkflowService {
         orderBy: { driver_name: 'asc' },
         select: {
           driver_id: true,
+          driver_code: true,
           driver_name: true,
           mobile: true,
           alternate_mobile: true,
           status: true,
           is_available: true,
+          license_number: true,
+          license_expiry: true,
+          license_class: true,
           transport_owner_id: true,
           current_vehicle_id: true,
+          transportOwner: { select: { owner_id: true, owner_name: true, company_name: true, mobile: true } },
+          currentVehicle: {
+            select: {
+              vehicle_id: true,
+              vehicle_number: true,
+              vehicle_type: true,
+              vehicle_name: true,
+              body_type: true,
+              capacity_kg: true,
+              current_status: true,
+              is_available: true,
+              owner_id: true,
+              owner: { select: { owner_id: true, owner_name: true, mobile: true } },
+            },
+          },
+          trips: {
+            where: getOperationalActiveTripWhere(),
+            take: 2,
+            orderBy: { trip_id: 'desc' },
+            select: {
+              trip_id: true,
+              trip_number: true,
+              status: true,
+              trip_date: true,
+            },
+          },
         },
       }),
     ]);
 
-    const vehicleRows = vehicles.map((v) => ({
-      ...v,
-      documents: this.evaluateDocuments(v),
-      // Auto-populated vendor fields, so selecting a vehicle fills the vendor
-      // block without a second lookup — read from the EXISTING master.
-      vendor: v.owner
-        ? { owner_id: v.owner.owner_id, owner_name: v.owner.owner_name, mobile: v.owner.mobile }
-        : null,
-      assigned_driver: v.driver || null,
-    }));
-    const driverRows = drivers.map((d) => ({ ...d, label: d.driver_name }));
+    const now = new Date();
+    const vehicleRows = fleetReadiness.rankByReadiness(
+      vehicles.map((v) => {
+        const activeTrip = Array.isArray(v.trips) && v.trips.length > 0 ? v.trips[0] : null;
+        const readiness = fleetReadiness.computeVehicleReadiness(v, { now, active_trip: activeTrip });
+        return {
+          ...v,
+          documents: this.evaluateDocuments(v),
+          document_matrix: readiness.document_matrix,
+          readiness,
+          readiness_state: readiness.state,
+          readiness_label: readiness.state_label,
+          readiness_reasons: readiness.readiness_reasons,
+          canHire: readiness.canHire,
+          hireBlockers: readiness.hireBlockers,
+          hireWarnings: readiness.hireWarnings,
+          warnings: readiness.warnings,
+          driverMissingOnTrip: readiness.driverMissingOnTrip,
+          driver_missing_on_trip: readiness.driverMissingOnTrip,
+          reconciled_driver: readiness.reconciled_driver,
+          driver_source: readiness.driver_source,
+          gate: readiness.gate,
+          active_trip: activeTrip,
+          // Auto-populated vendor fields, so selecting a vehicle fills the vendor
+          // block without a second lookup — read from the EXISTING master.
+          vendor: v.owner
+            ? {
+              owner_id: v.owner.owner_id,
+              owner_name: v.owner.owner_name,
+              company_name: v.owner.company_name,
+              mobile: v.owner.mobile,
+            }
+            : null,
+          assigned_driver: v.driver || null,
+        };
+      }),
+      'vehicle',
+      'vehicle_number'
+    );
+    const driverRows = fleetReadiness.rankByReadiness(
+      drivers.map((d) => {
+        const activeTrip = Array.isArray(d.trips) && d.trips.length > 0 ? d.trips[0] : null;
+        const readiness = fleetReadiness.computeDriverReadiness(d, {
+          now,
+          active_trip: activeTrip,
+          assigned_vehicle: d.currentVehicle || null,
+        });
+        return {
+          ...d,
+          readiness,
+          readiness_state: readiness.state,
+          readiness_label: readiness.state_label,
+          readiness_reasons: readiness.readiness_reasons,
+          canHire: readiness.canHire,
+          hireBlockers: readiness.hireBlockers,
+          hireWarnings: readiness.hireWarnings,
+          warnings: readiness.warnings,
+          driverMissingOnTrip: false,
+          driver_missing_on_trip: false,
+          gate: readiness.gate,
+          dl: readiness.dl,
+          active_trip: activeTrip,
+          label: d.driver_name,
+        };
+      }),
+      'driver',
+      'driver_name'
+    );
 
     if (!tripId) {
       return {
@@ -892,10 +1082,24 @@ class VehicleHireWorkflowService {
       };
     }
 
+    // Annotate availability for this trip, then keep readiness as the primary
+    // ranking (Ready first, then Needs Driver / Doc Expiring, then blocked
+    // states), with availability as the tie-breaker inside each bucket.
+    const rankedVehicles = fleetReadiness.rankByReadiness(
+      rankResources(vehicleRows, 'vehicle', ctx, 'vehicle_number'),
+      'vehicle',
+      'vehicle_number'
+    );
+    const rankedDrivers = fleetReadiness.rankByReadiness(
+      rankResources(driverRows, 'driver', ctx, 'driver_name'),
+      'driver',
+      'driver_name'
+    );
+
     return {
-      vehicles: rankResources(vehicleRows, 'vehicle', ctx, 'vehicle_number'),
+      vehicles: rankedVehicles,
       vendors: vendors.map((v) => ({ ...v, label: v.owner_name })),
-      drivers: rankResources(driverRows, 'driver', ctx, 'driver_name'),
+      drivers: rankedDrivers,
     };
   }
 
@@ -924,9 +1128,11 @@ class VehicleHireWorkflowService {
     const [otherTrips, holdingEnquiries] = await Promise.all([
       this.prisma.trip.findMany({
         where: {
-          trip_id: { not: ownTripId },
-          status: { in: ACTIVE_TRIP_STATUSES },
-          OR: [{ vehicle_id: { not: null } }, { driver_id: { not: null } }],
+          AND: [
+            { trip_id: { not: ownTripId } },
+            getOperationalActiveTripWhere(),
+            { OR: [{ vehicle_id: { not: null } }, { driver_id: { not: null } }] },
+          ],
         },
         select: { trip_id: true, trip_date: true, vehicle_id: true, driver_id: true },
       }),
@@ -984,6 +1190,7 @@ class VehicleHireWorkflowService {
           select: {
             driver_id: true,
             driver_name: true,
+            driver_code: true,
             mobile: true,
             alternate_mobile: true,
             status: true,
@@ -991,7 +1198,23 @@ class VehicleHireWorkflowService {
             license_number: true,
             license_expiry: true,
             license_class: true,
+            transport_owner_id: true,
             current_vehicle_id: true,
+          },
+        },
+        trips: {
+          where: getOperationalActiveTripWhere(),
+          take: 1,
+          orderBy: { trip_id: 'desc' },
+          select: {
+            trip_id: true,
+            trip_number: true,
+            status: true,
+            trip_date: true,
+            booking_id: true,
+            driver_id: true,
+            vehicle_id: true,
+            driver: { select: { driver_id: true, driver_name: true, driver_code: true, mobile: true } },
           },
         },
       },
@@ -999,21 +1222,65 @@ class VehicleHireWorkflowService {
 
     if (!vehicle) throw new NotFoundError('Vehicle not found');
 
+    const now = new Date();
+    const activeTrip = Array.isArray(vehicle.trips) && vehicle.trips.length > 0
+      ? vehicle.trips[0]
+      : null;
+    const readiness = fleetReadiness.computeVehicleReadiness(vehicle, { now, active_trip: activeTrip });
     const usability = checkVehicleUsable(vehicle);
+    const assignedDriver = vehicle.driver
+      ? {
+          driver_id: vehicle.driver.driver_id,
+          driver_name: vehicle.driver.driver_name,
+          driver_code: vehicle.driver.driver_code,
+          mobile: vehicle.driver.mobile,
+          alternate_mobile: vehicle.driver.alternate_mobile,
+          status: vehicle.driver.status,
+          is_available: vehicle.driver.is_available,
+          license_number: vehicle.driver.license_number,
+          license_expiry: vehicle.driver.license_expiry,
+          license_class: vehicle.driver.license_class,
+          transport_owner_id: vehicle.driver.transport_owner_id,
+          current_vehicle_id: vehicle.driver.current_vehicle_id,
+        }
+      : null;
+    const documents = {
+      ...this.evaluateDocuments(vehicle, now),
+      document_matrix: readiness.document_matrix,
+      status: readiness.documents_status,
+      document_status: readiness.documents_status,
+    };
 
     return {
       vehicle: {
         vehicle_id: vehicle.vehicle_id,
         vehicle_number: vehicle.vehicle_number,
+        vehicle_code: vehicle.vehicle_code,
         vehicle_type: vehicle.vehicle_type,
         vehicle_name: vehicle.vehicle_name,
         body_type: vehicle.body_type,
         capacity_kg: vehicle.capacity_kg,
+        capacity_volume: vehicle.capacity_volume,
         make: vehicle.vehicle_make,
         model: vehicle.vehicle_model,
         manufacturing_year: vehicle.manufacturing_year,
+        registration_date: vehicle.registration_date,
+        insurance_number: vehicle.insurance_number,
+        insurance_expiry: vehicle.insurance_expiry,
+        permit_number: vehicle.permit_number,
+        permit_expiry: vehicle.permit_expiry,
+        pollution_certificate: vehicle.pollution_certificate,
+        pollution_expiry: vehicle.pollution_expiry,
+        tax_number: vehicle.tax_number,
+        tax_expiry: vehicle.tax_expiry,
+        fitness_number: vehicle.fitness_number,
+        fitness_expiry: vehicle.fitness_expiry,
+        national_permit_number: vehicle.national_permit_number,
+        national_permit_expiry: vehicle.national_permit_expiry,
         current_status: vehicle.current_status,
         is_available: vehicle.is_available,
+        owner_id: vehicle.owner_id,
+        driver_id: vehicle.driver_id,
       },
       vendor: vehicle.owner
         ? {
@@ -1025,21 +1292,25 @@ class VehicleHireWorkflowService {
             status: vehicle.owner.status,
           }
         : null,
-      driver: vehicle.driver
-        ? {
-            driver_id: vehicle.driver.driver_id,
-            driver_name: vehicle.driver.driver_name,
-            mobile: vehicle.driver.mobile,
-            alternate_mobile: vehicle.driver.alternate_mobile,
-            status: vehicle.driver.status,
-            is_available: vehicle.driver.is_available,
-            license_number: vehicle.driver.license_number,
-            license_expiry: vehicle.driver.license_expiry,
-            license_class: vehicle.driver.license_class,
-            current_vehicle_id: vehicle.driver.current_vehicle_id,
-          }
-        : null,
-      documents: this.evaluateDocuments(vehicle),
+      driver: assignedDriver,
+      assigned_driver: assignedDriver,
+      documents,
+      document_matrix: readiness.document_matrix,
+      readiness,
+      readiness_state: readiness.state,
+      readiness_label: readiness.state_label,
+      readiness_reasons: readiness.readiness_reasons,
+      blocking_reasons: readiness.blocking_reasons,
+      canHire: readiness.canHire,
+      hireBlockers: readiness.hireBlockers,
+      hireWarnings: readiness.hireWarnings,
+      warnings: readiness.warnings,
+      driverMissingOnTrip: readiness.driverMissingOnTrip,
+      driver_missing_on_trip: readiness.driverMissingOnTrip,
+      reconciled_driver: readiness.reconciled_driver,
+      driver_source: readiness.driver_source,
+      gate: readiness.gate,
+      active_trip: activeTrip,
       usable: usability.usable,
       unusable_reason: usability.reason,
     };
@@ -1055,6 +1326,7 @@ class VehicleHireWorkflowService {
       where: { driver_id: Number(driverId) },
       select: {
         driver_id: true,
+        driver_code: true,
         driver_name: true,
         mobile: true,
         alternate_mobile: true,
@@ -1065,17 +1337,57 @@ class VehicleHireWorkflowService {
         license_class: true,
         transport_owner_id: true,
         current_vehicle_id: true,
-        transportOwner: { select: { owner_id: true, owner_name: true, mobile: true } },
+        transportOwner: {
+          select: { owner_id: true, owner_name: true, company_name: true, mobile: true, city: true, status: true },
+        },
+        currentVehicle: {
+          select: {
+            vehicle_id: true,
+            vehicle_number: true,
+            vehicle_type: true,
+            vehicle_name: true,
+            body_type: true,
+            capacity_kg: true,
+            current_status: true,
+            is_available: true,
+            owner_id: true,
+          },
+        },
+        trips: {
+          where: getOperationalActiveTripWhere(),
+          take: 1,
+          orderBy: { trip_id: 'desc' },
+          select: {
+            trip_id: true,
+            trip_number: true,
+            status: true,
+            trip_date: true,
+            booking_id: true,
+            driver_id: true,
+            vehicle_id: true,
+          },
+        },
       },
     });
 
     if (!driver) throw new NotFoundError('Driver not found');
 
+    const now = new Date();
+    const activeTrip = Array.isArray(driver.trips) && driver.trips.length > 0
+      ? driver.trips[0]
+      : null;
+    const readiness = fleetReadiness.computeDriverReadiness(driver, {
+      now,
+      active_trip: activeTrip,
+      assigned_vehicle: driver.currentVehicle || null,
+    });
     const usability = checkDriverUsable(driver);
+    const currentVehicle = driver.currentVehicle || null;
 
     return {
       driver: {
         driver_id: driver.driver_id,
+        driver_code: driver.driver_code,
         driver_name: driver.driver_name,
         mobile: driver.mobile,
         alternate_mobile: driver.alternate_mobile,
@@ -1084,15 +1396,36 @@ class VehicleHireWorkflowService {
         license_number: driver.license_number,
         license_expiry: driver.license_expiry,
         license_class: driver.license_class,
+        transport_owner_id: driver.transport_owner_id,
         current_vehicle_id: driver.current_vehicle_id,
+        current_vehicle: currentVehicle,
       },
       vendor: driver.transportOwner
         ? {
           owner_id: driver.transportOwner.owner_id,
           owner_name: driver.transportOwner.owner_name,
+          company_name: driver.transportOwner.company_name,
           mobile: driver.transportOwner.mobile,
+          city: driver.transportOwner.city,
+          status: driver.transportOwner.status,
         }
         : null,
+      current_vehicle: currentVehicle,
+      vehicle: currentVehicle,
+      readiness,
+      readiness_state: readiness.state,
+      readiness_label: readiness.state_label,
+      readiness_reasons: readiness.readiness_reasons,
+      blocking_reasons: readiness.blocking_reasons,
+      canHire: readiness.canHire,
+      hireBlockers: readiness.hireBlockers,
+      hireWarnings: readiness.hireWarnings,
+      warnings: readiness.warnings,
+      driverMissingOnTrip: false,
+      driver_missing_on_trip: false,
+      gate: readiness.gate,
+      active_trip: activeTrip,
+      dl: readiness.dl,
       usable: usability.usable,
       unusable_reason: usability.reason,
     };
@@ -1750,6 +2083,28 @@ class VehicleHireWorkflowService {
     const statusBefore = trip.status;
 
     const result = await this.prisma.$transaction(async (tx) => {
+      // Re-verify the canonical gate on FRESH rows inside the same transaction
+      // that writes the hire. The browser cannot race a vehicle/driver that
+      // became busy or expired between preview and save.
+      await this._enforceHireGate(tx, {
+        vehicleId: resolved.vehicle_id,
+        driverId: resolved.driver_id,
+        excludeTripId: trip.trip_id,
+        user,
+        input,
+        ignoreExpiredDocs: input?.documents_expired_ack === true
+          && policy.EXPIRED_DOCUMENT_OVERRIDE_ROLES.includes(String(user?.role || '')),
+      });
+      if (typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT vehicle_id FROM transport_vehicles WHERE vehicle_id = ${Number(resolved.vehicle_id)} FOR UPDATE`;
+        await tx.$queryRaw`SELECT driver_id FROM drivers WHERE driver_id = ${Number(resolved.driver_id)} FOR UPDATE`;
+      }
+      await canonicalHireGate.ensureVehicleDriverPair(tx, {
+        vehicleId: resolved.vehicle_id,
+        driverId: resolved.driver_id,
+        assignedBy: user?.user_id ?? null,
+      });
+
       // 1. The hire record. Money is written as Decimal strings, never floats.
       const hire = await tx.vehicleHire.create({
         data: {
@@ -2003,6 +2358,25 @@ class VehicleHireWorkflowService {
     };
 
     const result = await this.prisma.$transaction(async (tx) => {
+      await this._enforceHireGate(tx, {
+        vehicleId: resolved.vehicle_id,
+        driverId: resolved.driver_id,
+        excludeTripId: trip.trip_id,
+        user,
+        input,
+        ignoreExpiredDocs: input?.documents_expired_ack === true
+          && policy.EXPIRED_DOCUMENT_OVERRIDE_ROLES.includes(String(user?.role || '')),
+      });
+      if (typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT vehicle_id FROM transport_vehicles WHERE vehicle_id = ${Number(resolved.vehicle_id)} FOR UPDATE`;
+        await tx.$queryRaw`SELECT driver_id FROM drivers WHERE driver_id = ${Number(resolved.driver_id)} FOR UPDATE`;
+      }
+      await canonicalHireGate.ensureVehicleDriverPair(tx, {
+        vehicleId: resolved.vehicle_id,
+        driverId: resolved.driver_id,
+        assignedBy: user?.user_id ?? null,
+      });
+
       // The single write: UPDATE the one hire. No INSERT is reachable from
       // this method, so editing can never fork the obligation.
       const hire = await tx.vehicleHire.update({
@@ -2346,12 +2720,30 @@ class VehicleHireWorkflowService {
         is_available: true,
         transport_owner_id: true,
         current_vehicle_id: true,
+        license_number: true,
+        license_expiry: true,
+        license_class: true,
       },
     });
     if (!driver) throw new ValidationError(`Driver ${driverId} was not found`);
 
     const driverUsability = checkDriverUsable(driver, trip.driver_id);
     if (!driverUsability.usable) throw new ValidationError(driverUsability.reason);
+
+    // ── 3b. Canonical readiness gate ──────────────────────────────────────
+    // One shared rule across the UI picker, this service and the database
+    // writes: active vehicle/driver, free of conflicting active trips, valid
+    // documents/DL, and both supplied together. Missing docs/size remain
+    // warnings unless their strict flags are enabled. The legacy super-admin
+    // expired-document acknowledgement below still owns its own role check.
+    await this._enforceHireGate(this.prisma, {
+      vehicleId,
+      driverId,
+      excludeTripId: trip.trip_id,
+      user,
+      input,
+      ignoreExpiredDocs: input?.documents_expired_ack === true,
+    });
 
     // ── 4. Existing conflict check, reused ─────────────────────────────────
     // A driver/vehicle already carrying a live consignment cannot be engaged on
@@ -2530,65 +2922,83 @@ class VehicleHireWorkflowService {
    * @returns {Object}
    */
   async confirmHire(tripId, user = null) {
-    const hire = await this.prisma.vehicleHire.findUnique({
-      where: { trip_id: tripId },
-      include: { trip: true },
+    return await this.prisma.$transaction(async (tx) => {
+      const hire = await tx.vehicleHire.findUnique({
+        where: { trip_id: Number(tripId) },
+        include: { trip: true },
+      });
+
+      if (!hire) {
+        throw new NotFoundError('No vehicle hire found for this trip');
+      }
+
+      if (hire.status === 'CONFIRMED') {
+        throw new ValidationError('Hire is already confirmed');
+      }
+
+      if (hire.status === 'CANCELLED') {
+        throw new ValidationError('Cannot confirm a cancelled hire');
+      }
+
+      const vehicleId = hire.vehicle_id ?? hire.trip?.vehicle_id ?? null;
+      const driverId = hire.driver_id ?? hire.trip?.driver_id ?? null;
+      await this._enforceHireGate(tx, {
+        vehicleId,
+        driverId,
+        excludeTripId: Number(tripId),
+        user,
+        input: { documents_expired_ack: Boolean(hire.documents_expired_ack) },
+        ignoreExpiredDocs: Boolean(hire.documents_expired_ack),
+      });
+      await canonicalHireGate.ensureVehicleDriverPair(tx, {
+        vehicleId,
+        driverId,
+        assignedBy: user?.user_id ?? user?.id ?? null,
+      });
+
+      // Update hire status to CONFIRMED
+      const updatedHire = await tx.vehicleHire.update({
+        where: { hire_id: hire.hire_id },
+        data: { status: 'CONFIRMED' },
+      });
+
+      // Update trip status to TO_LOADING_POINT (operationally ready for loading)
+      const updatedTrip = await tx.trip.update({
+        where: { trip_id: Number(tripId) },
+        data: { status: 'TO_LOADING_POINT' },
+      });
+
+      // Create timeline event
+      await tx.tripTimeline.create({
+        data: {
+          trip_id: Number(tripId),
+          event_type: 'VEHICLE_HIRED',
+          description: `Vehicle hire confirmed: ${hire.challan_number || `hire #${hire.hire_id}`}`,
+          reference_type: 'VEHICLE_HIRE',
+          reference_id: hire.hire_id,
+          created_by: user?.id || null,
+        },
+      });
+
+      // Create audit log
+      await tx.auditLog.create({
+        data: {
+          entity_type: 'VEHICLE_HIRE',
+          entity_id: hire.hire_id,
+          action: 'CONFIRM',
+          user_id: user?.id || null,
+          user_role: user?.role || 'system',
+          new_value: JSON.stringify({ status: 'CONFIRMED', trip_status: 'TO_LOADING_POINT' }),
+          previous_value: JSON.stringify({ status: hire.status, trip_status: hire.trip?.status }),
+        },
+      });
+
+      return {
+        hire: updatedHire,
+        trip: updatedTrip,
+        message: 'Vehicle hire confirmed successfully',
+      };
     });
-
-    if (!hire) {
-      throw new NotFoundError('No vehicle hire found for this trip');
-    }
-
-    if (hire.status === 'CONFIRMED') {
-      throw new ValidationError('Hire is already confirmed');
-    }
-
-    if (hire.status === 'CANCELLED') {
-      throw new ValidationError('Cannot confirm a cancelled hire');
-    }
-
-    // Update hire status to CONFIRMED
-    const updatedHire = await this.prisma.vehicleHire.update({
-      where: { hire_id: hire.hire_id },
-      data: { status: 'CONFIRMED' },
-    });
-
-    // Update trip status to TO_LOADING_POINT (operationally ready for loading)
-    const updatedTrip = await this.prisma.trip.update({
-      where: { trip_id: tripId },
-      data: { status: 'TO_LOADING_POINT' },
-    });
-
-    // Create timeline event
-    await this.prisma.tripTimeline.create({
-      data: {
-        trip_id: tripId,
-        event_type: 'VEHICLE_HIRED',
-        description: `Vehicle hire confirmed: ${hire.challan_number || `hire #${hire.hire_id}`}`,
-        reference_type: 'VEHICLE_HIRE',
-        reference_id: hire.hire_id,
-        created_by: user?.id || null,
-      },
-    });
-
-    // Create audit log
-    await this.prisma.auditLog.create({
-      data: {
-        entity_type: 'VEHICLE_HIRE',
-        entity_id: hire.hire_id,
-        action: 'CONFIRM',
-        user_id: user?.id || null,
-        user_role: user?.role || 'system',
-        new_value: JSON.stringify({ status: 'CONFIRMED', trip_status: 'TO_LOADING_POINT' }),
-        previous_value: JSON.stringify({ status: hire.status, trip_status: hire.trip?.status }),
-      },
-    });
-
-    return {
-      hire: updatedHire,
-      trip: updatedTrip,
-      message: 'Vehicle hire confirmed successfully',
-    };
   }
 
   /**
@@ -2601,63 +3011,66 @@ class VehicleHireWorkflowService {
    * @returns {Object}
    */
   async cancelHire(tripId, input = {}, user = null) {
-    const hire = await this.prisma.vehicleHire.findUnique({
-      where: { trip_id: tripId },
-      include: { trip: true },
+    return await this.prisma.$transaction(async (tx) => {
+      const id = Number(tripId);
+      const hire = await tx.vehicleHire.findUnique({
+        where: { trip_id: id },
+        include: { trip: true },
+      });
+
+      if (!hire) {
+        throw new NotFoundError('No vehicle hire found for this trip');
+      }
+
+      if (hire.status === 'CANCELLED') {
+        throw new ValidationError('Hire is already cancelled');
+      }
+
+      const reason = input.reason || 'Cancelled by operator';
+
+      // Update hire status to CANCELLED
+      const updatedHire = await tx.vehicleHire.update({
+        where: { hire_id: hire.hire_id },
+        data: { status: 'CANCELLED' },
+      });
+
+      // Revert trip status to ASSIGNED (waiting for vehicle)
+      const updatedTrip = await tx.trip.update({
+        where: { trip_id: id },
+        data: { status: 'ASSIGNED' },
+      });
+
+      // Create timeline event
+      await tx.tripTimeline.create({
+        data: {
+          trip_id: id,
+          event_type: 'VEHICLE_HIRE_CANCELLED',
+          description: `Vehicle hire cancelled: ${hire.challan_number || `hire #${hire.hire_id}`}. Reason: ${reason}`,
+          reference_type: 'VEHICLE_HIRE',
+          reference_id: hire.hire_id,
+          created_by: user?.id || null,
+        },
+      });
+
+      // Create audit log
+      await tx.auditLog.create({
+        data: {
+          entity_type: 'VEHICLE_HIRE',
+          entity_id: hire.hire_id,
+          action: 'CANCEL',
+          user_id: user?.id || null,
+          user_role: user?.role || 'system',
+          new_value: JSON.stringify({ status: 'CANCELLED', trip_status: 'ASSIGNED', reason }),
+          previous_value: JSON.stringify({ status: hire.status, trip_status: hire.trip?.status }),
+        },
+      });
+
+      return {
+        hire: updatedHire,
+        trip: updatedTrip,
+        message: 'Vehicle hire cancelled successfully',
+      };
     });
-
-    if (!hire) {
-      throw new NotFoundError('No vehicle hire found for this trip');
-    }
-
-    if (hire.status === 'CANCELLED') {
-      throw new ValidationError('Hire is already cancelled');
-    }
-
-    const reason = input.reason || 'Cancelled by operator';
-
-    // Update hire status to CANCELLED
-    const updatedHire = await this.prisma.vehicleHire.update({
-      where: { hire_id: hire.hire_id },
-      data: { status: 'CANCELLED' },
-    });
-
-    // Revert trip status to ASSIGNED (waiting for vehicle)
-    const updatedTrip = await this.prisma.trip.update({
-      where: { trip_id: tripId },
-      data: { status: 'ASSIGNED' },
-    });
-
-    // Create timeline event
-    await this.prisma.tripTimeline.create({
-      data: {
-        trip_id: tripId,
-        event_type: 'VEHICLE_HIRE_CANCELLED',
-        description: `Vehicle hire cancelled: ${hire.challan_number || `hire #${hire.hire_id}`}. Reason: ${reason}`,
-        reference_type: 'VEHICLE_HIRE',
-        reference_id: hire.hire_id,
-        created_by: user?.id || null,
-      },
-    });
-
-    // Create audit log
-    await this.prisma.auditLog.create({
-      data: {
-        entity_type: 'VEHICLE_HIRE',
-        entity_id: hire.hire_id,
-        action: 'CANCEL',
-        user_id: user?.id || null,
-        user_role: user?.role || 'system',
-        new_value: JSON.stringify({ status: 'CANCELLED', trip_status: 'ASSIGNED', reason }),
-        previous_value: JSON.stringify({ status: hire.status, trip_status: hire.trip?.status }),
-      },
-    });
-
-    return {
-      hire: updatedHire,
-      trip: updatedTrip,
-      message: 'Vehicle hire cancelled successfully',
-    };
   }
 }
 

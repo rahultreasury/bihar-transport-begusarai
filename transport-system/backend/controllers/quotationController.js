@@ -31,6 +31,8 @@ const enquiryService = require('../services/EnquiryService');
 const QuotationService = require('../services/QuotationService');
 const { renderQuotationPdf } = require('../services/QuotationPdf');
 const { logger } = require('../utils/logger');
+const { adminRelationSelect } = require('../dtos/EnquiryDTO');
+const { normalizeEnquiryIdentifier } = require('../services/EnquiryNumberService');
 const { ValidationError, NotFoundError } = require('../utils/AppError');
 const {
   newRequestId,
@@ -68,43 +70,37 @@ function adminFrom(req) {
 async function resolveEnquiry(idOrNumber) {
   const raw = String(idOrNumber || '').trim();
   if (!raw) throw new ValidationError({ message: 'Enquiry id or number is required' });
-  if (/^\d+$/.test(raw)) return enquiryService.loadForAdmin(Number(raw));
 
-  try {
-    const byNumber = await enquiryService.loadByNumber(raw);
-    return enquiryService.loadForAdmin(byNumber.enquiry_id);
-  } catch (err) {
-    const byReference = await quotationService.prisma.enquiry.findUnique({
-      where: { reference_code: raw.toUpperCase() },
-      select: { enquiry_id: true },
-    });
-    if (byReference) return enquiryService.loadForAdmin(byReference.enquiry_id);
+  // ── Fast path: numeric id → direct PK look-up ────────────────────────
+  if (/^\d+$/.test(raw)) {
+    return enquiryService.loadForAdmin(Number(raw));
   }
 
-  // Resolve via Booking (booking_id numeric, booking_number, or booking.reference_code).
-  const bookingIdNum = /^\d+$/.test(raw) ? Number(raw) : null;
-  const byBooking = await quotationService.prisma.booking.findFirst({
-    where: bookingIdNum
-      ? { booking_id: bookingIdNum }
-      : {
-          OR: [{ booking_number: raw }, { reference_code: raw.toUpperCase() }],
+  // ── Single multi-method Prisma query (uses existing unique indexes) ──
+  // Covers: enquiry_number, reference_code, and — via the booking relation —
+  // booking_number / booking reference_code, all in ONE round-trip. Normalise
+  // the same way loadByNumber did (#BTB-… / lowercase / bare serial).
+  const normalized = normalizeEnquiryIdentifier(raw) || raw.toUpperCase();
+  const codes = Array.from(new Set([normalized, raw.toUpperCase()].filter(Boolean)));
+  const enquiry = await enquiryService.prisma.enquiry.findFirst({
+    where: {
+      OR: [
+        { enquiry_number: { in: codes } },
+        { reference_code: { in: codes } },
+        {
+          booking: {
+            OR: [
+              { booking_number: { in: codes } },
+              { reference_code: { in: codes } },
+            ],
+          },
         },
-    select: { enquiry_id: true },
+      ],
+    },
+    include: adminRelationSelect,
   });
-  if (byBooking?.enquiry_id) return enquiryService.loadForAdmin(byBooking.enquiry_id);
 
-  // Resolve via TransportRequest (referenceCode matches Enquiry reference_code).
-  const byRequest = await quotationService.prisma.transportRequest.findFirst({
-    where: { referenceCode: raw.toUpperCase() },
-    select: { id: true },
-  });
-  if (byRequest) {
-    const byReqReference = await quotationService.prisma.enquiry.findUnique({
-      where: { reference_code: raw.toUpperCase() },
-      select: { enquiry_id: true },
-    });
-    if (byReqReference) return enquiryService.loadForAdmin(byReqReference.enquiry_id);
-  }
+  if (enquiry) return enquiry;
 
   throw new NotFoundError({ message: 'Enquiry not found' });
 }

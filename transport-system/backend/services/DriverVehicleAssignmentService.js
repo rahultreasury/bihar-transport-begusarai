@@ -32,6 +32,7 @@ const {
   parsePagination,
 } = require('../utils/resourceValidation');
 const eligibility = require('./ResourceEligibilityService');
+const canonicalHireGate = require('../utils/canonicalHireGate');
 
 const {
   ACTIVE_BOOKING_STATUSES,
@@ -251,31 +252,63 @@ async function assertOwnerPolicy(tx, driver, vehicle, options = {}) {
  * counterpart. This keeps `confirmed` bookings that still need a driver
  * assignable while protecting trips that are already running.
  */
+function structuredConflict(code, message, data, blockers = []) {
+  const err = conflictError(code, message, data);
+  err.statusCode = 409;
+  err.errorCode = code;
+  err.blockers = blockers;
+  err.details = blockers;
+  err.data = { ...(data || {}), code, blockers };
+  return err;
+}
+
 async function assertNoConflictingCommitments(tx, { driverId, vehicleId }) {
   const activeTripWhere = getOperationalActiveTripWhere();
 
   if (tx.trip && typeof tx.trip.findFirst === 'function') {
     const driverTrip = await tx.trip.findFirst({
       where: { driver_id: driverId, ...activeTripWhere },
-      select: { trip_id: true, vehicle_id: true, status: true },
+      select: { trip_id: true, trip_number: true, vehicle_id: true, status: true },
     });
     if (driverTrip && Number(driverTrip.vehicle_id) !== Number(vehicleId)) {
-      throw conflictError(
+      const ref = canonicalHireGate.activeTripRef(driverTrip);
+      const blocker = {
+        code: 'DRIVER_ON_TRIP',
+        label: 'Driver on active trip',
+        message: `Driver is already on active trip ${ref}`,
+        scope: 'driver',
+        trip_id: driverTrip.trip_id,
+        trip_ref: ref,
+        status: driverTrip.status,
+      };
+      throw structuredConflict(
         'DRIVER_HAS_ACTIVE_TRIP',
         'This driver has an active trip and cannot be assigned to a different vehicle until the trip is completed or cancelled.',
-        { tripId: driverTrip.trip_id, status: driverTrip.status }
+        { tripId: driverTrip.trip_id, trip_id: driverTrip.trip_id, tripRef: ref, trip_ref: ref, status: driverTrip.status },
+        [blocker]
       );
     }
 
     const vehicleTrip = await tx.trip.findFirst({
       where: { vehicle_id: vehicleId, ...activeTripWhere },
-      select: { trip_id: true, driver_id: true, status: true },
+      select: { trip_id: true, trip_number: true, driver_id: true, status: true },
     });
     if (vehicleTrip && Number(vehicleTrip.driver_id) !== Number(driverId)) {
-      throw conflictError(
+      const ref = canonicalHireGate.activeTripRef(vehicleTrip);
+      const blocker = {
+        code: 'VEHICLE_ON_TRIP',
+        label: 'Vehicle on active trip',
+        message: `Vehicle is already on active trip ${ref}`,
+        scope: 'vehicle',
+        trip_id: vehicleTrip.trip_id,
+        trip_ref: ref,
+        status: vehicleTrip.status,
+      };
+      throw structuredConflict(
         'VEHICLE_HAS_ACTIVE_TRIP',
         'This vehicle is on an active trip and cannot be assigned to a different driver until the trip is completed or cancelled.',
-        { tripId: vehicleTrip.trip_id, status: vehicleTrip.status }
+        { tripId: vehicleTrip.trip_id, trip_id: vehicleTrip.trip_id, tripRef: ref, trip_ref: ref, status: vehicleTrip.status },
+        [blocker]
       );
     }
   }
@@ -986,6 +1019,16 @@ class DriverVehicleAssignmentService {
         driverId: numericDriverId,
         vehicleId: numericVehicleId,
       });
+
+      // Canonical readiness gate: inactive resources, expired DL/documents,
+      // and the server-authoritative active-trip checks all re-run inside the
+      // same transaction before any pointer or history row is written.
+      await canonicalHireGate.assertCanonicalHireGate(tx, {
+        vehicleId: numericVehicleId,
+        driverId: numericDriverId,
+        vehicle,
+        driver,
+      });
       }
 
       if (!alreadyPaired) {
@@ -1361,28 +1404,21 @@ class DriverVehicleAssignmentService {
       });
 
       // Never release a resource that is currently on an operational trip.
-      if (tx.trip && typeof tx.trip.findFirst === 'function') {
-        const activeTripWhere = getOperationalActiveTripWhere();
-        const [driverTrip, vehicleTrip] = await Promise.all([
-          tx.trip.findFirst({
-            where: { driver_id: existing.driver_id, ...activeTripWhere },
-            select: { trip_id: true, status: true, vehicle_id: true },
-          }),
-          tx.trip.findFirst({
-            where: { vehicle_id: existing.vehicle_id, ...activeTripWhere },
-            select: { trip_id: true, status: true, driver_id: true },
-          }),
-        ]);
-        if (driverTrip || vehicleTrip) {
-          throw conflictError(
-            'ACTIVE_TRIP_PROTECTED',
-            'This driver or vehicle is on an active trip. Complete or cancel the trip before unassigning.',
-            {
-              driverTripId: driverTrip?.trip_id ?? null,
-              vehicleTripId: vehicleTrip?.trip_id ?? null,
-            }
-          );
-        }
+      // The structured 409 carries the exact operator message and the
+      // conflicting trip reference so the UI can explain the refusal.
+      const activeTripProtection = await canonicalHireGate.assertNotOnActiveTrip(tx, {
+        vehicleId: existing.vehicle_id,
+        driverId: existing.driver_id,
+      });
+      if (activeTripProtection) {
+        const tripRef = activeTripProtection.blockers?.[0]?.trip_ref || '';
+        activeTripProtection.data = {
+          ...(activeTripProtection.data || {}),
+          driverTripId: existing.driver_id,
+          vehicleTripId: existing.vehicle_id,
+        };
+        if (tripRef) activeTripProtection.data.trip_ref = tripRef;
+        throw activeTripProtection;
       }
 
       // Do not break a pair that is already operating a booking or a hire.

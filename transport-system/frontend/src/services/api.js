@@ -12,7 +12,10 @@ const api = axios.create({
   headers: {
     'Content-Type': 'application/json'
   },
-  timeout: 12000, // 12 seconds — prevents indefinite hangs on slow/unavailable backends
+  // 25s — above the backend's 10s pool wait + Neon cold-start/query time
+  // (a 12s client cutoff aborted requests while the server was still working),
+  // while still bounding genuinely hung requests.
+  timeout: 25000,
 });
 
 // Add token to requests
@@ -106,8 +109,8 @@ export const authAPI = {
   login: (data) => api.post('/auth/login', data),
   adminLogin: (data) => api.post('/auth/admin-login', data),
   partnerLogin: (data) => api.post('/auth/partner-login', data),
-  getMe: () => api.get('/auth/me'),
-  adminMe: () => api.get('/auth/admin/me'),
+  getMe: (config) => api.get('/auth/me', config),
+  adminMe: (config) => api.get('/auth/admin/me', config),
   updateProfile: (data) => api.put('/auth/profile', data),
   forgotPassword: (data) => api.post('/auth/forgot-password', data),
   resetPassword: (data) => api.post('/auth/reset-password', data),
@@ -536,6 +539,7 @@ updateDriver: (id, data) => api.put(`/admin/drivers/${id}`, data),
   getVehicleOwnerBookings: (id, params) => api.get(`/admin/vehicle-owners/${id}/bookings`, { params }),
   getVehicleOwnerDrivers: (id, params) => api.get(`/admin/vehicle-owners/${id}/drivers`, { params }),
   getVehicleOwnerVehicles: (id, params) => api.get(`/admin/vehicle-owners/${id}/vehicles`, { params }),
+  getVehicleOwnerLedger: (id, params) => api.get(`/admin/vehicle-owners/${id}/ledger`, { params }),
   createVehicleOwnerVehicle: (id, data) => api.post(`/admin/vehicle-owners/${id}/vehicles`, data),
   // Combined Transport Resource Registration (owner + driver + vehicle in one transaction)
   registerTransportResources: (data) => api.post('/admin/transport-resources', data),

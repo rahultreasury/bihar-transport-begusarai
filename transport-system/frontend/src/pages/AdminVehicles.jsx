@@ -1,829 +1,1413 @@
-import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import {
+  Activity,
+  AlertTriangle,
+  ArrowRight,
+  CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Download,
+  ExternalLink,
+  LayoutGrid,
+  List,
+  MoreHorizontal,
+  Pencil,
+  Phone,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  Truck,
+  UserPlus,
+  X,
+} from 'lucide-react';
+
 import { adminAPI } from '../services/api';
-
 import AdminShell from '../components/admin-premium/layout/AdminShell';
-import KpiCard from '../components/admin-premium/ui/KpiCard';
-import PremiumTable from '../components/admin-premium/ui/PremiumTable';
-import EmptyState from '../components/admin-premium/ui/EmptyState';
-import { LoadingSkeleton } from '../components/admin-premium/ui/LoadingSkeleton';
-
-const NAV_ITEMS = [
-  { key: 'dashboard', label: 'Dashboard', icon: '▦' },
-  { key: 'bookings', label: 'Bookings', icon: '⟐' },
-  { key: 'owners', label: 'Transport Owners', icon: '⧉' },
-  { key: 'vehicles', label: 'Vehicles', icon: '🚛' },
-  { key: 'drivers', label: 'Drivers', icon: '⌁' },
-  { key: 'vehicle-owners', label: 'Vehicle Owners', icon: '👤' },
-  { key: 'analytics', label: 'Analytics', icon: '◷' },
-  { key: 'ai', label: 'AI Insights', icon: '✦' }
-];
+import VehicleRegisterModal from '../components/admin-premium/vehicles/VehicleRegisterModal';
+import FleetReadinessBar from '../components/admin-premium/fleet/FleetReadinessBar';
+import FleetKpiCards from '../components/admin-premium/fleet/FleetKpiCards';
+import DocumentDots from '../components/admin-premium/fleet/DocumentDots';
+import QuickPairModal from '../components/admin-premium/fleet/QuickPairModal';
+import TripPickerForHireModal from '../components/admin-premium/fleet/TripPickerForHireModal';
+import VehicleDetailDrawer from '../components/admin-premium/fleet/VehicleDetailDrawer';
+import {
+  broadcastDataChange,
+  useCrossPageSync,
+} from '../hooks/useCrossPageSync';
+import {
+  copyText,
+  downloadCsv,
+  formatDate,
+  formatMobile,
+  formatPlate,
+  getErrorMessage,
+  normalizeMobile,
+  ownerDisplayName,
+  readinessMeta,
+  useDebouncedValue,
+  vehicleReadiness,
+  vehicleSizeLabel,
+  vehicleTypeLabel,
+} from '../components/admin-premium/fleet/fleetUtils';
 
 const ITEMS_PER_PAGE = 20;
 
-function useDebounce(value, delay = 300, resetKey = null) {
-  const [debouncedValue, setDebouncedValue] = useState(value);
+const CHIPS = [
+  { key: '', label: 'All' },
+  { key: 'READY_TO_HIRE', label: 'Ready to Hire' },
+  { key: 'match_available', label: 'Match Available' },
+  { key: 'NEEDS_DRIVER', label: 'Needs Driver' },
+  { key: 'ON_TRIP', label: 'On Trip' },
+  { key: 'doc_expiring', label: 'Doc Expiring / Expired' },
+  { key: 'missing_capacity', label: 'Missing Capacity' },
+  { key: 'INACTIVE', label: 'Inactive' },
+];
 
-  useEffect(() => {
-    setDebouncedValue(value);
-  }, [resetKey]);
-
-  useEffect(() => {
-    const handler = setTimeout(() => setDebouncedValue(value), delay);
-    return () => clearTimeout(handler);
-  }, [value, delay, resetKey]);
-
-  return debouncedValue;
-}
+const TYPE_FALLBACK = ['Truck', 'Pickup', 'Tempo', 'Container', 'Trailer', 'Other'];
 
 function parsePage(value) {
   const parsed = Number.parseInt(value, 10);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : 1;
 }
 
-function getInitials(name) {
-  if (!name) return 'VH';
-  const parts = name.trim().split(/\s+/);
-  if (parts.length >= 2) {
-    return (parts[0][0] + parts[1][0]).toUpperCase();
-  }
-  return parts[0].slice(0, 2).toUpperCase();
+function activeKpiFromStatus(status) {
+  const key = String(status || '').toUpperCase();
+  if (!key) return 'all';
+  if (key === 'READY_TO_HIRE' || key === 'ON_TRIP' || key === 'NEEDS_DRIVER') return key;
+  if (key === 'DOC_ALERT' || key === 'INACTIVE' || key === 'DOC_ALERT_OR_INACTIVE') return 'DOC_ALERT_OR_INACTIVE';
+  return null;
 }
 
-const VEHICLE_TYPE_OPTIONS = [
-  { value: '', label: 'All Types' },
-  { value: 'truck', label: 'Truck' },
-  { value: 'pickup', label: 'Pickup' },
-  { value: 'tempo', label: 'Tempo' },
-  { value: 'container', label: 'Container' },
-  { value: 'trailer', label: 'Trailer' },
-  { value: 'other', label: 'Other' },
-];
+function ReadinessPill({ row }) {
+  const readiness = vehicleReadiness(row);
+  const meta = readinessMeta(readiness.state, 'vehicle');
+  const reasons = Array.isArray(readiness.readiness_reasons)
+    ? readiness.readiness_reasons.map((r) => r.label).filter(Boolean)
+    : [];
+  return (
+    <span
+      className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-1 text-[10.5px] font-bold leading-none"
+      style={{ backgroundColor: meta.bg, borderColor: meta.border, color: meta.text }}
+      title={reasons.length ? reasons.join(' · ') : meta.label}
+    >
+      <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: meta.dot }} />
+      {readiness.state_label || meta.label}
+    </span>
+  );
+}
 
-const STATUS_OPTIONS = [
-  { value: '', label: 'All Status' },
-  { value: 'available', label: 'Available' },
-  { value: 'on_trip', label: 'On Trip' },
-  { value: 'assigned', label: 'On Trip (legacy)' },
-  { value: 'need_driver', label: 'Need Driver' },
-  { value: 'inactive', label: 'Inactive' },
-];
+function CopyTel({ value }) {
+  const mobile = normalizeMobile(value);
+  if (!mobile) return null;
+  return (
+    <span className="inline-flex items-center gap-0.5">
+      <button
+        type="button"
+        onClick={(e) => { e.stopPropagation(); copyText(mobile); }}
+        className="rounded p-0.5 text-[#64748B] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+        aria-label={`Copy mobile ${formatMobile(mobile)}`}
+        title="Copy mobile"
+      >
+        <Copy className="h-3 w-3" />
+      </button>
+      <a
+        href={`tel:${mobile}`}
+        onClick={(e) => e.stopPropagation()}
+        className="rounded p-0.5 text-[#64748B] transition-colors hover:bg-[#F1F5F9] hover:text-[#0F172A]"
+        aria-label={`Call ${formatMobile(mobile)}`}
+        title="Call"
+      >
+        <ExternalLink className="h-3 w-3" />
+      </a>
+    </span>
+  );
+}
 
-const DOCUMENT_STATUS_OPTIONS = [
-  { value: '', label: 'All Documents' },
-  { value: 'valid', label: 'Valid' },
-  { value: 'expiring', label: 'Expiring Soon' },
-  { value: 'expired', label: 'Expired' },
-];
+function SizeCell({ row, onAddSize }) {
+  const size = vehicleSizeLabel(row);
+  if (size) return <span className="text-[11px] text-[#64748B]">{size}</span>;
+  return (
+    <button
+      type="button"
+      onClick={(e) => { e.stopPropagation(); onAddSize(row); }}
+      className="mt-0.5 inline-flex items-center gap-1 rounded-md border border-[#FDE68A] bg-[#FEF3C7] px-1.5 py-0.5 text-[10px] font-bold text-[#92400E] transition-colors hover:bg-[#FDE68A]"
+      title="Add vehicle capacity/body size"
+    >
+      <AlertTriangle className="h-2.5 w-2.5" /> Add size
+    </button>
+  );
+}
+
+function OwnerCell({ row, onAddMobile }) {
+  const name = row.owner_name || ownerDisplayName(row);
+  const mobile = row.owner_mobile || row.owner_phone || '';
+  return (
+    <div className="min-w-0 max-w-[190px]">
+      <p className="truncate text-[12px] font-semibold text-[#0F172A]" title={name || 'Owner not linked'}>
+        {name || <span className="text-[#94A3B8]">Owner not linked</span>}
+      </p>
+      <div className="mt-0.5 flex flex-wrap items-center gap-x-1 gap-y-0.5 text-[11px] text-[#64748B]">
+        {mobile ? (
+          <span className="inline-flex items-center gap-0.5 tabular-nums">
+            <Phone className="h-2.5 w-2.5" />
+            {formatMobile(mobile)}
+            <CopyTel value={mobile} />
+          </span>
+        ) : row.owner_id ? (
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); onAddMobile(row); }}
+            className="inline-flex items-center gap-1 rounded-md border border-[#FDE68A] bg-[#FEF3C7] px-1.5 py-0.5 text-[10px] font-bold text-[#92400E] hover:bg-[#FDE68A]"
+          >
+            <AlertTriangle className="h-2.5 w-2.5" /> Add mobile
+          </button>
+        ) : (
+          <span className="text-[#94A3B8]">No owner</span>
+        )}
+        {row.owner_type ? (
+          <span className="rounded bg-[#F1F5F9] px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-[#64748B]">
+            {String(row.owner_type).replace(/_/g, ' ')}
+          </span>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function DriverCell({ row, onAssign, onInspect }) {
+  const hasDriver = Boolean(row.driver_id || row.driver_name);
+  if (hasDriver) {
+    const mobile = row.driver_mobile || row.driver_phone || '';
+    return (
+      <div className="min-w-0 max-w-[190px]">
+        <p className="truncate text-[12px] font-semibold text-[#0F172A]">
+          {row.driver_name || '—'}
+          {row.driver_code ? <span className="ml-1 font-mono text-[10px] font-semibold text-[#64748B]">{row.driver_code}</span> : null}
+        </p>
+        <div className="mt-0.5 flex items-center gap-1 text-[11px] text-[#64748B] tabular-nums">
+          {mobile ? (
+            <>
+              {formatMobile(mobile)}
+              <CopyTel value={mobile} />
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={(e) => { e.stopPropagation(); onInspect(row); }}
+              className="rounded-md border border-[#FDE68A] bg-[#FEF3C7] px-1.5 py-0.5 text-[10px] font-bold text-[#92400E] hover:bg-[#FDE68A]"
+            >
+              Add driver mobile
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+  const suggestion = row.suggested_driver;
+  const sameOwnerMatch = Boolean(suggestion && suggestion._pair_match?.same_owner !== false);
+  return (
+    <div className="min-w-0">
+      <button
+        type="button"
+        onClick={(e) => { e.stopPropagation(); onAssign(row); }}
+        className="inline-flex items-center gap-1 rounded-lg border border-[#FDE68A] bg-[#FEF3C7] px-2 py-1 text-[11px] font-bold text-[#92400E] transition-colors hover:bg-[#FDE68A]"
+      >
+        <UserPlus className="h-3 w-3" /> Assign Driver
+      </button>
+      {suggestion ? (
+        <p className="mt-1 max-w-[180px] truncate text-[10.5px] text-[#64748B]" title={suggestion.driver_name || ''}>
+          <span
+            className={`mr-1 inline-flex items-center rounded-full border px-1.5 py-0.5 text-[9px] font-bold ${
+              sameOwnerMatch
+                ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]'
+                : 'border-[#FDE68A] bg-[#FEF3C7] text-[#92400E]'
+            }`}
+          >
+            {sameOwnerMatch ? 'Same-owner match' : 'Cross-owner free'}
+          </span>
+          {suggestion.driver_name || 'Free driver'}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function TripCell({ row }) {
+  const trip = row.active_trip;
+  if (trip?.trip_id) {
+    return (
+      <div className="min-w-0">
+        <Link
+          to={`/admin/trips/${trip.trip_id}`}
+          onClick={(e) => e.stopPropagation()}
+          className="inline-flex items-center gap-1 font-mono text-[11.5px] font-bold text-[#2563EB] hover:underline"
+        >
+          {trip.trip_number || `Trip #${trip.trip_id}`}
+          <ExternalLink className="h-2.5 w-2.5" />
+        </Link>
+        <p className="mt-0.5 text-[10.5px] text-[#64748B] tabular-nums">
+          {formatDate(trip.trip_date) || trip.status || 'Active'}
+        </p>
+      </div>
+    );
+  }
+  const stamp = row.updated_at || row.created_at;
+  return (
+    <div className="min-w-0">
+      <p className="text-[11.5px] font-medium text-[#475569] tabular-nums">{formatDate(stamp) || '—'}</p>
+      <p className="mt-0.5 text-[10px] text-[#94A3B8]">Last active</p>
+    </div>
+  );
+}
+
+function RowMenu({ row, onInspect, onPair, onDocs, onToggleStatus, busy }) {
+  const close = (event) => event.currentTarget.closest('details')?.removeAttribute('open');
+  const isInactive = vehicleReadiness(row).state === 'INACTIVE';
+  return (
+    <details className="relative inline-block text-left">
+      <summary
+        className="flex h-8 w-8 cursor-pointer list-none items-center justify-center rounded-lg border border-[#E2E8F0] bg-white text-[#64748B] transition-colors hover:border-[#CBD5E1] hover:bg-[#F8FAFC] hover:text-[#0F172A] [&::-webkit-details-marker]:hidden"
+        aria-label={`More actions for ${formatPlate(row.vehicle_number)}`}
+      >
+        <MoreHorizontal className="h-4 w-4" />
+      </summary>
+      <div className="absolute right-0 top-full z-30 mt-1 w-48 overflow-hidden rounded-xl border border-[#E2E8F0] bg-white py-1 shadow-[0_18px_40px_-16px_rgba(15,23,42,0.35)]">
+        <button
+          type="button"
+          onClick={(e) => { close(e); onInspect(row); }}
+          className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] font-medium text-[#334155] hover:bg-[#F8FAFC]"
+        >
+          <Pencil className="h-3.5 w-3.5 text-[#64748B]" /> Edit vehicle
+        </button>
+        <button
+          type="button"
+          onClick={(e) => { close(e); onPair(row); }}
+          className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] font-medium text-[#334155] hover:bg-[#F8FAFC]"
+        >
+          <UserPlus className="h-3.5 w-3.5 text-[#64748B]" /> {row.driver_id ? 'Pair / Swap driver' : 'Pair driver'}
+        </button>
+        <button
+          type="button"
+          onClick={(e) => { close(e); onDocs(row); }}
+          className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] font-medium text-[#334155] hover:bg-[#F8FAFC]"
+        >
+          <ShieldAlert className="h-3.5 w-3.5 text-[#64748B]" /> Documents / Renew
+        </button>
+        <div className="my-1 border-t border-[#F1F5F9]" />
+        <button
+          type="button"
+          disabled={busy}
+          onClick={(e) => { close(e); onToggleStatus(row); }}
+          className={`flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] font-semibold transition-colors disabled:opacity-50 ${
+            isInactive
+              ? 'text-[#047857] hover:bg-[#ECFDF5]'
+              : 'text-[#B91C1C] hover:bg-[#FEF2F2]'
+          }`}
+        >
+          {isInactive ? <CheckCircle2 className="h-3.5 w-3.5" /> : <X className="h-3.5 w-3.5" />}
+          {isInactive ? 'Reactivate vehicle' : 'Deactivate vehicle'}
+        </button>
+      </div>
+    </details>
+  );
+}
 
 export default function AdminVehicles() {
-  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const queryKey = searchParams.toString();
+
   const [vehicles, setVehicles] = useState([]);
   const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [pagination, setPagination] = useState({
-    page: parsePage(searchParams.get('page')),
-    limit: ITEMS_PER_PAGE,
-    total: 0,
-    pages: 0,
+  const [statsLoading, setStatsLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [statsError, setStatsError] = useState('');
+  const [pagination, setPagination] = useState({ page: 1, limit: ITEMS_PER_PAGE, total: 0, pages: 0 });
+
+  const [search, setSearch] = useState(() => searchParams.get('search') || '');
+  const debouncedSearch = useDebouncedValue(search, 300);
+  const [statusFilter, setStatusFilter] = useState(() => searchParams.get('status') || '');
+  const [typeFilter, setTypeFilter] = useState(() => searchParams.get('type') || '');
+  const [ownerFilter, setOwnerFilter] = useState(() => searchParams.get('owner_id') || '');
+  const [driverFilter, setDriverFilter] = useState(() => searchParams.get('driver_id') || '');
+  const [docFilter, setDocFilter] = useState(() => searchParams.get('document_status') || '');
+  const [page, setPage] = useState(() => parsePage(searchParams.get('page')));
+  const [viewMode, setViewMode] = useState(() => {
+    try {
+      return localStorage.getItem('admin-vehicles-view') === 'cards' ? 'cards' : 'table';
+    } catch {
+      return 'table';
+    }
   });
-  const [search, setSearch] = useState(searchParams.get('search') || '');
-  const [searchLoading, setSearchLoading] = useState(false);
-  const [statusFilter, setStatusFilter] = useState(searchParams.get('status') || '');
-  const [typeFilter, setTypeFilter] = useState(searchParams.get('type') || '');
-  const [ownerFilter, setOwnerFilter] = useState(searchParams.get('owner_id') || '');
-  const [driverFilter, setDriverFilter] = useState(searchParams.get('driver_id') || '');
-  const [docFilter, setDocFilter] = useState(searchParams.get('document_status') || '');
-  const [toast, setToast] = useState(null);
+
   const [owners, setOwners] = useState([]);
   const [drivers, setDrivers] = useState([]);
-  const [searchResetKey, setSearchResetKey] = useState(0);
-  const requestIdRef = useRef(0);
+  const [typeOptions, setTypeOptions] = useState(TYPE_FALLBACK);
 
-  const debouncedSearchValue = useDebounce(search, 300, searchResetKey);
-  const searchParamsKey = searchParams.toString();
+  const [toast, setToast] = useState(null);
+  const [busyId, setBusyId] = useState(null);
 
-  // Keep local filter state in sync when the user navigates with browser
-  // back/forward or opens a shared vehicle-list URL.
+  const [showRegister, setShowRegister] = useState(false);
+  const [quickPair, setQuickPair] = useState({ open: false, focusIds: [] });
+  const [inspectId, setInspectId] = useState(null);
+  const [tripPicker, setTripPicker] = useState({ open: false, vehicleId: null, driverId: null, label: '', driverLabel: '' });
+
+  const requestRef = useRef(0);
+  const optionsLoadedRef = useRef(false);
+  const skipUrlWriteRef = useRef(false);
+
+  /* ── URL ↔ state sync ─────────────────────────────────────────────────── */
   useEffect(() => {
-    const nextSearch = searchParams.get('search') || '';
-    const nextStatus = searchParams.get('status') || '';
-    const nextType = searchParams.get('type') || '';
-    const nextOwner = searchParams.get('owner_id') || '';
-    const nextDriver = searchParams.get('driver_id') || '';
-    const nextDocument = searchParams.get('document_status') || '';
-    const nextPage = parsePage(searchParams.get('page'));
+    const p = new URLSearchParams(queryKey);
+    const next = {
+      search: p.get('search') || '',
+      status: p.get('status') || '',
+      type: p.get('type') || '',
+      owner: p.get('owner_id') || '',
+      driver: p.get('driver_id') || '',
+      doc: p.get('document_status') || '',
+      page: parsePage(p.get('page')),
+    };
+    skipUrlWriteRef.current = true;
+    setSearch((prev) => (prev === next.search ? prev : next.search));
+    setStatusFilter((prev) => (prev === next.status ? prev : next.status));
+    setTypeFilter((prev) => (prev === next.type ? prev : next.type));
+    setOwnerFilter((prev) => (prev === next.owner ? prev : next.owner));
+    setDriverFilter((prev) => (prev === next.driver ? prev : next.driver));
+    setDocFilter((prev) => (prev === next.doc ? prev : next.doc));
+    setPage((prev) => (prev === next.page ? prev : next.page));
+  }, [queryKey]);
 
-    setSearch(prev => prev === nextSearch ? prev : nextSearch);
-    setStatusFilter(prev => prev === nextStatus ? prev : nextStatus);
-    setTypeFilter(prev => prev === nextType ? prev : nextType);
-    setOwnerFilter(prev => prev === nextOwner ? prev : nextOwner);
-    setDriverFilter(prev => prev === nextDriver ? prev : nextDriver);
-    setDocFilter(prev => prev === nextDocument ? prev : nextDocument);
-    setPagination(prev => prev.page === nextPage ? prev : { ...prev, page: nextPage });
-  }, [searchParamsKey]);
-
-  const updateVehicleQuery = useCallback((updates, options = {}) => {
-    const { resetPage = true } = options;
-    const nextParams = new URLSearchParams(searchParams);
-    Object.entries(updates).forEach(([key, value]) => {
-      if (value === '' || value === null || value === undefined) {
-        nextParams.delete(key);
-      } else {
-        nextParams.set(key, String(value));
-      }
-    });
-    if (resetPage) {
-      nextParams.delete('page');
+  useEffect(() => {
+    if (skipUrlWriteRef.current) {
+      skipUrlWriteRef.current = false;
+      return;
     }
-    setSearchParams(nextParams);
-  }, [searchParams, setSearchParams]);
-
-  const fetchFilters = useCallback(async () => {
-    try {
-      const [ownersRes, driversRes] = await Promise.all([
-        adminAPI.getVehicleOwners({ limit: 100, status: 'active' }),
-        adminAPI.getDrivers({ limit: 100 }),
-      ]);
-      if (ownersRes.data?.success) setOwners(ownersRes.data.data || []);
-      if (driversRes.data?.success) setDrivers(driversRes.data.data || []);
-    } catch (err) {
-      console.error('Failed to fetch filters:', err);
+    const next = new URLSearchParams();
+    if (debouncedSearch.trim()) next.set('search', debouncedSearch.trim());
+    if (statusFilter) next.set('status', statusFilter);
+    if (typeFilter) next.set('type', typeFilter);
+    if (ownerFilter) next.set('owner_id', ownerFilter);
+    if (driverFilter) next.set('driver_id', driverFilter);
+    if (docFilter) next.set('document_status', docFilter);
+    if (page > 1) next.set('page', String(page));
+    const nextKey = next.toString();
+    if (nextKey !== queryKey) {
+      setSearchParams(next, { replace: true });
     }
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [debouncedSearch, statusFilter, typeFilter, ownerFilter, driverFilter, docFilter, page]);
 
-  const fetchVehicles = useCallback(async (page = 1) => {
-    const requestId = ++requestIdRef.current;
-    setError(null);
-    setLoading(true);
-    setSearchLoading(Boolean(debouncedSearchValue));
-
-    try {
-      const response = await adminAPI.getVehicles({
-        page,
-        limit: ITEMS_PER_PAGE,
-        type: typeFilter || undefined,
-        status: statusFilter || undefined,
-        search: debouncedSearchValue || undefined,
-        owner_id: ownerFilter || undefined,
-        driver_id: driverFilter || undefined,
-        document_status: docFilter || undefined,
-      });
-
-      if (requestId !== requestIdRef.current) return false;
-
-      if (response.data?.success) {
-        setVehicles(response.data.data || []);
-        setPagination(response.data.pagination || {
-          page,
-          limit: ITEMS_PER_PAGE,
-          total: 0,
-          pages: 0,
-        });
-        return true;
-      }
-
-      throw new Error(response.data?.message || 'Failed to fetch vehicles');
-    } catch (err) {
-      if (requestId !== requestIdRef.current) return false;
-      console.error('Error fetching vehicles:', err);
-      setError(err.message || 'Failed to load vehicles');
-      setVehicles([]);
-      return false;
-    } finally {
-      if (requestId === requestIdRef.current) {
-        setLoading(false);
-        setSearchLoading(false);
-      }
-    }
-  }, [debouncedSearchValue, statusFilter, typeFilter, ownerFilter, driverFilter, docFilter]);
-
-  const fetchStats = useCallback(async () => {
-    try {
-      const response = await adminAPI.getVehicleStats();
-      if (response.data?.success) {
-        setStats(response.data.data);
-      }
-    } catch (err) {
-      console.error('Error fetching vehicle stats:', err);
-    }
-  }, []);
+  /* ── Toast auto-dismiss ───────────────────────────────────────────────── */
+  useEffect(() => {
+    if (!toast) return undefined;
+    const timer = setTimeout(() => setToast(null), 4200);
+    return () => clearTimeout(timer);
+  }, [toast]);
 
   const showToast = useCallback((message, type = 'success') => {
     setToast({ message, type });
-    setTimeout(() => setToast(null), 4000);
   }, []);
 
-  // Load the list whenever the active URL-backed filters or page change.
-  useEffect(() => {
-    const requestId = ++requestIdRef.current;
-    setLoading(true);
-    setError(null);
-
-    fetchVehicles(pagination.page).then((isCurrent) => {
-      if (isCurrent) {
-        setLoading(false);
-        setSearchLoading(false);
+  /* ── Data loaders ─────────────────────────────────────────────────────── */
+  const fetchStats = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) setStatsLoading(true);
+    setStatsError('');
+    try {
+      const res = await adminAPI.getVehicleStats();
+      const payload = res?.data;
+      if (!payload?.success) throw new Error(payload?.message || 'Could not load vehicle KPIs');
+      setStats(payload.data || null);
+    } catch (err) {
+      setStatsError(getErrorMessage(err, 'Could not load vehicle KPIs'));
+      if (silent) {
+        // Keep previous stats visible on transient cross-page refresh errors.
       }
-    });
-  }, [fetchVehicles, pagination.page]);
+    } finally {
+      if (!silent) setStatsLoading(false);
+    }
+  }, []);
 
-  // Load summary data and filter options once on mount.
+  const fetchVehicles = useCallback(async ({ silent = false } = {}) => {
+    const reqId = ++requestRef.current;
+    if (!silent) setLoading(true);
+    setError('');
+    try {
+      const params = {
+        page,
+        limit: ITEMS_PER_PAGE,
+        search: debouncedSearch.trim() || undefined,
+        status: statusFilter || undefined,
+        type: typeFilter || undefined,
+        owner_id: ownerFilter || undefined,
+        driver_id: driverFilter || undefined,
+        document_status: docFilter || undefined,
+      };
+      const res = await adminAPI.getVehicles(params);
+      if (reqId !== requestRef.current) return;
+      const payload = res?.data;
+      if (!payload?.success) throw new Error(payload?.message || 'Failed to fetch vehicles');
+      const list = Array.isArray(payload.data) ? payload.data : [];
+      setVehicles(list);
+      const pg = payload.pagination || {};
+      setPagination({
+        page: pg.page || page,
+        limit: pg.limit || ITEMS_PER_PAGE,
+        total: pg.total ?? list.length,
+        pages: pg.pages ?? Math.max(1, Math.ceil((pg.total ?? list.length) / ITEMS_PER_PAGE)),
+      });
+      const presentTypes = Array.from(new Set(list.map((v) => v.vehicle_type).filter(Boolean)));
+      if (presentTypes.length) {
+        setTypeOptions((prev) => Array.from(new Set([...prev, ...presentTypes])).sort((a, b) => String(a).localeCompare(String(b))));
+      }
+    } catch (err) {
+      if (reqId !== requestRef.current) return;
+      setError(getErrorMessage(err, 'Failed to load vehicles'));
+      if (!silent) setVehicles([]);
+    } finally {
+      if (reqId === requestRef.current && !silent) setLoading(false);
+    }
+  }, [page, debouncedSearch, statusFilter, typeFilter, ownerFilter, driverFilter, docFilter]);
+
+  useEffect(() => {
+    fetchVehicles();
+  }, [fetchVehicles]);
+
   useEffect(() => {
     fetchStats();
-    fetchFilters();
-  }, [fetchStats, fetchFilters]);
+  }, [fetchStats]);
 
-  const handlePageChange = useCallback((newPage) => {
-    if (newPage < 1 || newPage > pagination.pages) return;
-    setPagination(prev => ({ ...prev, page: newPage }));
-    updateVehicleQuery({ page: newPage }, { resetPage: false });
-  }, [pagination.pages, updateVehicleQuery]);
+  const loadOptions = useCallback(async () => {
+    if (optionsLoadedRef.current) return;
+    optionsLoadedRef.current = true;
+    const [ownersRes, driversRes] = await Promise.allSettled([
+      adminAPI.getVehicleOwners({ limit: 100, status: 'active' }),
+      adminAPI.getDrivers({ limit: 100 }),
+    ]);
+    if (ownersRes.status === 'fulfilled') {
+      const payload = ownersRes.value?.data;
+      if (payload?.success) setOwners(Array.isArray(payload.data) ? payload.data : []);
+    }
+    if (driversRes.status === 'fulfilled') {
+      const payload = driversRes.value?.data;
+      if (payload?.success) setDrivers(Array.isArray(payload.data) ? payload.data : []);
+    }
+  }, []);
 
-  const handleKpiClick = useCallback((status) => {
-    setStatusFilter(status);
-    setPagination(prev => ({ ...prev, page: 1 }));
-    updateVehicleQuery({ status });
-  }, [updateVehicleQuery]);
+  useEffect(() => {
+    loadOptions();
+  }, [loadOptions]);
 
-  const handleFilterChange = useCallback((key, value) => {
-    if (key === 'type') setTypeFilter(value);
-    if (key === 'status') setStatusFilter(value);
-    if (key === 'owner_id') setOwnerFilter(value);
-    if (key === 'driver_id') setDriverFilter(value);
-    if (key === 'document_status') setDocFilter(value);
-    setPagination(prev => ({ ...prev, page: 1 }));
-    updateVehicleQuery({ [key]: value });
-  }, [updateVehicleQuery]);
+  const refreshAll = useCallback((opts = {}) => {
+    const { silent = true, broadcast = true } = opts;
+    fetchVehicles({ silent });
+    fetchStats({ silent });
+    if (broadcast) broadcastDataChange('vehicles');
+  }, [fetchVehicles, fetchStats]);
 
-  const handleClearSearch = useCallback(() => {
+  useCrossPageSync({
+    onChanged: useCallback(() => {
+      fetchVehicles({ silent: true });
+      fetchStats({ silent: true });
+    }, [fetchVehicles, fetchStats]),
+  });
+
+  /* ── Filter helpers ───────────────────────────────────────────────────── */
+  const applyStatus = useCallback((nextStatus) => {
+    setStatusFilter(nextStatus);
+    setPage(1);
+  }, []);
+
+  const activeChip = useMemo(() => {
+    if (CHIPS.some((chip) => chip.key === statusFilter)) return statusFilter;
+    return null;
+  }, [statusFilter]);
+
+  const activeKpiKey = useMemo(() => activeKpiFromStatus(statusFilter), [statusFilter]);
+
+  const handleKpiSelect = useCallback((key) => {
+    if (key === 'all') {
+      applyStatus('');
+      return;
+    }
+    applyStatus(activeKpiKey === key ? '' : key);
+  }, [activeKpiKey, applyStatus]);
+
+  const handleSegmentSelect = useCallback((key) => {
+    applyStatus(statusFilter.toUpperCase() === String(key).toUpperCase() ? '' : key);
+  }, [statusFilter, applyStatus]);
+
+  const hasActiveFilters = Boolean(
+    search.trim() || statusFilter || typeFilter || ownerFilter || driverFilter || docFilter
+  );
+
+  const clearAllFilters = useCallback(() => {
     setSearch('');
-    setSearchResetKey(key => key + 1);
-    setPagination(prev => ({ ...prev, page: 1 }));
-    updateVehicleQuery({ search: '' });
-  }, [updateVehicleQuery]);
-
-  const handleClearFilters = useCallback(() => {
-    setSearch('');
-    setSearchResetKey(key => key + 1);
     setStatusFilter('');
     setTypeFilter('');
     setOwnerFilter('');
     setDriverFilter('');
     setDocFilter('');
-    setPagination(prev => ({ ...prev, page: 1 }));
-    updateVehicleQuery({
-      search: '',
-      status: '',
-      type: '',
-      owner_id: '',
-      driver_id: '',
-      document_status: '',
-      page: '',
-    });
-  }, [updateVehicleQuery]);
+    setPage(1);
+  }, []);
 
-  const getDocumentStatus = (v) => {
-    const today = new Date();
-    const thirtyDays = new Date();
-    thirtyDays.setDate(today.getDate() + 30);
-    
-    const insuranceExpired = v.insurance_expiry && new Date(v.insurance_expiry) <= today;
-    const permitExpired = v.permit_expiry && new Date(v.permit_expiry) <= today;
-    const insuranceExpiring = v.insurance_expiry && new Date(v.insurance_expiry) <= thirtyDays && new Date(v.insurance_expiry) > today;
-    const permitExpiring = v.permit_expiry && new Date(v.permit_expiry) <= thirtyDays && new Date(v.permit_expiry) > today;
-    
-    if (insuranceExpired || permitExpired) return { label: 'Expired', color: 'red' };
-    if (insuranceExpiring || permitExpiring) return { label: 'Expiring', color: 'amber' };
-    return { label: 'Valid', color: 'green' };
+  /* ── Derived visuals ──────────────────────────────────────────────────── */
+  const statsSafe = stats || {
+    total: 0,
+    readyToHire: 0,
+    onTrip: 0,
+    needsDriver: 0,
+    docAlert: 0,
+    inactive: 0,
+    docAlertOrInactive: 0,
+    needDriverMatches: 0,
   };
 
-  const columns = useMemo(() => [
-    {
-      key: 'vehicle',
-      header: 'Vehicle',
-      render: (v) => (
-        <button
-          onClick={() => navigate(`/admin/vehicles/${v.vehicle_id}`)}
-          className="text-left hover:opacity-80 transition-opacity"
-        >
-          <div className="flex items-center gap-3">
-            <div className="h-9 w-9 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-600 dark:text-slate-400 shrink-0">
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 17a2 2 0 11-4 0 2 2 0 014 0zM19 17a2 2 0 11-4 0 2 2 0 014 0zM13 16V6a1 1 0 00-1-1H4a1 1 0 00-1 1v10a1 1 0 001 1h1m8-1a1 1 0 01-1 1H9m4-1V8a1 1 0 011-1h2.586a1 1 0 01.707.293l3.414 3.414a1 1 0 01.293.707V16a1 1 0 01-1 1h-1m-6-1a1 1 0 001 1h1M5 17a2 2 0 104 0m-4 0a2 2 0 114 0m6 0a2 2 0 104 0m-4 0a2 2 0 114 0" />
-              </svg>
-            </div>
-            <div className="min-w-0">
-              <div className="text-sm font-semibold text-text truncate max-w-[200px]">
-                {v.vehicle_name || v.vehicle_number}
-              </div>
-              <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 font-medium mt-0.5">
-                {v.vehicle_number}
-              </div>
-            </div>
-          </div>
-        </button>
-      )
-    },
-    {
-      key: 'type',
-      header: 'Type',
-      render: (v) => (
-        <span className="text-sm text-slate-600 dark:text-slate-400">
-          {v.vehicle_type?.replace(/_/g, ' ') || '—'}
-        </span>
-      )
-    },
-    {
-      key: 'owner',
-      header: 'Owner',
-      render: (v) => {
-        const owner = owners.find(o => String(o.owner_id) === String(v.owner_id));
-        return (
-          <span className="text-sm text-slate-600 dark:text-slate-400">
-            {owner?.owner_name || v.owner_name || '—'}
-          </span>
-        );
-      }
-    },
-    {
-      key: 'driver',
-      header: 'Driver',
-      render: (v) => {
-        if (v.driver_id) {
-          const driver = drivers.find(d => String(d.driver_id) === String(v.driver_id));
-          const driverName = driver?.driver_name || v.driver_name || `Driver #${v.driver_id}`;
-          const driverPhone = driver?.mobile || v.driver_phone || null;
-          return (
-            <button
-              onClick={() => navigate(`/admin/drivers/${v.driver_id}`)}
-              className="text-left text-sm text-slate-600 dark:text-slate-400 hover:text-amber-600 dark:hover:text-amber-400 transition-colors"
-            >
-              <div className="flex items-center gap-1.5">
-                <span className="font-medium">{driverName}</span>
-                {driverPhone && (
-                  <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
-                    {driverPhone}
-                  </span>
-                )}
-              </div>
-            </button>
-          );
-        }
-        // Vehicle has no assigned driver (driverId == null). Highlight the
-        // amber "Needs Driver" badge so admins can spot unassigned units in
-        // the All view and the Need Driver view; the badge also opens the
-        // vehicle profile where a driver can be assigned.
-        const rawStatus = v.current_status || (v.is_available ? 'available' : 'inactive');
-        const isAvailable = rawStatus === 'available' || rawStatus === 'assigned';
-        return (
-          <span className="inline-flex items-center gap-1.5">
-            <span className="text-sm text-slate-400">Unassigned</span>
-            {isAvailable && (
-              <button
-                onClick={() => navigate(`/admin/vehicles/${v.vehicle_id}`)}
-                className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-400 border border-amber-200 dark:border-amber-500/20 hover:bg-amber-100 dark:hover:bg-amber-500/20 transition-colors"
-                title="Assign a driver"
-              >
-                Needs Driver
-              </button>
-            )}
-          </span>
-        );
-      }
-    },
-    {
-      key: 'capacity',
-      header: 'Capacity',
-      render: (v) => (
-        <span className="text-sm text-slate-600 dark:text-slate-400">
-          {v.capacity_kg ? `${v.capacity_kg.toLocaleString()} kg` : '—'}
-        </span>
-      )
-    },
-    {
-      key: 'status',
-      header: 'Status',
-      render: (v) => {
-        const rawStatus = v.current_status || (v.is_available ? 'available' : 'inactive');
-        // Normalize legacy 'assigned' → 'on_trip' for display
-        const status = rawStatus === 'assigned' ? 'on_trip' : rawStatus;
-        const styles = {
-          available: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 border-emerald-200 dark:border-emerald-500/20',
-          on_trip: 'bg-blue-50 text-blue-700 dark:bg-blue-500/10 dark:text-blue-400 border-blue-200 dark:border-blue-500/20',
-          need_driver: 'bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-400 border-amber-200 dark:border-amber-500/20',
-          inactive: 'bg-slate-100 text-slate-600 dark:bg-slate-500/10 dark:text-slate-400 border-slate-200 dark:border-slate-500/20',
-        };
-        // Available vehicles with no assigned driver surface as Needs Driver here too,
-        // mirroring the Driver column badge when the Need Driver filter is active.
-        const needsDriver = status === 'available' && !v.driver_id &&
-          (!v.driver_name || v.driver_name === 'Unassigned');
-        const effectiveStatus = needsDriver ? 'need_driver' : status;
-        const label = needsDriver
-          ? 'Needs Driver'
-          : status === 'on_trip' ? 'On Trip' : status?.charAt(0).toUpperCase() + status?.slice(1) || 'Unknown';
-        return (
-          <span className={`inline-flex items-center px-2.5 py-1 rounded-md text-xs font-medium border ${styles[effectiveStatus] || styles.inactive}`}>
-            {label}
-          </span>
-        );
-      }
-    },
-    {
-      key: 'documents',
-      header: 'Documents',
-      render: (v) => {
-        const doc = getDocumentStatus(v);
-        const styles = {
-          green: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400',
-          amber: 'bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-400',
-          red: 'bg-red-50 text-red-700 dark:bg-red-500/10 dark:text-red-400',
-        };
-        return (
-          <span className={`inline-flex items-center px-2.5 py-1 rounded-md text-xs font-medium ${styles[doc.color]}`}>
-            {doc.label}
-          </span>
-        );
-      }
-    },
-    {
-      key: 'last_active',
-      header: 'Last Active',
-      render: (v) => (
-        <span className="text-sm text-slate-500 dark:text-slate-400 whitespace-nowrap">
-          {v.updated_at ? new Date(v.updated_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '—'}
-        </span>
-      )
-    },
-    {
-      key: 'actions',
-      header: '',
-      render: (v) => (
-        <div className="flex items-center gap-1">
-          <button
-            onClick={() => navigate(`/admin/vehicles/${v.vehicle_id}`)}
-            className="p-1.5 rounded-lg text-slate-500 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-500/10 transition-colors"
-            title="View details"
-          >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
-            </svg>
-          </button>
-        </div>
-      )
-    }
-  ], [navigate, owners, drivers]);
+  const segments = useMemo(() => [
+    { key: 'READY_TO_HIRE', label: 'Ready to Hire', value: statsSafe.readyToHire || 0, color: '#10B981' },
+    { key: 'NEEDS_DRIVER', label: 'Needs Driver', value: statsSafe.needsDriver || 0, color: '#F59E0B' },
+    { key: 'DOC_ALERT', label: 'Doc Alert', value: statsSafe.docAlert || 0, color: '#EF4444' },
+    { key: 'ON_TRIP', label: 'On Trip', value: statsSafe.onTrip || 0, color: '#2563EB' },
+    { key: 'INACTIVE', label: 'Inactive', value: statsSafe.inactive || 0, color: '#94A3B8' },
+  ], [statsSafe]);
 
-  const hasActiveFilters = statusFilter || typeFilter || ownerFilter || driverFilter || docFilter || search;
+  const kpiItems = useMemo(() => [
+    {
+      key: 'all',
+      label: 'Total Vehicles',
+      value: statsSafe.total || 0,
+      sublabel: 'Full fleet register',
+      icon: Truck,
+      color: '#0B1E3B',
+      bg: '#EFF6FF',
+    },
+    {
+      key: 'READY_TO_HIRE',
+      label: 'Ready to Hire',
+      value: statsSafe.readyToHire || 0,
+      sublabel: 'Driver paired · docs valid',
+      icon: CheckCircle2,
+      color: '#10B981',
+      bg: '#ECFDF5',
+    },
+    {
+      key: 'ON_TRIP',
+      label: 'On Trip',
+      value: statsSafe.onTrip || 0,
+      sublabel: 'Currently engaged on a trip',
+      icon: Activity,
+      color: '#2563EB',
+      bg: '#EFF6FF',
+    },
+    {
+      key: 'NEEDS_DRIVER',
+      label: 'Needs Driver',
+      value: statsSafe.needsDriver || 0,
+      sublabel: `${(statsSafe.needDriverMatches || 0).toLocaleString('en-IN')} match${statsSafe.needDriverMatches === 1 ? '' : 'es'} found`,
+      icon: UserPlus,
+      color: '#F59E0B',
+      bg: '#FEF3C7',
+    },
+    {
+      key: 'DOC_ALERT_OR_INACTIVE',
+      label: 'Doc Alert / Inactive',
+      value: (statsSafe.docAlert || 0) + (statsSafe.inactive || 0),
+      sublabel: `${statsSafe.docAlert || 0} doc alert · ${statsSafe.inactive || 0} inactive`,
+      icon: ShieldAlert,
+      color: '#EF4444',
+      bg: '#FEF2F2',
+    },
+  ], [statsSafe]);
 
-  // Defensive client-side guards mirroring the backend filters:
-  // - "Available": keep only vehicles that have an assigned driver.
-  // - "Need Driver": keep only vehicles that have NO assigned driver
-  //   (!row.driver && !row.driverId && row.driverName is unset/'Unassigned').
-  const displayedVehicles = useMemo(() => {
-    if (statusFilter === 'available') {
-      return vehicles.filter(v => Boolean(v.driver_id) || (v.driver_name && v.driver_name !== 'Unassigned'));
+  /* ── Actions ──────────────────────────────────────────────────────────── */
+  const openQuickPair = useCallback((focusIds = []) => {
+    setQuickPair({ open: true, focusIds: Array.isArray(focusIds) ? focusIds : [] });
+  }, []);
+
+  const openAssign = useCallback((row) => {
+    openQuickPair([row.vehicle_id]);
+  }, [openQuickPair]);
+
+  const openInspect = useCallback((row) => {
+    setInspectId(row?.vehicle_id ?? row ?? null);
+  }, []);
+
+  const openTripPicker = useCallback((row) => {
+    if (!row) return;
+    setTripPicker({
+      open: true,
+      vehicleId: row.vehicle_id,
+      driverId: row.driver_id || undefined,
+      label: row.vehicle_number || '',
+      driverLabel: row.driver_name || '',
+    });
+  }, []);
+
+  const handleToggleStatus = useCallback(async (row) => {
+    if (!row || busyId) return;
+    const isInactive = vehicleReadiness(row).state === 'INACTIVE';
+    if (!isInactive) {
+      const ok = typeof window !== 'undefined'
+        ? window.confirm(`Deactivate ${formatPlate(row.vehicle_number)}? It will stop appearing in ready-to-hire picks until reactivated.`)
+        : true;
+      if (!ok) return;
     }
-    if (statusFilter === 'need_driver') {
-      return vehicles.filter(v => !v.driver_id && !v.driver && (!v.driver_name || v.driver_name === 'Unassigned'));
+    setBusyId(row.vehicle_id);
+    try {
+      const res = await adminAPI.updateVehicle(row.vehicle_id, {
+        current_status: isInactive ? 'available' : 'inactive',
+      });
+      if (res?.data?.success === false) throw new Error(res.data.message || 'Update failed');
+      showToast(isInactive ? 'Vehicle reactivated' : 'Vehicle deactivated');
+      refreshAll({ silent: true, broadcast: true });
+    } catch (err) {
+      showToast(getErrorMessage(err, 'Could not update vehicle status'), 'error');
+    } finally {
+      setBusyId(null);
     }
-    return vehicles;
-  }, [vehicles, statusFilter]);
+  }, [busyId, showToast, refreshAll]);
+
+  const handleExportCsv = useCallback(() => {
+    if (!vehicles.length) {
+      showToast('No vehicles on this page to export', 'error');
+      return;
+    }
+    const columns = [
+      { label: 'Vehicle ID', value: (v) => v.vehicle_id },
+      { label: 'Vehicle Number', value: (v) => formatPlate(v.vehicle_number) },
+      { label: 'Type', value: (v) => vehicleTypeLabel(v.vehicle_type) },
+      { label: 'Size', value: (v) => vehicleSizeLabel(v) },
+      { label: 'Owner', value: (v) => v.owner_name || '' },
+      { label: 'Owner Mobile', value: (v) => formatMobile(v.owner_mobile || v.owner_phone) },
+      { label: 'Driver', value: (v) => v.driver_name || '' },
+      { label: 'Driver Mobile', value: (v) => formatMobile(v.driver_mobile || v.driver_phone) },
+      { label: 'Readiness', value: (v) => vehicleReadiness(v).state_label || '' },
+      { label: 'Ready State', value: (v) => vehicleReadiness(v).state || '' },
+      { label: 'Documents', value: (v) => (v.document_matrix || []).map((d) => `${d.key}:${d.status}`).join(' | ') },
+      { label: 'Active Trip', value: (v) => v.active_trip?.trip_number || v.active_trip?.trip_id || '' },
+      { label: 'Last Active', value: (v) => formatDate(v.updated_at || v.created_at) },
+    ];
+    downloadCsv(`vehicles-page-${pagination.page}.csv`, columns, vehicles);
+    showToast(`Exported ${vehicles.length} vehicle${vehicles.length === 1 ? '' : 's'}`);
+  }, [vehicles, pagination.page, showToast]);
+
+  const handleRegisterSuccess = useCallback(() => {
+    showToast('Vehicle registered');
+    refreshAll({ silent: true, broadcast: true });
+  }, [showToast, refreshAll]);
+
+  const toggleView = useCallback((mode) => {
+    setViewMode(mode);
+    try {
+      localStorage.setItem('admin-vehicles-view', mode);
+    } catch {
+      // ignore storage failures
+    }
+  }, []);
+
+  const totalPages = Math.max(1, pagination.pages || 1);
+  const goToPage = useCallback((next) => {
+    const safe = Math.min(Math.max(1, next), totalPages);
+    setPage(safe);
+  }, [totalPages]);
 
   return (
-    <AdminShell navItems={NAV_ITEMS} activeKey="vehicles">
-      <div className="space-y-5">
-        {/* Toast notification */}
-        {toast && (
-          <div className="fixed top-6 right-6 z-[100] animate-slide-down">
-            <div className={`px-5 py-3.5 rounded-2xl shadow-2xl border text-sm font-semibold flex items-center gap-3 ${
-              toast.type === 'success'
-                ? 'bg-emerald-50 dark:bg-emerald-900/50 border-emerald-200 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300'
-                : 'bg-red-50 dark:bg-red-900/50 border-red-200 dark:border-red-700 text-red-700 dark:text-red-300'
-            }`}>
-              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                {toast.type === 'success' ? (
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-                ) : (
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L4.082 16.5c-.77.833.192 2.5 1.732 2.5z" />
-                )}
-              </svg>
-              <span>{toast.message}</span>
-              <button onClick={() => setToast(null)} className="ml-3 opacity-50 hover:opacity-100 transition">
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                </svg>
-              </button>
-            </div>
-          </div>
-        )}
+    <AdminShell fullBleed>
+      <div className="min-h-[calc(100vh-64px)] w-full min-w-0 max-w-full overflow-x-hidden bg-[#EEF2F7]">
+        <div className="mx-auto w-full min-w-0 max-w-[1680px] px-4 pb-8 pt-4 sm:px-6 lg:px-8 lg:pb-10 lg:pt-5">
+          <div className="min-w-0 max-w-full space-y-4">
 
-        {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
-          <div>
-            <h1 className="bt-page-title">Vehicles</h1>
-            <p className="text-sm text-muted mt-1">
-              Manage your fleet, availability, assignments and vehicle documents
-            </p>
-          </div>
-          <button
-            onClick={() => navigate('/admin/drivers/register-resources', { state: { context: { sourcePage: 'vehicles' } } })}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500 text-white text-sm font-semibold hover:bg-amber-600 transition shadow-sm shadow-amber-500/20"
-          >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-            </svg>
-            + Register Resource
-          </button>
-        </div>
-
-        {/* KPI Cards */}
-        {stats && (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-            <KpiCard
-              title="Total Vehicles"
-              value={stats.total ?? 0}
-              sub="Registered"
-              accent="blue"
-              onClick={() => handleKpiClick('')}
-              active={!statusFilter}
-              ariaLabel="Show all vehicles"
-            />
-            <KpiCard
-              title="Available"
-              value={stats.available ?? 0}
-              sub="Ready for dispatch"
-              accent="emerald"
-              onClick={() => handleKpiClick('available')}
-              active={statusFilter === 'available'}
-              ariaLabel="Show available vehicles"
-            />
-            <KpiCard
-              title="On Trip"
-              value={stats.onTrip ?? 0}
-              sub="With driver"
-              accent="sky"
-              onClick={() => handleKpiClick('on_trip')}
-              active={statusFilter === 'on_trip'}
-              ariaLabel="Show vehicles on trip"
-            />
-            <KpiCard
-              title="Need Driver"
-              value={stats.needDriver ?? 0}
-              sub="No driver assigned"
-              accent="warning"
-              onClick={() => handleKpiClick('need_driver')}
-              active={statusFilter === 'need_driver'}
-              ariaLabel="Show vehicles that need a driver"
-            />
-            <KpiCard
-              title="Inactive"
-              value={stats.inactive ?? 0}
-              sub="Not available"
-              accent="slate"
-              onClick={() => handleKpiClick('inactive')}
-              active={statusFilter === 'inactive'}
-              ariaLabel="Show inactive vehicles"
-            />
-          </div>
-        )}
-
-        {/* Search + Filters */}
-        <div className="space-y-3">
-          {/* Search Bar */}
-          <div className="flex flex-col sm:flex-row gap-3">
-            <div className="relative flex-1 min-w-[200px]">
-              <div className="absolute inset-y-0 left-3 flex items-center pointer-events-none">
-                <svg className="w-4 h-4 text-muted" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-                </svg>
-              </div>
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search vehicle number, name, owner, driver..."
-                className="w-full pl-10 pr-10 py-2.5 rounded-xl border border-border/60 bg-card/40 text-sm font-medium placeholder:text-muted focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500/50 transition-all"
-                aria-label="Search vehicles"
-              />
-              {searchLoading && (
-                <div className="absolute inset-y-0 right-3 flex items-center">
-                  <svg className="animate-spin h-4 w-4 text-muted" viewBox="0 0 24 24" fill="none">
-                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                  </svg>
+            {/* Inner header */}
+            <header className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="text-[24px] font-bold leading-tight tracking-[-0.025em] text-[#0F172A]">Vehicles</h1>
+                  <span className="inline-flex items-center gap-1 rounded-full border border-[#E2E8F0] bg-white px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.08em] text-[#475569]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" />
+                    Fleet console
+                  </span>
                 </div>
-              )}
-              {search && !searchLoading && (
+                <p className="mt-1 text-[12.5px] text-[#64748B] tabular-nums">
+                  {stats
+                    ? `${Number(stats.total || 0).toLocaleString('en-IN')} vehicles · ${Number(stats.readyToHire || 0).toLocaleString('en-IN')} ready to hire · ${Number(stats.needsDriver || 0).toLocaleString('en-IN')} need a driver`
+                    : 'Live fleet readiness, owner-aware pairing and document compliance.'}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
                 <button
-                  onClick={handleClearSearch}
-                  className="absolute inset-y-0 right-3 flex items-center text-muted hover:text-text transition"
-                  aria-label="Clear search"
+                  type="button"
+                  onClick={() => openQuickPair([])}
+                  className="inline-flex h-9 items-center gap-2 rounded-[10px] bg-[#0B1E3B] px-3.5 text-[12px] font-bold text-white shadow-[0_4px_12px_-6px_rgba(11,30,59,0.65)] transition-colors hover:bg-[#14325B]"
                 >
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                  </svg>
+                  <UserPlus className="h-3.5 w-3.5 text-[#FCD34D]" />
+                  Quick Pair (<span className="tabular-nums">{Number(statsSafe.needDriverMatches || 0).toLocaleString('en-IN')}</span>)
                 </button>
-              )}
-            </div>
-          </div>
+                <button
+                  type="button"
+                  onClick={handleExportCsv}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-[#CBD5E1] bg-white px-3.5 text-[12px] font-semibold text-[#334155] transition-colors hover:border-[#94A3B8] hover:bg-[#F8FAFC]"
+                >
+                  <Download className="h-3.5 w-3.5" /> Export CSV
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowRegister(true)}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-[10px] bg-[#F59E0B] px-3.5 text-[12px] font-bold text-[#0B1E3B] shadow-[0_4px_12px_-4px_rgba(245,158,11,0.65)] transition-colors hover:bg-[#D97706] hover:text-white"
+                >
+                  <Plus className="h-4 w-4" /> Register Resource
+                </button>
+              </div>
+            </header>
 
-          {/* Filter Dropdowns */}
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={typeFilter}
-              onChange={(e) => handleFilterChange('type', e.target.value)}
-              className="px-3 py-2 rounded-xl border border-border/60 bg-card/40 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all"
-            >
-              {VEHICLE_TYPE_OPTIONS.map(opt => (
-                <option key={opt.value} value={opt.value}>{opt.label}</option>
-              ))}
-            </select>
+            {statsError ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#FDE68A] bg-[#FEF3C7] px-3 py-2 text-[12px] font-medium text-[#92400E]">
+                <span className="inline-flex items-center gap-1.5">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" /> KPI counts unavailable: {statsError}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => fetchStats()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#FDE68A] bg-white px-2.5 py-1 text-[11px] font-bold text-[#92400E] hover:bg-[#FFFBEB]"
+                >
+                  <RefreshCw className="h-3 w-3" /> Retry
+                </button>
+              </div>
+            ) : null}
 
-            <select
-              value={statusFilter}
-              onChange={(e) => handleFilterChange('status', e.target.value)}
-              className="px-3 py-2 rounded-xl border border-border/60 bg-card/40 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all"
-            >
-              {STATUS_OPTIONS.map(opt => (
-                <option key={opt.value} value={opt.value}>{opt.label}</option>
-              ))}
-            </select>
+            {/* Readiness strip */}
+            <FleetReadinessBar
+              title="Vehicle readiness"
+              subtitle="Mutually exclusive buckets — click any segment to filter the table."
+              segments={segments}
+              total={statsSafe.total || 0}
+              loading={statsLoading && !stats}
+              activeSegment={['READY_TO_HIRE', 'NEEDS_DRIVER', 'DOC_ALERT', 'ON_TRIP', 'INACTIVE'].includes(String(statusFilter).toUpperCase()) ? String(statusFilter).toUpperCase() : null}
+              onSelectSegment={handleSegmentSelect}
+            />
 
-            <select
-              value={ownerFilter}
-              onChange={(e) => handleFilterChange('owner_id', e.target.value)}
-              className="px-3 py-2 rounded-xl border border-border/60 bg-card/40 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all"
-            >
-              <option value="">All Owners</option>
-              {owners.map(owner => (
-                <option key={owner.owner_id} value={owner.owner_id}>{owner.owner_name}</option>
-              ))}
-            </select>
+            {/* KPI cards */}
+            <FleetKpiCards
+              items={kpiItems}
+              loading={statsLoading && !stats}
+              activeKey={activeKpiKey}
+              onSelect={handleKpiSelect}
+            />
 
-            <select
-              value={driverFilter}
-              onChange={(e) => handleFilterChange('driver_id', e.target.value)}
-              className="px-3 py-2 rounded-xl border border-border/60 bg-card/40 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all"
-            >
-              <option value="">All Drivers</option>
-              {drivers.map(driver => (
-                <option key={driver.driver_id} value={driver.driver_id}>{driver.driver_name}</option>
-              ))}
-            </select>
+            {/* Toolbar */}
+            <section className="min-w-0 max-w-full rounded-2xl border border-[#E2E8F0] bg-white p-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)] sm:p-4">
+              <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+                <div className="relative min-w-0 w-full xl:max-w-[360px]">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
+                  <input
+                    type="text"
+                    value={search}
+                    onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+                    placeholder="Search plate, type, owner, mobile or driver…"
+                    className="h-10 w-full rounded-[10px] border border-[#CBD5E1] bg-white pl-9 pr-9 text-[13px] text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none focus:ring-4 focus:ring-[#2563EB]/10"
+                    aria-label="Search vehicles"
+                  />
+                  {search ? (
+                    <button
+                      type="button"
+                      onClick={() => { setSearch(''); setPage(1); }}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-[#94A3B8] hover:bg-slate-100 hover:text-[#0F172A]"
+                      aria-label="Clear search"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  ) : null}
+                </div>
 
-            <select
-              value={docFilter}
-              onChange={(e) => handleFilterChange('document_status', e.target.value)}
-              className="px-3 py-2 rounded-xl border border-border/60 bg-card/40 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-amber-500/30 transition-all"
-            >
-              {DOCUMENT_STATUS_OPTIONS.map(opt => (
-                <option key={opt.value} value={opt.value}>{opt.label}</option>
-              ))}
-            </select>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center rounded-[10px] border border-[#CBD5E1] bg-white p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => toggleView('table')}
+                      aria-pressed={viewMode === 'table'}
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-semibold transition-colors ${
+                        viewMode === 'table' ? 'bg-[#0B1E3B] text-white' : 'text-[#475569] hover:bg-[#F8FAFC]'
+                      }`}
+                    >
+                      <List className="h-3.5 w-3.5" /> Table
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleView('cards')}
+                      aria-pressed={viewMode === 'cards'}
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-semibold transition-colors ${
+                        viewMode === 'cards' ? 'bg-[#0B1E3B] text-white' : 'text-[#475569] hover:bg-[#F8FAFC]'
+                      }`}
+                    >
+                      <LayoutGrid className="h-3.5 w-3.5" /> Cards
+                    </button>
+                  </div>
 
-            {hasActiveFilters && (
-              <button
-                onClick={handleClearFilters}
-                className="px-3 py-2 rounded-xl border border-border/60 text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-red-600 hover:border-red-300 transition-all"
-              >
-                Clear Filters
-              </button>
+                  <select
+                    value={typeFilter}
+                    onChange={(e) => { setTypeFilter(e.target.value); setPage(1); }}
+                    className="h-9 rounded-[10px] border border-[#CBD5E1] bg-white px-2.5 text-[12px] font-medium text-[#334155] focus:border-[#2563EB] focus:outline-none"
+                    aria-label="Filter by vehicle type"
+                  >
+                    <option value="">All Types</option>
+                    {typeOptions.map((t) => (
+                      <option key={t} value={t}>{vehicleTypeLabel(t)}</option>
+                    ))}
+                  </select>
+
+                  <select
+                    value={ownerFilter}
+                    onChange={(e) => { setOwnerFilter(e.target.value); setPage(1); }}
+                    className="h-9 max-w-[170px] rounded-[10px] border border-[#CBD5E1] bg-white px-2.5 text-[12px] font-medium text-[#334155] focus:border-[#2563EB] focus:outline-none"
+                    aria-label="Filter by owner"
+                  >
+                    <option value="">All Owners</option>
+                    {owners.map((o) => (
+                      <option key={o.owner_id} value={String(o.owner_id)}>
+                        {o.company_name || o.owner_name || `Owner #${o.owner_id}`}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    value={driverFilter}
+                    onChange={(e) => { setDriverFilter(e.target.value); setPage(1); }}
+                    className="h-9 max-w-[170px] rounded-[10px] border border-[#CBD5E1] bg-white px-2.5 text-[12px] font-medium text-[#334155] focus:border-[#2563EB] focus:outline-none"
+                    aria-label="Filter by driver"
+                  >
+                    <option value="">All Drivers</option>
+                    {drivers.map((d) => (
+                      <option key={d.driver_id} value={String(d.driver_id)}>
+                        {d.driver_name || `Driver #${d.driver_id}`}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    value={docFilter}
+                    onChange={(e) => { setDocFilter(e.target.value); setPage(1); }}
+                    className="h-9 rounded-[10px] border border-[#CBD5E1] bg-white px-2.5 text-[12px] font-medium text-[#334155] focus:border-[#2563EB] focus:outline-none"
+                    aria-label="Filter by document status"
+                  >
+                    <option value="">All Documents</option>
+                    <option value="valid">Valid</option>
+                    <option value="expiring">Expiring soon</option>
+                    <option value="expired">Expired</option>
+                    <option value="missing">Not recorded</option>
+                  </select>
+
+                  {hasActiveFilters ? (
+                    <button
+                      type="button"
+                      onClick={clearAllFilters}
+                      className="inline-flex h-9 items-center gap-1 rounded-[10px] border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 text-[11.5px] font-semibold text-[#475569] hover:border-[#CBD5E1] hover:text-[#0F172A]"
+                    >
+                      <X className="h-3 w-3" /> Clear
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+
+              {/* Chips */}
+              <div className="mt-3 -mx-1 flex max-w-full items-center gap-1.5 overflow-x-auto px-1 pb-1" role="tablist" aria-label="Vehicle readiness filters">
+                {CHIPS.map((chip) => {
+                  const active = activeChip === chip.key && !(chip.key === '' && statusFilter && !activeChip);
+                  const isActive = chip.key === ''
+                    ? statusFilter === ''
+                    : statusFilter === chip.key;
+                  return (
+                    <button
+                      key={chip.key || 'all'}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      onClick={() => applyStatus(chip.key)}
+                      className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-[11.5px] font-semibold transition-colors ${
+                        isActive
+                          ? 'border-[#0B1E3B] bg-[#0B1E3B] text-white'
+                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#475569] hover:border-[#CBD5E1] hover:text-[#0F172A]'
+                      }`}
+                    >
+                      {chip.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Error banner */}
+            {error ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-[12.5px] font-medium text-[#B91C1C]">
+                <span className="inline-flex items-center gap-1.5">
+                  <AlertTriangle className="h-4 w-4 shrink-0" /> {error}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => fetchVehicles()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#FCA5A5] bg-white px-3 py-1.5 text-[11.5px] font-bold text-[#B91C1C] hover:bg-[#FEF2F2]"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" /> Retry
+                </button>
+              </div>
+            ) : null}
+
+            {/* Loading / Empty / Data */}
+            {loading && vehicles.length === 0 ? (
+              <div className="rounded-2xl border border-[#E2E8F0] bg-white p-4">
+                <div className="space-y-3">
+                  {[0, 1, 2, 3, 4, 5].map((i) => (
+                    <div key={i} className="flex items-center gap-3">
+                      <div className="h-8 w-24 animate-pulse rounded-lg bg-slate-100" />
+                      <div className="h-3 w-32 animate-pulse rounded bg-slate-100" />
+                      <div className="h-3 w-28 animate-pulse rounded bg-slate-100" />
+                      <div className="ml-auto h-7 w-20 animate-pulse rounded-lg bg-slate-100" />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : !loading && vehicles.length === 0 ? (
+              <div className="flex flex-col items-center justify-center rounded-2xl border border-[#E2E8F0] bg-white px-4 py-14 text-center">
+                <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#EFF6FF] text-[#2563EB]">
+                  <Truck className="h-7 w-7" />
+                </span>
+                <p className="mt-3 text-[15px] font-bold text-[#0F172A]">
+                  {hasActiveFilters ? 'No vehicles match these filters' : 'No vehicles registered yet'}
+                </p>
+                <p className="mt-1 max-w-md text-[12px] text-[#64748B]">
+                  {hasActiveFilters
+                    ? 'Try clearing a filter or chip to see the full fleet register.'
+                    : 'Register a vehicle under a transport owner to start tracking readiness and pairing.'}
+                </p>
+                {hasActiveFilters ? (
+                  <button
+                    type="button"
+                    onClick={clearAllFilters}
+                    className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2 text-[12px] font-semibold text-[#334155] hover:bg-[#F8FAFC]"
+                  >
+                    <X className="h-3.5 w-3.5" /> Clear filters
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowRegister(true)}
+                    className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-[#F59E0B] px-3.5 py-2 text-[12px] font-bold text-[#0B1E3B] hover:bg-[#D97706] hover:text-white"
+                  >
+                    <Plus className="h-4 w-4" /> Register Resource
+                  </button>
+                )}
+              </div>
+            ) : viewMode === 'cards' ? (
+              <div className={`grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3 ${loading ? 'opacity-60 transition-opacity' : ''}`}>
+                {vehicles.map((row) => (
+                  <VehicleCard
+                    key={row.vehicle_id}
+                    row={row}
+                    onInspect={() => openInspect(row)}
+                    onAssign={() => openAssign(row)}
+                    onAddSize={() => openInspect(row)}
+                    onHire={() => openTripPicker(row)}
+                    onToggle={() => handleToggleStatus(row)}
+                    busy={busyId === row.vehicle_id}
+                  />
+                ))}
+              </div>
+            ) : (
+              <div className="min-w-0 max-w-full overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+                <div className="max-w-full overflow-x-auto">
+                  <table className={`w-full min-w-[1180px] border-collapse text-left ${loading ? 'opacity-60 transition-opacity' : ''}`}>
+                    <thead>
+                      <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC]">
+                        {['Vehicle', 'Owner / Vendor', 'Driver', 'Status', 'Documents', 'Last Active / Trip', 'Actions'].map((label) => (
+                          <th
+                            key={label}
+                            scope="col"
+                            className="whitespace-nowrap px-4 py-2.5 text-[10px] font-bold uppercase tracking-[0.08em] text-[#64748B]"
+                          >
+                            {label}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F1F5F9]">
+                      {vehicles.map((row) => {
+                        const readiness = vehicleReadiness(row);
+                        const isInactive = readiness.state === 'INACTIVE';
+                        return (
+                          <tr key={row.vehicle_id} className="align-top transition-colors hover:bg-[#F8FAFC]">
+                            <td className="px-4 py-3">
+                              <button
+                                type="button"
+                                onClick={() => openInspect(row)}
+                                className="font-mono text-[13px] font-bold tracking-[0.02em] text-[#0F172A] hover:text-[#2563EB] hover:underline"
+                                title={`Inspect ${formatPlate(row.vehicle_number)}`}
+                              >
+                                {formatPlate(row.vehicle_number)}
+                              </button>
+                              <p className="mt-0.5 max-w-[200px] truncate text-[11.5px] text-[#334155]">
+                                {vehicleTypeLabel(row.vehicle_type) || 'Type not set'}
+                                {row.vehicle_name ? ` · ${row.vehicle_name}` : ''}
+                              </p>
+                              <SizeCell row={row} onAddSize={openInspect} />
+                            </td>
+                            <td className="px-4 py-3">
+                              <OwnerCell row={row} onAddMobile={openInspect} />
+                            </td>
+                            <td className="px-4 py-3">
+                              <DriverCell row={row} onAssign={openAssign} onInspect={openInspect} />
+                            </td>
+                            <td className="px-4 py-3">
+                              <ReadinessPill row={row} />
+                              {readiness.missing_capacity ? (
+                                <p className="mt-1 text-[10px] font-semibold text-[#92400E]">Size missing</p>
+                              ) : null}
+                            </td>
+                            <td className="px-4 py-3">
+                              <DocumentDots
+                                documents={row.document_matrix}
+                                vehicle={row}
+                                readiness={readiness}
+                              />
+                              <p className="mt-1 text-[10px] text-[#94A3B8]">RC · INS · FIT · PMT · PUC</p>
+                            </td>
+                            <td className="px-4 py-3">
+                              <TripCell row={row} />
+                            </td>
+                            <td className="px-4 py-3">
+                              <div className="flex items-center gap-1.5">
+                                {readiness.state === 'ON_TRIP' ? (
+                                  <>
+                                    {readiness.driverMissingOnTrip ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => openTripPicker(row)}
+                                        title="This vehicle is on an active trip but has no driver paired. Click to attach a driver."
+                                        className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg bg-[#F59E0B] px-2.5 text-[11.5px] font-bold text-[#0B1E3B] transition-colors hover:bg-[#D97706]"
+                                      >
+                                        + Attach Driver <ArrowRight className="h-3 w-3" />
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        disabled
+                                        className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg bg-slate-200 px-2.5 text-[11.5px] font-bold text-slate-500 cursor-not-allowed"
+                                        title={`On trip ${readiness.active_trip?.trip_number || readiness.active_trip?.trip_id || 'active trip'}`}
+                                      >
+                                        <span className="inline-flex items-center gap-1">
+                                          <Activity className="h-3 w-3" /> On Trip
+                                        </span>
+                                      </button>
+                                    )}
+                                    {readiness.active_trip?.trip_id && (
+                                      <a
+                                        href={`/admin/trips/${readiness.active_trip.trip_id}`}
+                                        onClick={(e) => e.stopPropagation()}
+                                        className="inline-flex h-8 items-center rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 text-[11.5px] font-semibold text-[#1D4ED8] hover:bg-[#DBEAFE]"
+                                        title="View trip"
+                                      >
+                                        View Trip <ExternalLink className="h-3 w-3" />
+                                      </a>
+                                    )}
+                                  </>
+                                ) : readiness.state === 'READY_TO_HIRE' ? (
+                                  <button
+                                    type="button"
+                                    disabled={isInactive}
+                                    onClick={() => openTripPicker(row)}
+                                    title={isInactive ? 'Reactivate vehicle to hire it' : 'Pick a trip and use this vehicle in Vehicle Hire'}
+                                    className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg bg-[#0B1E3B] px-2.5 text-[11.5px] font-bold text-white transition-colors hover:bg-[#14325B] disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
+                                  >
+                                    Hire <ArrowRight className="h-3 w-3" />
+                                  </button>
+                                ) : readiness.state === 'NEEDS_DRIVER' ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => openAssign(row)}
+                                    title="Assign a driver first before hiring"
+                                    className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg border border-[#FDE68A] bg-[#FEF3C7] px-2.5 text-[11.5px] font-bold text-[#92400E] transition-colors hover:bg-[#FDE68A]"
+                                  >
+                                    + Assign Driver <ArrowRight className="h-3 w-3" />
+                                  </button>
+                                ) : readiness.state === 'DOC_ALERT' ? (
+                                  <button
+                                    type="button"
+                                    disabled
+                                    className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg bg-[#FEF2F2] px-2.5 text-[11.5px] font-bold text-[#B91C1C] cursor-not-allowed"
+                                    title={readiness.blocking_reasons?.map(r => r.label).join(', ') || 'Document/compliance alert — resolve before hiring'}
+                                  >
+                                    <ShieldAlert className="h-3 w-3" /> Doc Alert
+                                  </button>
+                                ) : readiness.state === 'INACTIVE' ? (
+                                  <button
+                                    type="button"
+                                    disabled
+                                    className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg bg-slate-100 px-2.5 text-[11.5px] font-bold text-slate-400 cursor-not-allowed"
+                                    title="Vehicle is inactive — reactivate to hire"
+                                  >
+                                    <X className="h-3 w-3" /> Inactive
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled
+                                    className="inline-flex h-8 items-center gap-1 whitespace-nowrap rounded-lg bg-slate-100 px-2.5 text-[11.5px] font-bold text-slate-400 cursor-not-allowed"
+                                  >
+                                    Not Ready
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => openInspect(row)}
+                                  className="inline-flex h-8 items-center rounded-lg border border-[#E2E8F0] bg-white px-2.5 text-[11.5px] font-semibold text-[#334155] transition-colors hover:border-[#CBD5E1] hover:bg-[#F8FAFC]"
+                                >
+                                  Inspect
+                                </button>
+                                <RowMenu
+                                  row={row}
+                                  busy={busyId === row.vehicle_id}
+                                  onInspect={openInspect}
+                                  onPair={openAssign}
+                                  onDocs={openInspect}
+                                  onToggleStatus={handleToggleStatus}
+                                />
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
             )}
+
+            {/* Pagination */}
+            {!loading && vehicles.length > 0 ? (
+              <div className="flex flex-col gap-2 rounded-2xl border border-[#E2E8F0] bg-white px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                <p className="text-[11.5px] text-[#64748B] tabular-nums">
+                  Showing <span className="font-bold text-[#0F172A]">{vehicles.length}</span> of{' '}
+                  <span className="font-bold text-[#0F172A]">{Number(pagination.total || 0).toLocaleString('en-IN')}</span> vehicles
+                  {loading ? ' · refreshing…' : ''}
+                </p>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={page <= 1}
+                    onClick={() => goToPage(page - 1)}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 text-[11.5px] font-semibold text-[#334155] disabled:opacity-40"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" /> Previous
+                  </button>
+                  <span className="px-1.5 text-[11.5px] text-[#64748B] tabular-nums">
+                    Page {pagination.page || page} of {totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={page >= totalPages}
+                    onClick={() => goToPage(page + 1)}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 text-[11.5px] font-semibold text-[#334155] disabled:opacity-40"
+                  >
+                    Next <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ) : null}
           </div>
         </div>
-
-        {/* Error State */}
-        {error && !loading && (
-          <div className="rounded-2xl border border-red-500/30 bg-red-500/5 p-6 text-center">
-            <div className="text-red-500 font-semibold mb-2">Unable to load vehicles</div>
-            <div className="text-sm text-muted mb-4">{error}</div>
-            <button
-              onClick={() => fetchVehicles(1)}
-              className="px-5 py-2 rounded-xl bg-amber-500 text-white text-sm font-semibold hover:bg-amber-600 transition"
-            >
-              Retry
-            </button>
-          </div>
-        )}
-
-        {/* Loading */}
-        {loading && (
-          <div className="space-y-3">
-            <LoadingSkeleton className="h-12 w-full" />
-            {Array.from({ length: 5 }).map((_, i) => (
-              <LoadingSkeleton key={i} className="h-16 w-full" />
-            ))}
-          </div>
-        )}
-
-        {/* Empty State */}
-        {!loading && !error && displayedVehicles.length === 0 && (
-          <div className="rounded-2xl border border-border/60 bg-card/40 p-10 text-center">
-            <div className="w-16 h-16 rounded-2xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center mx-auto mb-4">
-              <svg className="w-8 h-8 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 17a2 2 0 11-4 0 2 2 0 014 0zM19 17a2 2 0 11-4 0 2 2 0 014 0zM13 16V6a1 1 0 00-1-1H4a1 1 0 00-1 1v10a1 1 0 001 1h1m8-1a1 1 0 01-1 1H9m4-1V8a1 1 0 011-1h2.586a1 1 0 01.707.293l3.414 3.414a1 1 0 01.293.707V16a1 1 0 01-1 1h-1m-6-1a1 1 0 001 1h1M5 17a2 2 0 104 0m-4 0a2 2 0 114 0m6 0a2 2 0 104 0m-4 0a2 2 0 114 0" />
-              </svg>
-            </div>
-            {statusFilter === 'available' ? (
-              <>
-                <h3 className="text-base font-semibold text-text mb-1">No vehicles ready for dispatch</h3>
-                <p className="text-sm text-muted max-w-md mx-auto mb-4">No available vehicles with an assigned driver found. Vehicles shown under “All” that have no driver are marked “Needs Driver”.</p>
-                <button
-                  onClick={handleClearFilters}
-                  className="px-5 py-2.5 rounded-xl bg-amber-500 text-white text-sm font-semibold hover:bg-amber-600 transition"
-                >
-                  View all vehicles
-                </button>
-              </>
-            ) : statusFilter === 'need_driver' ? (
-              <>
-                <h3 className="text-base font-semibold text-text mb-1">No vehicles need a driver</h3>
-                <p className="text-sm text-muted max-w-md mx-auto mb-4">Every active vehicle already has an assigned driver.</p>
-                <button
-                  onClick={handleClearFilters}
-                  className="px-5 py-2.5 rounded-xl bg-amber-500 text-white text-sm font-semibold hover:bg-amber-600 transition"
-                >
-                  View all vehicles
-                </button>
-              </>
-            ) : debouncedSearchValue || hasActiveFilters ? (
-              <>
-                <h3 className="text-base font-semibold text-text mb-1">No vehicles found</h3>
-                <p className="text-sm text-muted max-w-md mx-auto mb-4">Try adjusting your search or filters.</p>
-                <button
-                  onClick={handleClearFilters}
-                  className="px-5 py-2.5 rounded-xl bg-amber-500 text-white text-sm font-semibold hover:bg-amber-600 transition"
-                >
-                  Clear Filters
-                </button>
-              </>
-            ) : (
-              <>
-                <h3 className="text-base font-semibold text-text mb-1">No vehicles in your fleet</h3>
-                <p className="text-sm text-muted max-w-md mx-auto mb-6">
-                  Add your first vehicle to start managing your transport fleet.
-                </p>
-                <button
-                  onClick={() => navigate('/admin/drivers/register-resources', { state: { context: { sourcePage: 'vehicles' } } })}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-500 text-white text-sm font-semibold hover:bg-amber-600 transition shadow-lg shadow-amber-500/20"
-                >
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-                  </svg>
-                  + Register Resource
-                </button>
-              </>
-            )}
-          </div>
-        )}
-
-        {/* Table */}
-        {!loading && !error && displayedVehicles.length > 0 && (
-          <div className="rounded-2xl border border-border/60 bg-card/40 overflow-hidden">
-            <PremiumTable
-              columns={columns}
-              rows={displayedVehicles.map(v => ({ ...v, id: v.vehicle_id }))}
-              loading={false}
-            />
-          </div>
-        )}
-
-        {/* Pagination */}
-        {!loading && !error && pagination.pages > 1 && (
-          <div className="flex items-center justify-between pt-2">
-            <div className="text-sm text-muted">
-              Showing {(pagination.page - 1) * pagination.limit + 1}–{Math.min(pagination.page * pagination.limit, pagination.total)} of {pagination.total}
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => handlePageChange(pagination.page - 1)}
-                disabled={pagination.page <= 1}
-                className="px-3 py-2 rounded-xl border border-border/60 bg-card/40 text-sm font-medium hover:bg-hover/60 transition disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                ← Prev
-              </button>
-              <span className="text-sm text-muted">
-                Page {pagination.page} of {pagination.pages}
-              </span>
-              <button
-                onClick={() => handlePageChange(pagination.page + 1)}
-                disabled={pagination.page >= pagination.pages}
-                className="px-3 py-2 rounded-xl border border-border/60 bg-card/40 text-sm font-medium hover:bg-hover/60 transition disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                Next →
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Registration now opens as a dedicated full-screen workspace at
-            /admin/drivers/register-resources (see the + Register Resource
-            button above). The old inline modal has been removed. */}
       </div>
+
+      {/* Modals & Drawers */}
+      <VehicleRegisterModal
+        isOpen={showRegister}
+        onClose={() => setShowRegister(false)}
+        onSuccess={handleRegisterSuccess}
+      />
+
+      <QuickPairModal
+        isOpen={quickPair.open}
+        onClose={() => setQuickPair((p) => ({ ...p, open: false }))}
+        mode="vehicles"
+        focusIds={quickPair.focusIds}
+        seedVehicles={vehicles}
+        onCompleted={() => refreshAll({ silent: true, broadcast: true })}
+      />
+
+      <VehicleDetailDrawer
+        isOpen={Boolean(inspectId)}
+        vehicleId={inspectId}
+        onClose={() => setInspectId(null)}
+        onChanged={() => refreshAll({ silent: true, broadcast: true })}
+      />
+
+      <TripPickerForHireModal
+        isOpen={tripPicker.open}
+        onClose={() => setTripPicker((p) => ({ ...p, open: false }))}
+        vehicleId={tripPicker.vehicleId}
+        driverId={tripPicker.driverId}
+        vehicleLabel={tripPicker.label}
+        driverLabel={tripPicker.driverLabel}
+      />
+
+      {toast ? (
+        <div
+          role="status"
+          className={`fixed bottom-4 right-4 z-[95] max-w-[92vw] rounded-xl border px-3.5 py-2.5 text-[12px] font-semibold shadow-lg ${
+            toast.type === 'error'
+              ? 'border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C]'
+              : 'border-[#A7F3D0] bg-[#ECFDF5] text-[#065F46]'
+          }`}
+        >
+          {toast.message}
+        </div>
+      ) : null}
     </AdminShell>
+  );
+}
+
+/* ── Card view ──────────────────────────────────────────────────────────── */
+function VehicleCard({ row, onInspect, onAssign, onHire, onToggle, busy }) {
+  const readiness = vehicleReadiness(row);
+  const meta = readinessMeta(readiness.state, 'vehicle');
+  const isInactive = readiness.state === 'INACTIVE';
+  const mobile = row.owner_mobile || row.owner_phone || '';
+  const hasDriver = Boolean(row.driver_id || row.driver_name);
+  return (
+    <article className="flex min-w-0 flex-col rounded-2xl border border-[#E2E8F0] bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-shadow hover:shadow-[0_10px_26px_-18px_rgba(15,23,42,0.35)]">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <button
+            type="button"
+            onClick={onInspect}
+            className="truncate font-mono text-[14px] font-bold tracking-[0.02em] text-[#0F172A] hover:text-[#2563EB] hover:underline"
+          >
+            {formatPlate(row.vehicle_number)}
+          </button>
+          <p className="mt-0.5 truncate text-[11.5px] text-[#64748B]">
+            {[vehicleTypeLabel(row.vehicle_type), vehicleSizeLabel(row), row.vehicle_name].filter(Boolean).join(' · ') || 'Specifications incomplete'}
+          </p>
+        </div>
+        <span
+          className="inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold"
+          style={{ backgroundColor: meta.bg, borderColor: meta.border, color: meta.text }}
+        >
+          <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: meta.dot }} />
+          {readiness.state_label || meta.label}
+        </span>
+      </div>
+
+      <div className="mt-3 flex flex-wrap gap-1.5">
+        {!vehicleSizeLabel(row) ? (
+          <button
+            type="button"
+            onClick={onInspect}
+            className="inline-flex items-center gap-1 rounded-md border border-[#FDE68A] bg-[#FEF3C7] px-2 py-1 text-[10.5px] font-bold text-[#92400E] hover:bg-[#FDE68A]"
+          >
+            <AlertTriangle className="h-3 w-3" /> Add size
+          </button>
+        ) : null}
+        {!mobile && row.owner_id ? (
+          <button
+            type="button"
+            onClick={onInspect}
+            className="inline-flex items-center gap-1 rounded-md border border-[#FDE68A] bg-[#FEF3C7] px-2 py-1 text-[10.5px] font-bold text-[#92400E] hover:bg-[#FDE68A]"
+          >
+            <AlertTriangle className="h-3 w-3" /> Add mobile
+          </button>
+        ) : null}
+      </div>
+
+      <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 border-t border-[#F1F5F9] pt-3">
+        <div className="min-w-0">
+          <dt className="text-[9.5px] font-bold uppercase tracking-[0.08em] text-[#94A3B8]">Owner</dt>
+          <dd className="mt-0.5 truncate text-[12px] font-semibold text-[#0F172A]" title={row.owner_name || ''}>
+            {row.owner_name || 'Owner not linked'}
+          </dd>
+          <dd className="mt-0.5 text-[10.5px] text-[#64748B] tabular-nums">
+            {mobile ? formatMobile(mobile) : 'Mobile missing'}
+          </dd>
+        </div>
+        <div className="min-w-0">
+          <dt className="text-[9.5px] font-bold uppercase tracking-[0.08em] text-[#94A3B8]">Driver</dt>
+          {hasDriver ? (
+            <>
+              <dd className="mt-0.5 truncate text-[12px] font-semibold text-[#0F172A]">{row.driver_name || '—'}</dd>
+              <dd className="mt-0.5 truncate text-[10.5px] text-[#64748B] tabular-nums">
+                {formatMobile(row.driver_mobile || row.driver_phone) || 'Mobile missing'}
+              </dd>
+            </>
+          ) : (
+            <dd className="mt-0.5">
+              <button
+                type="button"
+                onClick={onAssign}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#FDE68A] bg-[#FEF3C7] px-2 py-1 text-[10.5px] font-bold text-[#92400E] hover:bg-[#FDE68A]"
+              >
+                <UserPlus className="h-3 w-3" /> Assign Driver
+              </button>
+              {row.suggested_driver?._pair_match?.same_owner !== false && row.suggested_driver ? (
+                <p className="mt-1 truncate text-[10.5px] text-[#047857]">Same-owner match available</p>
+              ) : null}
+            </dd>
+          )}
+        </div>
+      </dl>
+
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#F1F5F9] pt-3">
+        <DocumentDots documents={row.document_matrix} vehicle={row} readiness={readiness} size="sm" />
+        {row.active_trip?.trip_id ? (
+          <Link
+            to={`/admin/trips/${row.active_trip.trip_id}`}
+            className="inline-flex items-center gap-1 font-mono text-[10.5px] font-bold text-[#2563EB] hover:underline"
+          >
+            {row.active_trip.trip_number || `Trip #${row.active_trip.trip_id}`}
+            <ExternalLink className="h-2.5 w-2.5" />
+          </Link>
+        ) : (
+          <span className="text-[10.5px] text-[#94A3B8] tabular-nums">{formatDate(row.updated_at || row.created_at) || '—'}</span>
+        )}
+      </div>
+
+      <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-[#F1F5F9] pt-3">
+        <button
+          type="button"
+          disabled={isInactive}
+          onClick={onHire}
+          className="inline-flex h-8 flex-1 items-center justify-center gap-1 rounded-lg bg-[#0B1E3B] px-2.5 text-[11.5px] font-bold text-white hover:bg-[#14325B] disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
+        >
+          Hire <ArrowRight className="h-3 w-3" />
+        </button>
+        <button
+          type="button"
+          onClick={onInspect}
+          className="inline-flex h-8 items-center rounded-lg border border-[#E2E8F0] bg-white px-2.5 text-[11.5px] font-semibold text-[#334155] hover:bg-[#F8FAFC]"
+        >
+          Inspect
+        </button>
+        {!hasDriver ? (
+          <button
+            type="button"
+            onClick={onAssign}
+            className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 text-[11.5px] font-semibold text-[#334155] hover:bg-[#F8FAFC]"
+          >
+            <UserPlus className="h-3.5 w-3.5" /> Pair
+          </button>
+        ) : null}
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onToggle}
+          className={`inline-flex h-8 items-center rounded-lg border px-2.5 text-[11.5px] font-semibold disabled:opacity-50 ${
+            isInactive
+              ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#047857] hover:bg-[#D1FAE5]'
+              : 'border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C] hover:bg-[#FEE2E2]'
+          }`}
+        >
+          {isInactive ? 'Reactivate' : 'Deactivate'}
+        </button>
+      </div>
+    </article>
   );
 }

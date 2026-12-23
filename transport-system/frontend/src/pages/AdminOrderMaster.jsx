@@ -50,6 +50,7 @@ import {
 
 import { adminAPI } from '../services/api';
 import { vehicleHireAPI } from '../services/vehicleHireAPI';
+import { buildVehicleHirePath } from '../components/admin-premium/enquiries/hireHandoff';
 import AdminShell from '../components/admin-premium/layout/AdminShell';
 import { DEFAULT_NAV_ITEMS } from '../components/admin-premium/layout/AdminSidebar';
 import OrderLifecycle from '../components/admin-premium/orders/OrderLifecycle';
@@ -624,17 +625,18 @@ export default function AdminOrderMaster() {
         case 'vehicle_hire': {
           // The vehicle PROCESS workspace. `/vehicle-hire` is the canonical
           // Universal Vehicle Hire page for actually engaging a truck.
-          // When a tripId exists, go to the trip-specific hire page.
-          if (tid) {
-            navigate(`/admin/trips/${tripId}/vehicle-hire`);
+          // When a valid tripId exists, go to the trip-specific hire page.
+          const hirePath = buildVehicleHirePath(tid ?? tripId);
+          if (hirePath) {
+            navigate(hirePath);
           } else if (quoteAccepted && order?.booking_id) {
             // No trip yet, but quote is accepted — provision the trip first
             try {
               const response = await vehicleHireAPI.provision({ booking_id: order.booking_id });
               if (response.data?.success && response.data.data?.trip?.trip_id) {
-                const newTripId = response.data.data.trip.trip_id;
+                const provisionedPath = buildVehicleHirePath(response.data.data.trip.trip_id);
                 // Navigate to the new trip's vehicle-hire page
-                navigate(`/admin/trips/${newTripId}/vehicle-hire`);
+                if (provisionedPath) navigate(provisionedPath);
               }
             } catch (err) {
               console.error('[OrderMaster] Provisioning failed:', err);

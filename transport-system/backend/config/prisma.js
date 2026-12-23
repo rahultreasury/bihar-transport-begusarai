@@ -4,7 +4,7 @@
  * Singleton Prisma instance for the entire backend. Every route, controller
  * and service imports this module so the process keeps one connection pool
  * (connection_limit 20, pool_timeout 10s, idle_timeout 30s — Neon/serverless
- * friendly).
+ * friendly; all waits fit inside the 25s client request timeout).
  *
  * Usage:
  *   const { prisma } = require('../config/prisma');
@@ -211,19 +211,27 @@ if (process.env.NODE_ENV === 'test') {
       : ['warn', 'error'],
       // Connection pool configuration:
     // - connection_limit/max: up to 20 concurrent connections
-    // - pool_timeout/connectionTimeoutMillis: wait up to 3s for a connection from the pool (fails fast instead of hanging)
-    // - idle_timeout/idleTimeoutMillis: close idle connections after 30s (neon/serverless-friendly)
-    // - connect_timeout: wait up to 60s for initial connection (handles Neon cold-start)
+    // - pool_timeout: wait up to 10s for a connection from the pool (fails before the 25s client timeout)
+    // - idle_timeout: close idle connections after 30s (neon/serverless-friendly)
+    // - connect_timeout: wait up to 15s for an initial connection (Neon cold-start friendly, still under the client timeout)
+    // - pgbouncer=true on a Neon `-pooler.` host: required under PgBouncer
+    //   transaction pooling (Prisma cannot rely on connection-scoped prepared
+    //   statements there). Trade-off: Prisma wraps each query in
+    //   BEGIN/DEALLOCATE ALL/SELECT/COMMIT, so per-query round trips increase;
+    //   keep the pool/connect waits and the client timeout above that cost.
     datasources: {
       db: {
         url: process.env.DATABASE_URL
           ? (() => {
               try {
                 const u = new URL(process.env.DATABASE_URL);
+                if (u.hostname.includes('-pooler.') && !u.searchParams.has('pgbouncer')) {
+                  u.searchParams.set('pgbouncer', 'true');
+                }
                 if (!u.searchParams.has('connection_limit')) u.searchParams.set('connection_limit', '20');
-                if (!u.searchParams.has('pool_timeout')) u.searchParams.set('pool_timeout', '3');
+                if (!u.searchParams.has('pool_timeout')) u.searchParams.set('pool_timeout', '10');
                 if (!u.searchParams.has('idle_timeout')) u.searchParams.set('idle_timeout', '30');
-                if (!u.searchParams.has('connect_timeout')) u.searchParams.set('connect_timeout', '60');
+                if (!u.searchParams.has('connect_timeout')) u.searchParams.set('connect_timeout', '15');
                 return u.toString();
               } catch {
                 return process.env.DATABASE_URL;

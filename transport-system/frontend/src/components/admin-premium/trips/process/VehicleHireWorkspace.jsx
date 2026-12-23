@@ -31,7 +31,7 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import {
   Truck,
   FileText,
@@ -51,6 +51,9 @@ import {
   StickyNote,
   Receipt,
   Lock,
+  Pencil,
+  RefreshCw,
+  X,
 } from 'lucide-react';
 
 import {
@@ -65,6 +68,7 @@ import {
   IconTile,
 } from '../../ui';
 import { vehicleHireAPI } from '../../../../services/vehicleHireAPI';
+import { broadcastDataChange } from '../../../../hooks/useCrossPageSync';
 import {
   SegmentedControl,
   SearchableSelect,
@@ -76,9 +80,98 @@ import {
   fmtDate,
   humanize,
 } from './vehicleHireComponents/VehicleHireComponents';
+import HireEntityCombobox from '../../fleet/HireEntityCombobox';
+import VehicleDetailDrawer from '../../fleet/VehicleDetailDrawer';
+import DriverDetailDrawer from '../../fleet/DriverDetailDrawer';
+import {
+  driverReadiness,
+  formatPlate,
+  readinessMeta,
+  vehicleReadiness,
+} from '../../fleet/fleetUtils';
 import QuotationEditor from '../../enquiries/QuotationEditor';
+import {
+  buildTripPath,
+  buildVehicleHirePath,
+  normalizeTripId,
+} from '../../enquiries/hireHandoff';
 
 const asArray = (value) => (Array.isArray(value) ? value : []);
+
+const toPositiveInt = (value) => {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+};
+
+const upsertOption = (list, option, key = 'id') => {
+  const rows = asArray(list);
+  if (!option) return rows;
+  const optionId = option?.[key] ?? option?.id;
+  if (optionId == null) return rows;
+  const index = rows.findIndex(
+    (row) => String(row?.[key] ?? row?.id) === String(optionId)
+  );
+  if (index === -1) return [...rows, option];
+  const next = rows.slice();
+  next[index] = { ...next[index], ...option };
+  return next;
+};
+
+/** True when a cascade-filled field may be replaced because no manual choice exists. */
+const canAutoFill = (value, autoFilled) => !value || autoFilled;
+
+/** Build the rich vehicle option shape the comboboxes expect from getVehicle detail. */
+const vehicleOptionFromDetail = (detail, fallbackId = null) => {
+  const vehicle = detail?.vehicle || {};
+  const id = vehicle.vehicle_id ?? fallbackId ?? null;
+  return {
+    ...vehicle,
+    id,
+    vehicle_id: id,
+    documents: detail?.documents ?? vehicle.documents ?? null,
+    document_matrix: detail?.document_matrix ?? vehicle.document_matrix ?? null,
+    readiness: detail?.readiness ?? vehicle.readiness ?? null,
+    readiness_state: detail?.readiness_state ?? detail?.readiness?.state ?? vehicle.readiness_state ?? null,
+    readiness_label: detail?.readiness_label ?? detail?.readiness?.state_label ?? vehicle.readiness_label ?? null,
+    readiness_reasons: detail?.readiness_reasons ?? detail?.readiness?.readiness_reasons ?? [],
+    vendor: detail?.vendor ?? vehicle.vendor ?? null,
+    driver: detail?.driver ?? detail?.assigned_driver ?? vehicle.driver ?? null,
+    assigned_driver: detail?.assigned_driver ?? detail?.driver ?? vehicle.assigned_driver ?? null,
+    active_trip: detail?.active_trip ?? vehicle.active_trip ?? null,
+  };
+};
+
+/** Build the rich driver option shape from getDriver detail. */
+const driverOptionFromDetail = (detail, fallbackId = null) => {
+  const driver = detail?.driver || {};
+  const vendor = detail?.vendor || driver.transportOwner || null;
+  const currentVehicle = detail?.current_vehicle ?? detail?.vehicle ?? driver.current_vehicle ?? null;
+  const id = driver.driver_id ?? fallbackId ?? null;
+  return {
+    ...driver,
+    id,
+    driver_id: id,
+    label: driver.driver_name || driver.label || '',
+    transportOwner: vendor,
+    vendor,
+    currentVehicle,
+    current_vehicle_number: currentVehicle?.vehicle_number ?? driver.current_vehicle_number ?? null,
+    readiness: detail?.readiness ?? driver.readiness ?? null,
+    readiness_state: detail?.readiness_state ?? detail?.readiness?.state ?? driver.readiness_state ?? null,
+    readiness_label: detail?.readiness_label ?? detail?.readiness?.state_label ?? driver.readiness_label ?? null,
+    readiness_reasons: detail?.readiness_reasons ?? detail?.readiness?.readiness_reasons ?? [],
+    dl: detail?.dl ?? detail?.readiness?.dl ?? driver.dl ?? null,
+    active_trip: detail?.active_trip ?? driver.active_trip ?? null,
+  };
+};
+
+const vendorOptionFromDetail = (vendor, fallbackId = null) => {
+  if (!vendor && fallbackId == null) return null;
+  const source = vendor || {};
+  const id = source.owner_id ?? source.id ?? fallbackId ?? null;
+  return { ...source, id, owner_id: id };
+};
 
 /* ═══════════════════════════════════════════════════════════════════════════
    VISUAL TOKENS FOR THE HIRE WORKSPACE
@@ -159,6 +252,95 @@ function AutoFilledBox({ value, hintLabel = 'Auto-filled', mono = false, emphasi
   );
 }
 
+function ReadinessStripRow({ kind, label, title, readiness, detail, onEdit }) {
+  if (!detail) return null;
+  const fallbackState = kind === 'vehicle'
+    ? vehicleReadiness(detail.vehicle || detail)
+    : driverReadiness(detail.driver || detail);
+  const resolved = readiness || detail.readiness || fallbackState || {};
+  const state = resolved.state || fallbackState?.state || 'INACTIVE';
+  const meta = readinessMeta(state, kind);
+  const reasons = asArray(resolved.readiness_reasons ?? detail.readiness_reasons);
+  const shown = reasons.slice(0, 5);
+  const extra = Math.max(0, reasons.length - shown.length);
+  const unusableReason = detail.usable === false
+    ? (detail.unusable_reason || `${kind === 'vehicle' ? 'Vehicle' : 'Driver'} is not usable`)
+    : '';
+  const activeTrip = detail.active_trip || resolved.active_trip || null;
+  const tripLink = activeTrip?.trip_id != null ? buildTripPath(activeTrip.trip_id) : null;
+  const reasonTone = (tone) => {
+    if (tone === 'red') return 'text-rose-700';
+    if (tone === 'amber') return 'text-[#92400E]';
+    if (tone === 'blue') return 'text-sky-700';
+    return 'text-slate-600';
+  };
+
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white px-3 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <span className="text-[10px] font-bold uppercase tracking-[0.1em] text-slate-400">
+            {label}
+          </span>
+          <span
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-bold"
+            style={{ backgroundColor: meta.bg, borderColor: meta.border, color: meta.text }}
+          >
+            <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: meta.dot }} />
+            {resolved.state_label || meta.label}
+          </span>
+          <span className="truncate text-[12px] font-semibold text-slate-800">{title || '—'}</span>
+        </div>
+        {typeof onEdit === 'function' ? (
+          <button
+            type="button"
+            onClick={onEdit}
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50"
+          >
+            <Pencil className="h-3 w-3" strokeWidth={2.2} /> Edit / Complete
+          </button>
+        ) : null}
+      </div>
+
+      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+        {unusableReason ? (
+          <span className="inline-flex items-start gap-1 text-[11px] font-semibold text-rose-700">
+            <ShieldAlert className="mt-0.5 h-3 w-3 shrink-0" strokeWidth={2.2} />
+            {unusableReason}
+          </span>
+        ) : null}
+        {shown.map((reason, index) => (
+          <span
+            key={`${reason?.code || reason?.label || 'reason'}-${index}`}
+            className={`inline-flex items-start gap-1 text-[11px] font-medium ${reasonTone(reason?.tone)}`}
+          >
+            <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" strokeWidth={2.2} />
+            {reason?.label || reason?.code || 'Check readiness'}
+          </span>
+        ))}
+        {extra > 0 ? (
+          <span className="text-[11px] font-medium text-slate-500">+{extra} more</span>
+        ) : null}
+        {tripLink ? (
+          <Link
+            to={tripLink}
+            className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#2563EB] hover:underline"
+          >
+            {activeTrip.trip_number ? `Trip ${activeTrip.trip_number}` : `Trip #${activeTrip.trip_id}`}
+            <ArrowRight className="h-3 w-3" />
+          </Link>
+        ) : null}
+        {!unusableReason && shown.length === 0 ? (
+          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
+            <CheckCircle2 className="h-3 w-3 shrink-0" strokeWidth={2.2} />
+            {state === 'READY_TO_HIRE' ? 'Ready for Vehicle Hire' : 'No blocking issues reported'}
+          </span>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 /* ═══════════════════════════════════════════════════════════════════════════
    THE WORKSPACE
    ─────────────────────────────────────────────────────────────────────────
@@ -170,6 +352,11 @@ export default function VehicleHireWorkspace({
   editMode = false,
 }) {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const canonicalTripId = normalizeTripId(tripId);
+  const invalidTripId = canonicalTripId === null;
+  const linkVehicleId = toPositiveInt(searchParams?.get?.('vehicleId'));
+  const linkDriverId = toPositiveInt(searchParams?.get?.('driverId'));
 
   /**
    * `editPath` — where "edit this hire" goes from HERE.
@@ -179,7 +366,7 @@ export default function VehicleHireWorkspace({
    * creating a second one. The canonical route is `/vehicle-hire`; the legacy
    * `/vehicle` route redirects here.
    */
-  const editPath = `/admin/trips/${tripId}/vehicle-hire?edit=1`;
+  const editPath = buildVehicleHirePath(canonicalTripId, { edit: true });
 
   // ── Server state ─────────────────────────────────────────────────────────
   const [context, setContext] = useState(null);
@@ -215,11 +402,13 @@ export default function VehicleHireWorkspace({
   const [driverDetail, setDriverDetail] = useState(null);
   const [vendorDetail, setVendorDetail] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailRefreshTick, setDetailRefreshTick] = useState(0);
 
   // ── Money: the SERVER's answer, not the browser's ────────────────────────
   const [money, setMoney] = useState(null);
   const [previewError, setPreviewError] = useState(null);
   const [previewing, setPreviewing] = useState(false);
+  const [previewRetry, setPreviewRetry] = useState(0);
 
   // ── Save / success ───────────────────────────────────────────────────────
   const [saving, setSaving] = useState(false);
@@ -229,22 +418,46 @@ export default function VehicleHireWorkspace({
   const [toast, setToast] = useState(null);
   const [challanBusy, setChallanBusy] = useState(false);
   const [businessModelOverride, setBusinessModelOverride] = useState(null);
+  const [inspectVehicleId, setInspectVehicleId] = useState(null);
+  const [inspectDriverId, setInspectDriverId] = useState(null);
   const fetchedDetailsRef = useRef({ vehicle: null, driver: null, vendor: null });
+  const formRef = useRef(form);
+  const touchedRef = useRef({});
+  const driverAutoFilledRef = useRef(false);
+  const vehicleAutoFilledRef = useRef(false);
+  const vendorAutoFilledRef = useRef(false);
+  const deepLinkAppliedRef = useRef('');
+  const deepLinkInFlightRef = useRef('');
 
   const showToast = useCallback((message, type = 'success') => {
     setToast({ message, type });
     setTimeout(() => setToast(null), 4000);
   }, []);
 
-  const setField = useCallback((key, value) => {
-    setForm((prev) => ({ ...prev, [key]: value }));
-    setFieldErrors((prev) => (prev[key] ? { ...prev, [key]: null } : prev));
+  const patchForm = useCallback((patch) => {
+    if (!patch || typeof patch !== 'object') return;
+    formRef.current = { ...formRef.current, ...patch };
+    setForm((prev) => ({ ...prev, ...patch }));
   }, []);
+
+  const setField = useCallback((key, value) => {
+    touchedRef.current = { ...touchedRef.current, [key]: true };
+    patchForm({ [key]: value });
+    setFieldErrors((prev) => (prev[key] ? { ...prev, [key]: null } : prev));
+  }, [patchForm]);
+
+  // Keep the ref aligned with every form update, including direct setForm calls.
+  useEffect(() => {
+    formRef.current = form;
+  }, [form]);
 
   /* ── Load the page context ──────────────────────────────────────────────── */
   const loadContext = useCallback(async () => {
-    if (!tripId) {
-      setLoadError('Trip ID is missing');
+    const id = normalizeTripId(tripId);
+    if (!id) {
+      setLoadError(
+        'This trip ID is not valid. Open Vehicle Hire from a real trip to continue.'
+      );
       setLoading(false);
       return;
     }
@@ -254,7 +467,7 @@ export default function VehicleHireWorkspace({
     // Reset form and detail state immediately when tripId changes,
     // so the fetchPreselectedDetails effect sees clean state and doesn't
     // display stale data from the previous trip while the API response loads.
-    setForm({
+    const emptyForm = {
       vehicle_id: '',
       vendor_id: '',
       driver_id: '',
@@ -266,7 +479,17 @@ export default function VehicleHireWorkspace({
       commission_rate: '5',
       remarks: '',
       documents_expired_ack: false,
-    });
+    };
+    formRef.current = emptyForm;
+    setForm(emptyForm);
+    touchedRef.current = {};
+    driverAutoFilledRef.current = false;
+    vehicleAutoFilledRef.current = false;
+    vendorAutoFilledRef.current = false;
+    deepLinkAppliedRef.current = '';
+    deepLinkInFlightRef.current = '';
+    setInspectVehicleId(null);
+    setInspectDriverId(null);
     setVehicleDetail(null);
     setDriverDetail(null);
     setVendorDetail(null);
@@ -278,7 +501,7 @@ export default function VehicleHireWorkspace({
     setMoney(null);
 
     try {
-      const response = await vehicleHireAPI.getContext(tripId);
+      const response = await vehicleHireAPI.getContext(id);
       const payload = response?.data;
       if (!payload?.success) throw new Error(payload?.message || 'Failed to load trip');
 
@@ -330,8 +553,7 @@ export default function VehicleHireWorkspace({
       // never created from this path.
       if (editMode && data.existing_hire) {
         const h = data.existing_hire;
-        setForm((prev) => ({
-          ...prev,
+        patchForm({
           vehicle_id: String(h.vehicle?.vehicle_id ?? ''),
           vendor_id: String(h.vendor?.owner_id ?? ''),
           driver_id: String(h.driver?.driver_id ?? ''),
@@ -349,7 +571,8 @@ export default function VehicleHireWorkspace({
             : String(h.rate_quantity),
           commission_rate: String(h.commission_rate ?? ''),
           remarks: h.remarks || '',
-        }));
+          documents_expired_ack: false,
+        });
         setSuccess(null);
         return;
       }
@@ -361,8 +584,7 @@ export default function VehicleHireWorkspace({
         data.previous_terms?.billing_to
         || (data.can_hire ? 'CONSIGNOR' : '');
 
-      setForm((prev) => ({
-        ...prev,
+      patchForm({
         vehicle_id: data.assignment.vehicle_id != null ? String(data.assignment.vehicle_id) : '',
         vendor_id: data.assignment.vendor_id != null ? String(data.assignment.vendor_id) : '',
         driver_id: data.assignment.driver_id != null ? String(data.assignment.driver_id) : '',
@@ -370,7 +592,7 @@ export default function VehicleHireWorkspace({
         rate_basis: data.catalogue?.default_rate_basis || 'FIXED',
         commission_type: data.catalogue?.default_commission_type || 'PERCENTAGE',
         commission_rate: String(data.catalogue?.default_commission_percentage ?? 5),
-      }));
+      });
 
       // Clear stale vehicle/driver/vendor details when the trip has no assignment
       const hasAssignment = Boolean(
@@ -385,86 +607,164 @@ export default function VehicleHireWorkspace({
 
       if (data.existing_hire) setSuccess({ hire: data.existing_hire, trip: data.trip });
     } catch (err) {
-      setLoadError(err.response?.data?.message || err.message || 'Failed to load trip');
+      setLoadError(
+        err.response?.data?.message
+        || err.response?.data?.error?.message
+        || err.message
+        || 'Failed to load trip'
+      );
     } finally {
       setLoading(false);
     }
-  }, [tripId, editMode]);
+  }, [canonicalTripId, editMode, patchForm]);
 
   useEffect(() => {
     loadContext();
   }, [loadContext]);
 
-  // Fetch details for pre-selected items after context loads
+  // Fetch details for pre-selected items after context loads.
   useEffect(() => {
-    const fetchPreselectedDetails = async () => {
-      if (form.vehicle_id && fetchedDetailsRef.current.vehicle !== form.vehicle_id) {
+    if (loading || !context) return undefined;
+    // When a deep-link preselection is pending, let it own the initial fetch
+    // so a stale trip assignment can never overwrite the linked resource.
+    const deepLinkKey = `${canonicalTripId}:${linkVehicleId ?? ''}:${linkDriverId ?? ''}`;
+    const hasDeepLink = Boolean(linkVehicleId || linkDriverId);
+    if (
+      hasDeepLink
+      && !editMode
+      && context.can_hire
+      && !context.existing_hire
+      && deepLinkAppliedRef.current !== deepLinkKey
+    ) {
+      return undefined;
+    }
+    const vehicleId = form.vehicle_id ? String(form.vehicle_id) : '';
+    const driverId = form.driver_id ? String(form.driver_id) : '';
+    const vendorId = form.vendor_id ? String(form.vendor_id) : '';
+    let cancelled = false;
+
+    const run = async () => {
+      if (vehicleId && fetchedDetailsRef.current.vehicle !== vehicleId) {
+        fetchedDetailsRef.current.vehicle = vehicleId;
         try {
-          const res = await vehicleHireAPI.getVehicle(form.vehicle_id);
-          const detail = res.data?.data;
+          const res = await vehicleHireAPI.getVehicle(vehicleId);
+          if (cancelled) return;
+          const detail = res?.data?.data;
           if (detail) {
             setVehicleDetail(detail);
-            fetchedDetailsRef.current.vehicle = form.vehicle_id;
-            if (detail.vendor && fetchedDetailsRef.current.vendor !== detail.vendor.owner_id) {
-              setVendorDetail(detail.vendor);
-              fetchedDetailsRef.current.vendor = detail.vendor.owner_id;
+            setVehicles((prev) => upsertOption(prev, vehicleOptionFromDetail(detail, vehicleId), 'vehicle_id'));
+            const detailVendor = detail.vendor || null;
+            // Use the vehicle's owner only when it matches the chosen vendor or
+            // when the form has no vendor yet; a different vendor is fetched below.
+            if (
+              detailVendor
+              && (!formRef.current.vendor_id || String(detailVendor.owner_id) === String(formRef.current.vendor_id))
+            ) {
+              setVendorDetail(detailVendor);
+              setVendors((prev) => upsertOption(prev, vendorOptionFromDetail(detailVendor, detailVendor.owner_id), 'owner_id'));
             }
-            if (detail.driver && fetchedDetailsRef.current.driver !== detail.driver.driver_id) {
+            if (detail.driver && !formRef.current.driver_id) {
               setDriverDetail({ driver: detail.driver });
-              fetchedDetailsRef.current.driver = detail.driver.driver_id;
             }
+          } else if (fetchedDetailsRef.current.vehicle === vehicleId) {
+            fetchedDetailsRef.current.vehicle = null;
           }
         } catch (err) {
+          if (fetchedDetailsRef.current.vehicle === vehicleId) fetchedDetailsRef.current.vehicle = null;
           console.error('Failed to fetch preselected vehicle details:', err);
         }
-      } else if (form.driver_id && !form.vehicle_id && fetchedDetailsRef.current.driver !== form.driver_id) {
+      }
+
+      if (driverId && fetchedDetailsRef.current.driver !== driverId) {
+        fetchedDetailsRef.current.driver = driverId;
         try {
-          const res = await vehicleHireAPI.getDriver(form.driver_id);
-          const detail = res.data?.data;
+          const res = await vehicleHireAPI.getDriver(driverId);
+          if (cancelled) return;
+          const detail = res?.data?.data;
           if (detail) {
             setDriverDetail(detail);
-            fetchedDetailsRef.current.driver = form.driver_id;
+            setDrivers((prev) => upsertOption(prev, driverOptionFromDetail(detail, driverId), 'driver_id'));
+            const detailVendor = detail.vendor || null;
+            if (
+              detailVendor
+              && (!formRef.current.vendor_id || String(detailVendor.owner_id) === String(formRef.current.vendor_id))
+            ) {
+              setVendorDetail(detailVendor);
+              setVendors((prev) => upsertOption(prev, vendorOptionFromDetail(detailVendor, detailVendor.owner_id), 'owner_id'));
+            }
+          } else if (fetchedDetailsRef.current.driver === driverId) {
+            fetchedDetailsRef.current.driver = null;
           }
         } catch (err) {
+          if (fetchedDetailsRef.current.driver === driverId) fetchedDetailsRef.current.driver = null;
           console.error('Failed to fetch preselected driver details:', err);
         }
-      } else if (form.vendor_id && !form.vehicle_id && fetchedDetailsRef.current.vendor !== form.vendor_id) {
+      }
+
+      if (vendorId && fetchedDetailsRef.current.vendor !== vendorId) {
+        fetchedDetailsRef.current.vendor = vendorId;
         try {
-          const res = await vehicleHireAPI.getVendor(form.vendor_id);
-          const detail = res.data?.data;
-          if (detail?.vendor) {
-            setVendorDetail(detail.vendor);
-            fetchedDetailsRef.current.vendor = form.vendor_id;
+          const res = await vehicleHireAPI.getVendor(vendorId);
+          if (cancelled) return;
+          const detail = res?.data?.data;
+          const vendor = detail?.vendor || null;
+          if (vendor) {
+            setVendorDetail(vendor);
+            setVendors((prev) => upsertOption(prev, vendorOptionFromDetail(vendor, vendorId), 'owner_id'));
+          } else if (fetchedDetailsRef.current.vendor === vendorId) {
+            fetchedDetailsRef.current.vendor = null;
           }
         } catch (err) {
+          if (fetchedDetailsRef.current.vendor === vendorId) fetchedDetailsRef.current.vendor = null;
           console.error('Failed to fetch preselected vendor details:', err);
         }
       }
     };
-    if (!loading && context) {
-      fetchPreselectedDetails();
-    }
-  }, [loading, context, form.vehicle_id, form.driver_id, form.vendor_id]);
+
+    run();
+    return () => { cancelled = true; };
+  }, [
+    loading,
+    context,
+    form.vehicle_id,
+    form.driver_id,
+    form.vendor_id,
+    detailRefreshTick,
+    canonicalTripId,
+    linkVehicleId,
+    linkDriverId,
+    editMode,
+  ]);
 
   /* ── Load the searchable selectors from the existing masters ────────────── */
   const lookupsReqRef = useRef(0);
-  const loadLookups = useCallback(async (search = '') => {
+  const loadLookups = useCallback(async (search = '', kind = 'all') => {
+    if (!canonicalTripId) {
+      setLookupsLoading(false);
+      return;
+    }
     const reqId = lookupsReqRef.current + 1;
     lookupsReqRef.current = reqId;
     setLookupsLoading(true);
     try {
       // `trip_id` is what makes the server annotate and rank for THIS pickup —
-      // vacant vehicles and drivers first, each labelled AVAILABLE / BUSY /
-      // CONFLICT / UNAVAILABLE against the consignment being booked.
-      const response = await vehicleHireAPI.getLookups({ search, limit: 25, tripId: tripId || undefined });
+      // Ready first, then blocked states, each labelled against this consignment.
+      const response = await vehicleHireAPI.getLookups({ search, limit: 25, tripId: canonicalTripId || undefined });
       if (reqId !== lookupsReqRef.current) return; // stale response
       if (response?.data?.success) {
         const d = response.data.data && typeof response.data.data === 'object'
           ? response.data.data
           : {};
-        setVehicles(asArray(d.vehicles));
-        setVendors(asArray(d.vendors));
-        setDrivers(asArray(d.drivers));
+        // A search in one combobox updates only that list, so the other
+        // selectors keep their rich readiness metadata.
+        if (kind === 'vehicles') setVehicles(asArray(d.vehicles));
+        else if (kind === 'vendors') setVendors(asArray(d.vendors));
+        else if (kind === 'drivers') setDrivers(asArray(d.drivers));
+        else {
+          setVehicles(asArray(d.vehicles));
+          setVendors(asArray(d.vendors));
+          setDrivers(asArray(d.drivers));
+        }
       }
     } catch (err) {
       if (lookupsReqRef.current === reqId) {
@@ -475,66 +775,93 @@ export default function VehicleHireWorkspace({
         setLookupsLoading(false);
       }
     }
-  }, [showToast, tripId]);
+  }, [showToast, canonicalTripId]);
 
   useEffect(() => {
     loadLookups('');
   }, [loadLookups]);
 
-  /* ── Selecting a vehicle: real detail + auto-populated vendor ───────────── */
-  const selectVehicle = useCallback(async (opt, source = 'user') => {
-    if (opt?.id == null) return;
-    setField('vehicle_id', String(opt.id));
+  const searchVehicles = useCallback((term) => loadLookups(term, 'vehicles'), [loadLookups]);
+  const searchVendors = useCallback((term) => loadLookups(term, 'vendors'), [loadLookups]);
+  const searchDrivers = useCallback((term) => loadLookups(term, 'drivers'), [loadLookups]);
+
+  const clearVehicle = useCallback(() => {
+    fetchedDetailsRef.current.vehicle = null;
+    vehicleAutoFilledRef.current = false;
+    setField('vehicle_id', '');
+    setVehicleDetail(null);
+  }, [setField]);
+
+  const clearDriver = useCallback(() => {
+    fetchedDetailsRef.current.driver = null;
+    driverAutoFilledRef.current = false;
+    setField('driver_id', '');
+    setDriverDetail(null);
+  }, [setField]);
+
+  /* ── Selecting a vehicle: real detail + auto-populated vendor/crew ───────── */
+  const selectVehicle = useCallback(async (opt) => {
+    const rawId = opt?.vehicle_id ?? opt?.id;
+    if (rawId == null) return;
+    const vehicleId = String(rawId);
+    vehicleAutoFilledRef.current = false;
+    setField('vehicle_id', vehicleId);
     setDetailLoading(true);
     try {
-      const response = await vehicleHireAPI.getVehicle(opt.id);
+      const response = await vehicleHireAPI.getVehicle(vehicleId);
       const detail = response?.data?.data;
       if (!detail) return;
 
       setVehicleDetail(detail);
-      // Ensure the selected vehicle is in the options list for display
-      const detailVehicle = detail.vehicle || null;
-      if (detailVehicle?.vehicle_id != null) {
-        setVehicles((prev) => {
-          const list = asArray(prev);
-          const exists = list.some((v) => v?.vehicle_id === detailVehicle.vehicle_id);
-          if (exists) return list;
-          return [...list, {
-            ...detailVehicle,
-            documents: detail.documents,
-            vendor: detail.vendor,
-            driver: detail.driver,
-          }];
-        });
-      }
+      setVehicles((prev) => upsertOption(prev, vehicleOptionFromDetail(detail, vehicleId), 'vehicle_id'));
+
       // Vendor mobile and the vendor itself come from the vehicle's OWNER in
       // the existing master — never a hardcoded or duplicated vendor list.
       if (detail.vendor?.owner_id != null) {
         setField('vendor_id', String(detail.vendor.owner_id));
         setVendorDetail(detail.vendor);
-        // Re-query that vendor's own vehicles + drivers so the vendor selection
-        // narrows the driver's list to their fleet.
-        const vres = await vehicleHireAPI.getVendor(detail.vendor.owner_id);
-        if (Array.isArray(vres?.data?.data?.drivers)) setDrivers(vres.data.data.drivers);
-      } else {
-        setVendorDetail(null);
+        setVendors((prev) => upsertOption(prev, vendorOptionFromDetail(detail.vendor, detail.vendor.owner_id), 'owner_id'));
+        vendorAutoFilledRef.current = false;
       }
-      // Auto-populate assigned driver if vehicle has one
-      // Only auto-select driver if the selection came from user action (not from driver selection)
-      if (detail.driver?.driver_id != null && source === 'user') {
-        setField('driver_id', String(detail.driver.driver_id));
-        setDriverDetail({ driver: detail.driver });
-        // Ensure the auto-selected driver is in the options list
-        setDrivers((prev) => {
-          const list = asArray(prev);
-          const exists = list.some((d) => d?.driver_id === detail.driver.driver_id);
-          if (exists) return list;
-          return [...list, { ...detail.driver, label: detail.driver.driver_name || '' }];
-        });
-      } else if (!detail.driver && source === 'user') {
-        // Clear driver if vehicle has no assigned driver and user selected vehicle
-        setField('driver_id', '');
-        setDriverDetail(null);
+
+      // Crew cascade: fill the vehicle's assigned driver, but NEVER clear a
+      // manually chosen driver when the vehicle has no assigned driver.
+      const assigned = detail.driver || detail.assigned_driver || null;
+      const currentDriverId = formRef.current.driver_id;
+      if (assigned?.driver_id != null) {
+        const assignedId = String(assigned.driver_id);
+        setField('driver_id', assignedId);
+        driverAutoFilledRef.current = true;
+        try {
+          const dres = await vehicleHireAPI.getDriver(assignedId);
+          const dDetail = dres?.data?.data;
+          if (dDetail) {
+            setDriverDetail(dDetail);
+            setDrivers((prev) => upsertOption(prev, driverOptionFromDetail(dDetail, assignedId), 'driver_id'));
+          } else {
+            setDriverDetail({ driver: assigned });
+            setDrivers((prev) => upsertOption(prev, {
+              ...assigned,
+              id: assignedId,
+              driver_id: assignedId,
+              label: assigned.driver_name || '',
+            }, 'driver_id'));
+          }
+        } catch {
+          setDriverDetail({ driver: assigned });
+          setDrivers((prev) => upsertOption(prev, {
+            ...assigned,
+            id: assignedId,
+            driver_id: assignedId,
+            label: assigned.driver_name || '',
+          }, 'driver_id'));
+        }
+      } else if (!currentDriverId || driverAutoFilledRef.current) {
+        if (currentDriverId) {
+          setField('driver_id', '');
+          setDriverDetail(null);
+        }
+        driverAutoFilledRef.current = false;
       }
     } catch (err) {
       showToast('Could not load vehicle details', 'error');
@@ -544,16 +871,25 @@ export default function VehicleHireWorkspace({
   }, [setField, showToast]);
 
   const selectVendor = useCallback(async (opt) => {
-    if (opt?.id == null) return;
-    setField('vendor_id', String(opt.id));
+    const rawId = opt?.owner_id ?? opt?.id;
+    if (rawId == null) return;
+    const vendorId = String(rawId);
+    vendorAutoFilledRef.current = false;
+    setField('vendor_id', vendorId);
+    if (opt?.owner_name) {
+      setVendorDetail({ owner_id: opt.owner_id ?? opt.id, ...opt });
+    }
     setDetailLoading(true);
     try {
-      const response = await vehicleHireAPI.getVendor(opt.id);
+      const response = await vehicleHireAPI.getVendor(vendorId);
       const detail = response?.data?.data;
-      if (!detail) return;
-      setVendorDetail(detail.vendor || null);
-      if (Array.isArray(detail.vehicles) && detail.vehicles.length) setVehicles(detail.vehicles);
-      if (Array.isArray(detail.drivers) && detail.drivers.length) setDrivers(detail.drivers);
+      const vendor = detail?.vendor || null;
+      if (vendor) {
+        setVendorDetail(vendor);
+        setVendors((prev) => upsertOption(prev, vendorOptionFromDetail(vendor, vendorId), 'owner_id'));
+      }
+      // Do NOT replace the vehicle/driver lists with the vendor's slim rows —
+      // those rows lack the readiness/document fields the comboboxes render.
     } catch (err) {
       showToast('Could not load vendor details', 'error');
     } finally {
@@ -561,77 +897,74 @@ export default function VehicleHireWorkspace({
     }
   }, [setField, showToast]);
 
-  const selectDriver = useCallback(async (opt, source = 'user') => {
-    if (opt?.id == null) return;
-    setField('driver_id', String(opt.id));
+  const selectDriver = useCallback(async (opt) => {
+    const rawId = opt?.driver_id ?? opt?.id;
+    if (rawId == null) return;
+    const driverId = String(rawId);
+    driverAutoFilledRef.current = false;
+    setField('driver_id', driverId);
     setDetailLoading(true);
     try {
-      const response = await vehicleHireAPI.getDriver(opt.id);
+      const response = await vehicleHireAPI.getDriver(driverId);
       const detail = response?.data?.data;
       if (!detail) return;
       setDriverDetail(detail);
-      // Ensure the selected driver is in the options list for display
-      if (detail.driver?.driver_id != null) {
-        setDrivers((prev) => {
-          const list = asArray(prev);
-          const exists = list.some((d) => d?.driver_id === detail.driver.driver_id);
-          if (exists) return list;
-          return [...list, { ...detail.driver, label: detail.driver.driver_name || '' }];
-        });
+      setDrivers((prev) => upsertOption(prev, driverOptionFromDetail(detail, driverId), 'driver_id'));
+
+      // The driver's own vendor auto-fills only when vendor is empty (or was
+      // itself auto-filled) — a manual vendor choice is preserved.
+      const vendor = detail.vendor || detail.driver?.transportOwner || null;
+      const currentVendorId = formRef.current.vendor_id;
+      if (vendor?.owner_id != null && canAutoFill(currentVendorId, vendorAutoFilledRef.current)) {
+        setField('vendor_id', String(vendor.owner_id));
+        setVendorDetail(vendor);
+        setVendors((prev) => upsertOption(prev, vendorOptionFromDetail(vendor, vendor.owner_id), 'owner_id'));
+        vendorAutoFilledRef.current = true;
+      } else if (vendor?.owner_id != null && String(vendor.owner_id) === String(currentVendorId)) {
+        setVendorDetail((prev) => prev || vendor);
       }
-      // The driver's own vendor auto-fills, from the existing master.
-      if (detail.vendor?.owner_id != null) {
-        setField('vendor_id', String(detail.vendor.owner_id));
-        setVendorDetail((prev) => prev || detail.vendor);
-      }
-      // Auto-populate assigned vehicle if driver has one
-      // Only auto-select vehicle if the selection came from user action (not from vehicle selection)
-      if (detail.driver?.current_vehicle_id && source === 'user') {
-        const vehicleId = detail.driver.current_vehicle_id;
+
+      // Paired driver auto-fills a vehicle only when the vehicle field is empty
+      // (or was auto-filled) — a manual vehicle override is preserved.
+      const driverRow = detail.driver || {};
+      const assignedVehicleId = driverRow.current_vehicle_id ?? detail.current_vehicle?.vehicle_id ?? null;
+      const currentVehicleId = formRef.current.vehicle_id;
+      if (assignedVehicleId != null && canAutoFill(currentVehicleId, vehicleAutoFilledRef.current)) {
         try {
-          const vres = await vehicleHireAPI.getVehicle(vehicleId);
+          const vres = await vehicleHireAPI.getVehicle(assignedVehicleId);
           const vdetail = vres?.data?.data;
           if (vdetail) {
-            // Check if vehicle is usable (not off-road, available)
-            const usable = vdetail.usable !== false;
-            const unusableReason = vdetail.unusable_reason || null;
-            if (usable) {
-              setField('vehicle_id', String(vehicleId));
+            if (vdetail.usable !== false) {
+              setField('vehicle_id', String(assignedVehicleId));
               setVehicleDetail(vdetail);
-              // Ensure the auto-selected vehicle is in the options list
-              const vVehicle = vdetail.vehicle || null;
-              if (vVehicle?.vehicle_id != null) {
-                setVehicles((prev) => {
-                  const list = asArray(prev);
-                  const exists = list.some((v) => v?.vehicle_id === vVehicle.vehicle_id);
-                  if (exists) return list;
-                  return [...list, {
-                    ...vVehicle,
-                    documents: vdetail.documents,
-                    vendor: vdetail.vendor,
-                    driver: vdetail.driver,
-                  }];
-                });
-              }
-              // Auto-populate vendor from vehicle's owner
-              if (vdetail.vendor?.owner_id != null) {
-                setField('vendor_id', String(vdetail.vendor.owner_id));
-                setVendorDetail(vdetail.vendor);
-                const vvres = await vehicleHireAPI.getVendor(vdetail.vendor.owner_id);
-                if (Array.isArray(vvres?.data?.data?.drivers)) setDrivers(vvres.data.data.drivers);
+              setVehicles((prev) => upsertOption(prev, vehicleOptionFromDetail(vdetail, assignedVehicleId), 'vehicle_id'));
+              vehicleAutoFilledRef.current = true;
+              const vehicleVendor = vdetail.vendor || null;
+              if (
+                vehicleVendor?.owner_id != null
+                && canAutoFill(formRef.current.vendor_id, vendorAutoFilledRef.current)
+              ) {
+                setField('vendor_id', String(vehicleVendor.owner_id));
+                setVendorDetail(vehicleVendor);
+                setVendors((prev) => upsertOption(prev, vendorOptionFromDetail(vehicleVendor, vehicleVendor.owner_id), 'owner_id'));
+                vendorAutoFilledRef.current = true;
               }
             } else {
-              // Driver has a vehicle but it's not available - show message but don't auto-select
-              showToast(`Driver's assigned vehicle (${vdetail.vehicle?.vehicle_number || vehicleId}) is not available: ${unusableReason || 'Unavailable'}`, 'error');
+              showToast(
+                `Driver's assigned vehicle (${vdetail.vehicle?.vehicle_number || assignedVehicleId}) is not available: ${vdetail.unusable_reason || 'Unavailable'}`,
+                'error'
+              );
             }
           }
         } catch (err) {
-          console.error('Failed to fetch driver\'s assigned vehicle:', err);
+          console.error("Failed to fetch driver's assigned vehicle:", err);
         }
-      } else if (!detail.driver?.current_vehicle_id && source === 'user') {
-        // Driver has no assigned vehicle - clear vehicle selection to allow manual pick
+      } else if (assignedVehicleId == null && vehicleAutoFilledRef.current) {
+        // A previously auto-filled vehicle is stale for this driver; a manual
+        // vehicle selection stays untouched.
         setField('vehicle_id', '');
         setVehicleDetail(null);
+        vehicleAutoFilledRef.current = false;
       }
     } catch (err) {
       showToast('Could not load driver details', 'error');
@@ -639,6 +972,209 @@ export default function VehicleHireWorkspace({
       setDetailLoading(false);
     }
   }, [setField, showToast]);
+
+  /* ── Deep-link handoff from Vehicles / Drivers / Quick Pair ─────────────── */
+  // `/admin/trips/:tripId/vehicle-hire?vehicleId=...&driverId=...` opens this
+  // form with the real master records already selected and all 7 crew fields
+  // filled. Applied once; manual edits and edit-mode prefills are never clobbered.
+  useEffect(() => {
+    if (loading || !context || editMode || context.existing_hire || !context.can_hire) {
+      return undefined;
+    }
+    if (!linkVehicleId && !linkDriverId) return undefined;
+    const key = `${canonicalTripId}:${linkVehicleId ?? ''}:${linkDriverId ?? ''}`;
+    if (deepLinkAppliedRef.current === key || deepLinkInFlightRef.current === key) return undefined;
+    deepLinkInFlightRef.current = key;
+    let active = true;
+
+    const loadDetail = async (request) => {
+      try {
+        const res = await request();
+        return res?.data?.data || null;
+      } catch {
+        return null;
+      }
+    };
+
+    (async () => {
+      try {
+        const [fetchedVehicle, fetchedDriver] = await Promise.all([
+          linkVehicleId ? loadDetail(() => vehicleHireAPI.getVehicle(linkVehicleId)) : Promise.resolve(null),
+          linkDriverId ? loadDetail(() => vehicleHireAPI.getDriver(linkDriverId)) : Promise.resolve(null),
+        ]);
+        if (!active) return;
+        let vDetail = fetchedVehicle;
+        let dDetail = fetchedDriver;
+
+        // Vehicle's own assigned driver fills the crew when no driver was passed.
+        const vehicleDriverId = vDetail?.driver?.driver_id ?? vDetail?.assigned_driver?.driver_id ?? null;
+        if (!linkDriverId && vehicleDriverId && !dDetail) {
+          dDetail = await loadDetail(() => vehicleHireAPI.getDriver(vehicleDriverId));
+          if (!active) return;
+        }
+
+        // Driver's own assigned vehicle fills the crew when no vehicle was passed.
+        const driverVehicleId = dDetail?.driver?.current_vehicle_id ?? dDetail?.current_vehicle?.vehicle_id ?? null;
+        if (!linkVehicleId && driverVehicleId && !vDetail) {
+          const candidate = await loadDetail(() => vehicleHireAPI.getVehicle(driverVehicleId));
+          if (!active) return;
+          if (candidate?.usable === false) {
+            showToast(
+              `Driver's assigned vehicle (${candidate.vehicle?.vehicle_number || driverVehicleId}) is not available: ${candidate.unusable_reason || 'Unavailable'}`,
+              'error'
+            );
+          } else if (candidate) {
+            vDetail = candidate;
+          }
+        }
+
+        if (!active) return;
+
+        const patch = {};
+        let selectedVendorFromVehicle = false;
+
+        if (vDetail && !touchedRef.current.vehicle_id) {
+          const id = vDetail.vehicle?.vehicle_id ?? linkVehicleId ?? driverVehicleId ?? null;
+          if (id != null) {
+            patch.vehicle_id = String(id);
+            setVehicleDetail(vDetail);
+            setVehicles((prev) => upsertOption(prev, vehicleOptionFromDetail(vDetail, id), 'vehicle_id'));
+          }
+          const vendor = vDetail.vendor || null;
+          if (vendor?.owner_id != null && !touchedRef.current.vendor_id) {
+            patch.vendor_id = String(vendor.owner_id);
+            setVendorDetail(vendor);
+            setVendors((prev) => upsertOption(prev, vendorOptionFromDetail(vendor, vendor.owner_id), 'owner_id'));
+            selectedVendorFromVehicle = true;
+          }
+        }
+
+        if (dDetail && !touchedRef.current.driver_id) {
+          const id = dDetail.driver?.driver_id ?? linkDriverId ?? vehicleDriverId ?? null;
+          if (id != null) {
+            patch.driver_id = String(id);
+            setDriverDetail(dDetail);
+            setDrivers((prev) => upsertOption(prev, driverOptionFromDetail(dDetail, id), 'driver_id'));
+          }
+          const vendor = dDetail.vendor || null;
+          if (
+            vendor?.owner_id != null
+            && !patch.vendor_id
+            && !touchedRef.current.vendor_id
+          ) {
+            patch.vendor_id = String(vendor.owner_id);
+            setVendorDetail(vendor);
+            setVendors((prev) => upsertOption(prev, vendorOptionFromDetail(vendor, vendor.owner_id), 'owner_id'));
+          }
+        }
+
+        // If a detail request failed, still keep the explicit deep-link id (the
+        // preselected-details effect retries the detail fetch).
+        if (linkVehicleId && !patch.vehicle_id && !touchedRef.current.vehicle_id && !vDetail) {
+          patch.vehicle_id = String(linkVehicleId);
+        }
+        if (linkDriverId && !patch.driver_id && !touchedRef.current.driver_id && !dDetail) {
+          patch.driver_id = String(linkDriverId);
+        }
+
+        if (Object.keys(patch).length) {
+          if (vDetail && patch.vehicle_id) fetchedDetailsRef.current.vehicle = String(patch.vehicle_id);
+          if (dDetail && patch.driver_id) fetchedDetailsRef.current.driver = String(patch.driver_id);
+          if (patch.vendor_id && (vDetail || dDetail)) fetchedDetailsRef.current.vendor = String(patch.vendor_id);
+          patchForm(patch);
+        }
+
+        driverAutoFilledRef.current = !linkDriverId && Boolean(vehicleDriverId) && Boolean(dDetail);
+        vehicleAutoFilledRef.current = !linkVehicleId && Boolean(driverVehicleId) && Boolean(vDetail);
+        vendorAutoFilledRef.current = !selectedVendorFromVehicle && Boolean(dDetail?.vendor);
+        deepLinkAppliedRef.current = key;
+        if (!vDetail && !dDetail) {
+          // Both detail reads failed; let the preselected-details effect retry
+          // for whichever ids are now in the form.
+          setDetailRefreshTick((n) => n + 1);
+          showToast('Could not load the selected vehicle or driver', 'error');
+        }
+      } finally {
+        if (deepLinkInFlightRef.current === key) deepLinkInFlightRef.current = '';
+      }
+    })();
+
+    return () => {
+      active = false;
+      if (deepLinkInFlightRef.current === key) deepLinkInFlightRef.current = '';
+    };
+  }, [loading, context, editMode, canonicalTripId, linkVehicleId, linkDriverId, patchForm, showToast]);
+
+  /* ── Selected-option snapshots keep combobox display stable while filtered ─ */
+  const selectedVehicleOption = useMemo(() => {
+    if (!form.vehicle_id) return null;
+    if (vehicleDetail?.vehicle) return vehicleOptionFromDetail(vehicleDetail, form.vehicle_id);
+    const found = asArray(vehicles).find(
+      (v) => String(v?.vehicle_id ?? v?.id) === String(form.vehicle_id)
+    );
+    if (found) return { ...found, id: found.vehicle_id ?? found.id };
+    return { id: form.vehicle_id, vehicle_id: form.vehicle_id, vehicle_number: '' };
+  }, [form.vehicle_id, vehicleDetail, vehicles]);
+
+  const selectedDriverOption = useMemo(() => {
+    if (!form.driver_id) return null;
+    if (driverDetail?.driver) return driverOptionFromDetail(driverDetail, form.driver_id);
+    const found = asArray(drivers).find(
+      (d) => String(d?.driver_id ?? d?.id) === String(form.driver_id)
+    );
+    if (found) return { ...found, id: found.driver_id ?? found.id };
+    return { id: form.driver_id, driver_id: form.driver_id, driver_name: '' };
+  }, [form.driver_id, driverDetail, drivers]);
+
+  /* ── Refresh selected master details after a drawer Edit / Complete ─────── */
+  const refreshSelectedDetails = useCallback(async () => {
+    const ids = formRef.current || {};
+    const tasks = [];
+    if (ids.vehicle_id) {
+      tasks.push(
+        vehicleHireAPI.getVehicle(ids.vehicle_id)
+          .then((res) => ({ type: 'vehicle', id: String(ids.vehicle_id), detail: res?.data?.data || null }))
+          .catch(() => null)
+      );
+    }
+    if (ids.driver_id) {
+      tasks.push(
+        vehicleHireAPI.getDriver(ids.driver_id)
+          .then((res) => ({ type: 'driver', id: String(ids.driver_id), detail: res?.data?.data || null }))
+          .catch(() => null)
+      );
+    }
+    if (ids.vendor_id) {
+      tasks.push(
+        vehicleHireAPI.getVendor(ids.vendor_id)
+          .then((res) => ({ type: 'vendor', id: String(ids.vendor_id), detail: res?.data?.data || null }))
+          .catch(() => null)
+      );
+    }
+    const results = await Promise.all(tasks);
+    for (const result of results) {
+      if (!result?.detail) continue;
+      if (result.type === 'vehicle') {
+        setVehicleDetail(result.detail);
+        setVehicles((prev) => upsertOption(prev, vehicleOptionFromDetail(result.detail, result.id), 'vehicle_id'));
+      } else if (result.type === 'driver') {
+        setDriverDetail(result.detail);
+        setDrivers((prev) => upsertOption(prev, driverOptionFromDetail(result.detail, result.id), 'driver_id'));
+      } else if (result.type === 'vendor' && result.detail.vendor) {
+        setVendorDetail(result.detail.vendor);
+        setVendors((prev) => upsertOption(prev, vendorOptionFromDetail(result.detail.vendor, result.id), 'owner_id'));
+      }
+    }
+    if (results.some((r) => r?.detail)) {
+      // Re-fetch ranked lookup lists so readiness tags stay live after a drawer edit.
+      loadLookups('', 'all');
+    }
+  }, [loadLookups]);
+
+  const handleDrawerChanged = useCallback(() => {
+    refreshSelectedDetails();
+    broadcastDataChange('vehicle-hire');
+  }, [refreshSelectedDetails]);
 
   /* ── The derived business model — READ ONLY, always visible ────────────── */
   const businessModel = useMemo(() => {
@@ -699,10 +1235,11 @@ export default function VehicleHireWorkspace({
     && (localGross !== null);
 
   useEffect(() => {
-    if (success) return undefined;
+    if (!canonicalTripId || success) return undefined;
     if (!previewEnabled) {
       setMoney(null);
       setPreviewError(null);
+      setPreviewing(false);
       return undefined;
     }
 
@@ -719,23 +1256,34 @@ export default function VehicleHireWorkspace({
       documents_expired_ack: form.documents_expired_ack,
     };
 
+    let cancelled = false;
     setPreviewing(true);
     previewTimer.current = setTimeout(async () => {
       try {
-        const response = await vehicleHireAPI.previewHire(tripId, payload);
+        const response = await vehicleHireAPI.previewHire(canonicalTripId, payload);
+        if (cancelled) return;
         setMoney(response.data?.data || null);
         setPreviewError(null);
       } catch (err) {
+        if (cancelled) return;
         setMoney(null);
-        setPreviewError(err.response?.data?.message || 'Could not calculate this hire');
+        setPreviewError(
+          err.response?.data?.message
+          || err.response?.data?.error?.message
+          || 'Could not calculate this hire'
+        );
       } finally {
-        setPreviewing(false);
+        if (!cancelled) setPreviewing(false);
       }
     }, 350);
 
-    return () => clearTimeout(previewTimer.current);
+    return () => {
+      cancelled = true;
+      clearTimeout(previewTimer.current);
+      setPreviewing(false);
+    };
   }, [
-    form, tripId, previewEnabled, success,
+    form, canonicalTripId, previewEnabled, success, previewRetry,
   ]);
 
   /* ── Save ───────────────────────────────────────────────────────────────── */
@@ -802,21 +1350,25 @@ export default function VehicleHireWorkspace({
     setSaving(true);
     try {
       const response = editMode
-        ? await vehicleHireAPI.updateVehicleHire(tripId, payload)
-        : await vehicleHireAPI.hireVehicle(tripId, payload);
+        ? await vehicleHireAPI.updateVehicleHire(canonicalTripId, payload)
+        : await vehicleHireAPI.hireVehicle(canonicalTripId, payload);
 
       setSuccess(response.data?.data || null);
       showToast(editMode ? 'Vehicle hire updated' : 'Vehicle hired successfully');
+      broadcastDataChange('vehicle-hire');
     } catch (err) {
-      setSaveError(
-        err.response?.data?.message
-          || err.message
-          || (editMode ? 'Could not update the vehicle hire' : 'Could not save the vehicle hire')
-      );
+      const status = err.response?.status;
+      const serverMessage = err.response?.data?.message || err.response?.data?.error?.message;
+      const fallback = status === 409
+        ? 'Conflict: the selected vehicle or driver is already engaged on another active trip.'
+        : status === 400
+          ? 'The server rejected this hire request. Check the selected vehicle, vendor, driver and documents.'
+          : (editMode ? 'Could not update the vehicle hire' : 'Could not save the vehicle hire');
+      setSaveError(serverMessage || err.message || fallback);
     } finally {
       setSaving(false);
     }
-  }, [saving, validate, tripId, form, businessModel, businessModelOverride, showToast, editMode]);
+  }, [saving, validate, canonicalTripId, form, businessModel, businessModelOverride, showToast, editMode]);
 
   /* ── Challan ────────────────────────────────────────────────────────────── */
   const downloadChallan = useCallback(async () => {
@@ -824,7 +1376,7 @@ export default function VehicleHireWorkspace({
     setChallanBusy(true);
     try {
       const { blob, filename } = await vehicleHireAPI.downloadChallan(
-        tripId, success?.hire?.challan_number
+        canonicalTripId, success?.hire?.challan_number
       );
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -839,14 +1391,14 @@ export default function VehicleHireWorkspace({
     } finally {
       setChallanBusy(false);
     }
-  }, [challanBusy, tripId, success, showToast]);
+  }, [challanBusy, canonicalTripId, success, showToast]);
 
   const shareChallan = useCallback(async () => {
     if (challanBusy) return;
     setChallanBusy(true);
     try {
       const { blob, filename } = await vehicleHireAPI.downloadChallan(
-        tripId, success?.hire?.challan_number
+        canonicalTripId, success?.hire?.challan_number
       );
       const file = new File([blob], filename, { type: 'application/pdf' });
 
@@ -867,20 +1419,20 @@ export default function VehicleHireWorkspace({
     } finally {
       setChallanBusy(false);
     }
-  }, [challanBusy, tripId, success, context, showToast]);
+  }, [challanBusy, canonicalTripId, success, context, showToast]);
 
   /** Navigate to the canonical Trip Master. */
   const goToCanonicalMaster = useCallback(() => {
-    const t = context?.trip;
-    if (t?.trip_id) {
-      navigate(`/admin/trips/${t.trip_id}`);
+    const target = buildTripPath(context?.trip?.trip_id);
+    if (target) {
+      navigate(target);
     }
   }, [navigate, context?.trip?.trip_id]);
 
   /* ── Auto-save draft support ───────────────────────────────────────────── */
   // All hooks stay ABOVE the loading/error/branch early returns so React sees
   // the same hook order on every render.
-  const DRAFT_KEY = `bt-vehicle-hire-draft-${tripId}`;
+  const DRAFT_KEY = `bt-vehicle-hire-draft-${canonicalTripId || 'invalid'}`;
   const saveDraft = useCallback(() => {
     try {
       localStorage.setItem(DRAFT_KEY, JSON.stringify(form));
@@ -920,8 +1472,47 @@ export default function VehicleHireWorkspace({
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center py-16">
-        <span className="h-8 w-8 animate-spin rounded-full border-2 border-bt-orange border-t-transparent" />
+      <div className="space-y-5" aria-busy="true" aria-label="Loading vehicle hire workspace">
+        <div className="animate-pulse overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
+          <div className="h-28 bg-gradient-to-br from-slate-900 via-[#0F172A] to-[#1E1B4B]" />
+          <div className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="space-y-2">
+              <div className="h-4 w-44 rounded bg-slate-200" />
+              <div className="h-3 w-64 rounded bg-slate-100" />
+            </div>
+            <div className="h-9 w-36 rounded-xl bg-slate-200" />
+          </div>
+        </div>
+        <div className="grid gap-6 lg:grid-cols-12">
+          <div className="space-y-5 lg:col-span-8">
+            {[0, 1, 2].map((key) => (
+              <div key={key} className="animate-pulse rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
+                <div className="h-4 w-40 rounded bg-slate-200" />
+                <div className="mt-1.5 h-3 w-64 rounded bg-slate-100" />
+                <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  {[0, 1, 2, 3].map((field) => (
+                    <div key={field} className="space-y-2">
+                      <div className="h-3 w-24 rounded bg-slate-100" />
+                      <div className="h-10 w-full rounded-[10px] bg-slate-100" />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="space-y-5 lg:col-span-4">
+            {[0, 1].map((key) => (
+              <div key={key} className="animate-pulse rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm">
+                <div className="h-4 w-32 rounded bg-slate-200" />
+                <div className="mt-4 space-y-3">
+                  <div className="h-3 w-full rounded bg-slate-100" />
+                  <div className="h-3 w-4/5 rounded bg-slate-100" />
+                  <div className="h-12 w-full rounded-xl bg-slate-100" />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
       </div>
     );
   }
@@ -931,7 +1522,8 @@ export default function VehicleHireWorkspace({
       <ErrorState
         title="Could not open the Vehicle Hire page"
         message={loadError}
-        onRetry={loadContext}
+        onRetry={invalidTripId ? () => navigate('/admin/vehicle-hire') : loadContext}
+        retryLabel={invalidTripId ? 'Back to Vehicle Hire' : 'Try again'}
       />
     );
   }
@@ -944,7 +1536,7 @@ const trip = context.trip || {};
     : ['PENDING'];
   const isHireReady = hireReadyStatuses.includes(trip.status);
   const alreadyHired = !!context.existing_hire;
-  const tripNumber = trip.trip_number || (trip.trip_id != null ? `#${trip.trip_id}` : `#${tripId ?? '—'}`);
+  const tripNumber = trip.trip_number || (trip.trip_id != null ? `#${trip.trip_id}` : `#${canonicalTripId ?? '—'}`);
 
   /* ════════════════════════════════════════════════════════════════════════
      SUCCESS STATE — the application's existing success UI
@@ -1161,7 +1753,7 @@ const trip = context.trip || {};
                   <Button
                     variant="secondary"
                     size="sm"
-                    onClick={() => navigate(editPath)}
+                    onClick={() => { if (editPath) navigate(editPath); }}
                   >
                     Edit Vehicle Hire
                   </Button>
@@ -1182,6 +1774,10 @@ const trip = context.trip || {};
   const documentList = asArray(documents.documents);
   const expiredCritical = asArray(documents.expired_critical).filter(Boolean);
   const expiringSoon = asArray(documents.expiring_soon).filter(Boolean);
+  const warningDays = (() => {
+    const candidate = Number(documents.warning_days ?? catalogue?.document_warning_days ?? 30);
+    return Number.isFinite(candidate) && candidate > 0 ? candidate : 30;
+  })();
 
   const rateBasis = asArray(catalogue?.rate_basis).find((b) => b?.value === form.rate_basis);
 
@@ -1194,7 +1790,9 @@ const trip = context.trip || {};
     !!form.vehicle_id && !!form.vendor_id && !!form.driver_id && !!form.billing_to
     && form.rate_value !== '' && (localGross !== null)
     && (expiredCritical.length === 0 || form.documents_expired_ack)
-    && !saving && !previewing;
+    && !saving && !previewing
+    && (vehicleDetail?.readiness?.canHire ?? vehicleDetail?.usable !== false)
+    && (driverDetail?.readiness?.canHire ?? driverDetail?.usable !== false);
 
   // ── Compact info display for selected vehicle/vendor/driver ──────────────
   const vehicleInfo = vehicleDetail?.vehicle;
@@ -1508,20 +2106,21 @@ const trip = context.trip || {};
           >
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               {/* Vehicle number */}
-              <SearchableSelect
+              <HireEntityCombobox
                 id="vh-vehicle"
+                kind="vehicle"
                 label="Vehicle number"
                 required
                 loading={lookupsLoading || detailLoading}
                 value={form.vehicle_id}
+                selectedOption={selectedVehicleOption}
                 options={asArray(vehicles).filter(Boolean).map((v) => ({ id: v.vehicle_id, ...v }))}
-                onSearch={() => loadLookups('')}
+                onSearch={searchVehicles}
                 onSelect={selectVehicle}
+                onClear={clearVehicle}
                 error={fieldErrors.vehicle_id}
                 placeholder="Search by number, type or name"
                 emptyLabel="No vehicles found"
-                formatOption={(o) => `${o?.vehicle_number || '—'} · ${o?.vehicle_type || '—'}${o?.vehicle_name ? ` · ${o.vehicle_name}` : ''}`}
-                formatSelected={(o) => `${o?.vehicle_number || '—'} · ${o?.vehicle_type || '—'}`}
                 hint={vehicleDetail?.vehicle?.vehicle_type ? `Vehicle Type: ${vehicleDetail.vehicle.vehicle_type}` : undefined}
               />
               {/* Vehicle type */}
@@ -1548,7 +2147,7 @@ const trip = context.trip || {};
                 loading={lookupsLoading || detailLoading}
                 value={form.vendor_id}
                 options={asArray(vendors).filter(Boolean).map((v) => ({ id: v.owner_id, ...v }))}
-                onSearch={(term) => loadLookups(term)}
+                onSearch={searchVendors}
                 onSelect={selectVendor}
                 error={fieldErrors.vendor_id}
                 placeholder="Search by owner name or mobile"
@@ -1562,20 +2161,21 @@ const trip = context.trip || {};
                 <AutoFilledBox value={vendorDetail?.mobile || '—'} />
               </FormField>
               {/* Driver */}
-              <SearchableSelect
+              <HireEntityCombobox
                 id="vh-driver"
+                kind="driver"
                 label="Driver"
                 required
                 loading={lookupsLoading || detailLoading}
                 value={form.driver_id}
+                selectedOption={selectedDriverOption}
                 options={asArray(drivers).filter(Boolean).map((d) => ({ id: d.driver_id, ...d }))}
-                onSearch={(term) => loadLookups(term)}
+                onSearch={searchDrivers}
                 onSelect={selectDriver}
+                onClear={clearDriver}
                 error={fieldErrors.driver_id}
                 placeholder="Search by name or mobile"
                 emptyLabel="No drivers found"
-                formatOption={(o) => `${o?.driver_name || '—'}${o?.mobile ? ` · ${o.mobile}` : ''}`}
-                formatSelected={(o) => `${o?.driver_name || '—'}${o?.mobile ? ` · ${o.mobile}` : ''}`}
                 hint={driverDetail?.driver?.mobile ? `Driver Mobile: ${driverDetail.driver.mobile}` : undefined}
               />
               {/* Driver mobile */}
@@ -1583,6 +2183,28 @@ const trip = context.trip || {};
                 <AutoFilledBox value={driverDetail?.driver?.mobile || '—'} />
               </FormField>
             </div>
+
+            {/* Live readiness / blockers for the chosen vehicle & driver */}
+            {vehicleDetail || driverDetail ? (
+              <div className="mt-4 space-y-2">
+                <ReadinessStripRow
+                  kind="vehicle"
+                  label="Vehicle"
+                  title={formatPlate(vehicleDetail?.vehicle?.vehicle_number) || '—'}
+                  readiness={vehicleDetail?.readiness}
+                  detail={vehicleDetail}
+                  onEdit={form.vehicle_id ? () => setInspectVehicleId(String(form.vehicle_id)) : undefined}
+                />
+                <ReadinessStripRow
+                  kind="driver"
+                  label="Driver"
+                  title={driverDetail?.driver?.driver_name || driverDetail?.driver?.label || '—'}
+                  readiness={driverDetail?.readiness}
+                  detail={driverDetail}
+                  onEdit={form.driver_id ? () => setInspectDriverId(String(form.driver_id)) : undefined}
+                />
+              </div>
+            ) : null}
           </SectionCard>
 
           {/* ── Card 2: Vehicle document validity ── */}
@@ -1620,7 +2242,7 @@ const trip = context.trip || {};
                     const today = new Date();
                     today.setHours(0, 0, 0, 0);
                     const daysUntil = Math.ceil((expiry - today) / (1000 * 60 * 60 * 24));
-                    statusKey = daysUntil < 0 ? 'EXPIRED' : daysUntil <= 7 ? 'EXPIRING_SOON' : 'VALID';
+                    statusKey = daysUntil < 0 ? 'EXPIRED' : daysUntil <= warningDays ? 'EXPIRING_SOON' : 'VALID';
                   }
                 }
                 const statusMeta = DOC_STATUS_STYLES[statusKey] || DOC_STATUS_STYLES.NOT_RECORDED;
@@ -1705,7 +2327,7 @@ const trip = context.trip || {};
             ) : null}
 
             <p className="mt-3 text-[10.5px] leading-relaxed text-slate-500">
-              Expiry alerts appear when a document is due within 7 days.
+              Expiry alerts appear when a document is due within {warningDays} days.
             </p>
           </SectionCard>
 
@@ -2033,7 +2655,23 @@ const trip = context.trip || {};
             {saveError ? (
               <div className="mb-3 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-[12.5px] text-rose-800" role="alert">
                 <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={2.2} />
-                <span>{saveError}</span>
+                <span className="min-w-0 flex-1">{saveError}</span>
+                <button
+                  type="button"
+                  onClick={handleSubmit}
+                  disabled={saving}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-rose-200 bg-white px-2 py-1 text-[11px] font-semibold text-rose-700 transition-colors hover:bg-rose-100 disabled:opacity-50"
+                >
+                  <RefreshCw className="h-3 w-3" strokeWidth={2.2} /> Retry
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSaveError(null)}
+                  aria-label="Dismiss error"
+                  className="rounded-md p-1 text-rose-500 transition-colors hover:bg-rose-100 hover:text-rose-700"
+                >
+                  <X className="h-3.5 w-3.5" strokeWidth={2.2} />
+                </button>
               </div>
             ) : null}
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2048,7 +2686,10 @@ const trip = context.trip || {};
                 <Button
                   variant="secondary"
                   size="sm"
-                  onClick={() => navigate(`/admin/trips/${trip.trip_id}`)}
+                  onClick={() => {
+                    const target = buildTripPath(trip.trip_id);
+                    if (target) navigate(target);
+                  }}
                   disabled={saving}
                   className={SECONDARY_BTN}
                 >
@@ -2071,7 +2712,7 @@ const trip = context.trip || {};
 
         {/* RIGHT STICKY COLUMN — summary cards */}
         <div className="min-w-0 lg:col-span-4">
-          <div className="sticky top-24 z-10 max-h-[calc(100vh-7rem)] self-start space-y-5 overflow-y-auto overscroll-contain pr-1 [scrollbar-width:thin]">
+          <div className="space-y-5 lg:sticky lg:top-24 lg:z-10 lg:max-h-[calc(100vh-7rem)] lg:self-start lg:overflow-y-auto lg:overscroll-contain lg:pr-1 [scrollbar-width:thin]">
             {/* Hire summary */}
             <section className={`overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-[0_1px_3px_rgba(15,23,42,0.06),0_8px_24px_-12px_rgba(15,23,42,0.08)]`}>
               <header className="flex items-center justify-between gap-3 bg-gradient-to-r from-slate-900 via-slate-900 to-[#1E1B4B] px-5 py-4 text-white">
@@ -2127,10 +2768,25 @@ const trip = context.trip || {};
                 </div>
 
                 {previewError ? (
-                  <p className="mt-4 flex items-start gap-2 rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-3.5 py-2.5 text-[11.5px] leading-relaxed text-[#92400E]">
+                  <div className="mt-4 flex items-start gap-2 rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-3.5 py-2.5 text-[11.5px] leading-relaxed text-[#92400E]" role="alert">
                     <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={2.2} />
-                    {previewError}
-                  </p>
+                    <span className="min-w-0 flex-1">{previewError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewRetry((n) => n + 1)}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#FDE68A] bg-white px-2 py-1 text-[10.5px] font-semibold text-[#92400E] transition-colors hover:bg-[#FEF3C7]"
+                    >
+                      <RefreshCw className="h-3 w-3" strokeWidth={2.2} /> Retry
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewError(null)}
+                      aria-label="Dismiss preview error"
+                      className="rounded-md p-1 text-[#B45309] transition-colors hover:bg-[#FEF3C7]"
+                    >
+                      <X className="h-3.5 w-3.5" strokeWidth={2.2} />
+                    </button>
+                  </div>
                 ) : null}
 
                 <div className="mt-5 border-t border-slate-200 pt-4">
@@ -2182,6 +2838,20 @@ const trip = context.trip || {};
           </div>
         </div>
       </div>
+
+      {/* ── Edit / Complete drawers for the selected vehicle & driver ───────── */}
+      <VehicleDetailDrawer
+        isOpen={inspectVehicleId != null}
+        vehicleId={inspectVehicleId}
+        onClose={() => setInspectVehicleId(null)}
+        onChanged={handleDrawerChanged}
+      />
+      <DriverDetailDrawer
+        isOpen={inspectDriverId != null}
+        driverId={inspectDriverId}
+        onClose={() => setInspectDriverId(null)}
+        onChanged={handleDrawerChanged}
+      />
 
       {/* ── Toast, in the console's existing style ───────────────────────── */}
       {toast ? (

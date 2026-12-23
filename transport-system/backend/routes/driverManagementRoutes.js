@@ -5,6 +5,7 @@
  */
 
 const express = require('express');
+const { buildErrorPayload } = require('../utils/httpErrorPayload');
 const router = express.Router();
 const { body, validationResult } = require('express-validator');
 const { protect } = require('../middleware/auth');
@@ -36,17 +37,25 @@ const handleValidation = (req, res, next) => {
  */
 const handleDriverError = (res, error, fallbackMessage = 'Server error') => {
   console.error('Driver route error:', error.code || error.name, error.message);
+  const code = error?.code || error?.errorCode;
+  const explicitStatus = Number(error?.statusCode);
 
-  if (error.code === 'VALIDATION_ERROR') {
-    return res.status(400).json({ success: false, message: error.message, errorCode: error.code });
+  // Structured 4xx errors from the canonical gate / mid-flight protection
+  // carry their own status, code and blockers array.
+  if (explicitStatus >= 400 && explicitStatus < 500) {
+    return res.status(explicitStatus).json(buildErrorPayload(error, { fallbackCode: code || 'REQUEST_FAILED' }));
   }
 
-  if (['DRIVER_NOT_FOUND', 'VEHICLE_NOT_FOUND'].includes(error.code)) {
-    return res.status(404).json({ success: false, message: error.message, errorCode: error.code });
+  if (code === 'VALIDATION_ERROR') {
+    return res.status(400).json(buildErrorPayload(error, { fallbackCode: 'VALIDATION_ERROR', fallbackMessage: 'Validation failed' }));
   }
 
-  if (['OWNER_REQUIRED', 'OWNER_INVALID', 'OWNER_NOT_FOUND', 'OWNER_INACTIVE'].includes(error.code)) {
-    return res.status(400).json({ success: false, message: error.message, errorCode: error.code });
+  if (['DRIVER_NOT_FOUND', 'VEHICLE_NOT_FOUND'].includes(code)) {
+    return res.status(404).json(buildErrorPayload(error, { fallbackMessage: 'Not found' }));
+  }
+
+  if (['OWNER_REQUIRED', 'OWNER_INVALID', 'OWNER_NOT_FOUND', 'OWNER_INACTIVE'].includes(code)) {
+    return res.status(400).json(buildErrorPayload(error, { fallbackCode: code }));
   }
 
   if ([
@@ -54,18 +63,20 @@ const handleDriverError = (res, error, fallbackMessage = 'Server error') => {
     'DRIVER_LICENSE_EXISTS',
     'VEHICLE_ALREADY_EXISTS',
     'DRIVER_HAS_ACTIVE_TRIP',
+    'DRIVER_ON_TRIP',
+    'DRIVER_INACTIVE',
+    'DRIVER_DL_EXPIRED',
+    'VEHICLE_ON_TRIP',
+    'VEHICLE_INACTIVE',
     'VEHICLE_OWNER_MISMATCH',
     'VEHICLE_ALREADY_ASSIGNED',
     'VEHICLE_NOT_ASSIGNABLE',
-    'DRIVER_INACTIVE',
     'DRIVER_PARTNER_MISMATCH',
-  ].includes(error.code)) {
-    return res.status(409).json({
-      success: false,
-      message: error.message || 'Conflict',
-      errorCode: error.code,
-      ...(error.data ? { data: error.data } : {}),
-    });
+    'ACTIVE_TRIP_PROTECTED',
+    'HIRE_CONFLICT',
+    'CONFLICT',
+  ].includes(code)) {
+    return res.status(409).json(buildErrorPayload(error, { fallbackCode: code || 'CONFLICT', fallbackMessage: 'Conflict' }));
   }
 
   if (error.code === 'P2002') {
@@ -93,7 +104,7 @@ const handleDriverError = (res, error, fallbackMessage = 'Server error') => {
     });
   }
 
-  return res.status(500).json({ success: false, message: error.message || fallbackMessage });
+  return res.status(500).json(buildErrorPayload(error, { fallbackMessage }));
 };
 
 // ============================

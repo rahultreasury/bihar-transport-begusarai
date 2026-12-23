@@ -237,6 +237,21 @@ function bool(v) {
 }
 
 /**
+ * A Trip primary key is a positive integer or absent. The admin DTO exposes
+ * the canonical trip id additively; it never replaces the unified
+ * reference_code / enquiry_number / booking_number identifiers.
+ *
+ * @param {*} v
+ * @returns {number|null}
+ */
+function validTripId(v) {
+  if (v === null || v === undefined || v === '') return null;
+  if (typeof v !== 'number' && typeof v !== 'string') return null;
+  const n = Number(v);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+/**
  * Assemble the route/shipment/schedule/pricing blocks. Shared by the customer
  * and admin DTOs so the two can never drift apart on what a "route" means.
  *
@@ -512,6 +527,10 @@ function toAdminEnquiry(e, events = []) {
     is_admin_created: isAdminCreatedFromRow(e, events),
     customer_id: e.customer_id || null,
     session_key: e.session_key || null,
+    // The canonical operational Trip for this enquiry, when one exists. This
+    // is additive: the unified Request / Enquiry / Booking identifiers in
+    // buildCore and `booking` are unchanged.
+    trip_id: validTripId(e.trip_id),
     // PHASE B — the canonical COMMERCIAL state of this enquiry.
     //
     // The admin enquiry timeline renders from exactly these persisted values,
@@ -670,6 +689,7 @@ function toAdminEnquiryRow(e) {
     assigned_vehicle_id: row.assigned_vehicle_id || null,
     assigned_vehicle_number: row.assigned_vehicle_number || null,
     booking_number: row.booking?.booking_number || null,
+    trip_id: validTripId(row.trip_id),
     created_at: row.created_at ?? null,
     updated_at: row.updated_at ?? null,
   };

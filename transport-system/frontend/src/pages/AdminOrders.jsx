@@ -45,6 +45,7 @@ import TotalOrdersKpiCard from '../components/admin-premium/orders/TotalOrdersKp
 import ManualOrderForm from '../components/admin-premium/orders/ManualOrderForm';
 import { resolveOrder, ORDER_STAGE_FILTERS, summariseOrders } from '../utils/orderStatus';
 import { customerName, formatDate, inr, inrCompact, na } from '../utils/orderFormat';
+import { buildVehicleHirePath } from '../components/admin-premium/enquiries/hireHandoff';
 
 const PAGE_SIZE = 25;
 
@@ -266,7 +267,8 @@ export default function AdminOrders() {
       loadCounts();
       // Navigate to vehicle hire if a trip was created
       if (created.trip?.trip_id) {
-        navigate(`/admin/trips/${encodeURIComponent(created.trip.trip_id)}/vehicle-hire`);
+        const target = buildVehicleHirePath(created.trip.trip_id);
+        if (target) navigate(target);
       }
     },
     [load, loadCounts, navigate]

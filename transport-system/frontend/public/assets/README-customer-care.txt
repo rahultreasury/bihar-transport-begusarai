@@ -8,7 +8,7 @@ The photo that the Support card on the enquiry confirmation page renders:
 That path is the compiled-in default (DEFAULT_CUSTOMER_CARE_PHOTO in
 src/config/customerCare.js), so the portrait shows up with NO environment
 variable and NO backend configuration. It ships with the frontend build and is
-served from the same origin as the rest of the site.
+served from the same origin as the rest of the site. 
 
 WHY IT IS A PNG
 ---------------

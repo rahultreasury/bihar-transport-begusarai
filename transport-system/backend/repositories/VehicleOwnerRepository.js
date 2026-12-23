@@ -4,7 +4,11 @@
  * Uses Prisma Client for all database operations.
  */
 
+const { Prisma } = require('@prisma/client');
 const { prisma } = require('../config/prisma');
+const canonicalHireGate = require('../utils/canonicalHireGate');
+const fleetReadiness = require('../utils/fleetReadiness');
+const { getOperationalActiveTripWhere } = require('../utils/operationalTripStatus');
 const {
   normalizeMobile,
   normalizeIdentifier,
@@ -234,6 +238,538 @@ class VehicleOwnerRepository {
         pages: Math.ceil(result.total / take),
       },
     };
+  }
+
+  /**
+   * Vendor Owners Console read model (raw rows only).
+   *
+   * Returns one page of owners together with every relation needed to build
+   * the canonical console payload in the service:
+   *   - owners (with `_count` kept for backward compatibility)
+   *   - owned vehicles (with paired driver + all document expiry columns)
+   *   - owner-scoped drivers (FK `drivers.transport_owner_id`)
+   *   - operational active trips for the owned vehicles
+   *   - drivers matched indirectly by normalised mobile (for honest
+   *     `MOBILE_MATCH` link tagging — never silently persisted)
+   *
+   * All queries are batched (no per-owner N+1).
+   */
+  async findOwnerConsoleRows(filters = {}) {
+    const {
+      page = 1,
+      limit = 20,
+      search = '',
+      status = '',
+      city = '',
+      state = '',
+      owner_group = '',
+      owner_type = '',
+      sort_by = 'created_at',
+      sort_order = 'desc',
+    } = filters;
+
+    const { page: parsedPage, limit: take, skip } = parsePagination({ page, limit }, {
+      defaultLimit: 20,
+      maxLimit: 100,
+    });
+
+    const where = { deleted_at: null };
+    const and = [];
+
+    if (search) {
+      const searchTerm = String(search).trim();
+      where.OR = [
+        { owner_code: { contains: searchTerm, mode: 'insensitive' } },
+        { owner_name: { contains: searchTerm, mode: 'insensitive' } },
+        { company_name: { contains: searchTerm, mode: 'insensitive' } },
+        { mobile: { contains: searchTerm } },
+        { city: { contains: searchTerm, mode: 'insensitive' } },
+        {
+          drivers: {
+            some: {
+              OR: [
+                { driver_name: { contains: searchTerm, mode: 'insensitive' } },
+                { mobile: { contains: searchTerm } },
+              ],
+            },
+          },
+        },
+        {
+          vehicles: {
+            some: {
+              vehicle_number: { contains: searchTerm, mode: 'insensitive' },
+            },
+          },
+        },
+      ];
+    }
+
+    if (status) where.status = String(status);
+    if (city) where.city = { contains: String(city), mode: 'insensitive' };
+    if (state) where.state = { contains: String(state), mode: 'insensitive' };
+
+    const explicitType = String(owner_type || '').trim().toUpperCase();
+    if (explicitType) {
+      where.owner_type = explicitType;
+    } else {
+      const group = String(owner_group || '').trim().toLowerCase();
+      if (group === 'driver') {
+        where.owner_type = 'DRIVER_OWNER';
+      } else if (group === 'fleet') {
+        and.push({
+          OR: [
+            { owner_type: { in: ['TRANSPORT_COMPANY', 'INDIVIDUAL_OWNER'] } },
+            { owner_type: null },
+            { owner_type: '' },
+          ],
+        });
+      }
+    }
+
+    if (and.length) where.AND = and;
+
+    const allowedSortFields = ['owner_code', 'owner_name', 'status', 'created_at', 'city', 'state'];
+    const field = allowedSortFields.includes(sort_by) ? sort_by : 'created_at';
+    const order = String(sort_order).toLowerCase() === 'asc' ? 'asc' : 'desc';
+    const sortByVehicles = String(sort_by || '').toLowerCase() === 'vehicles';
+
+    const result = await withRetry(async () => {
+      if (sortByVehicles) {
+        // Ordering by relation count is simplest and most portable when done
+        // after loading the matching owner heads (the console already batches
+        // every owner relation in a handful of queries).
+        const allOwners = await prisma.vehicleOwner.findMany({
+          where,
+          include: {
+            _count: {
+              select: {
+                vehicles: true,
+                bookings: true,
+                drivers: true,
+              },
+            },
+          },
+          orderBy: [{ owner_id: order }],
+        });
+        const sorted = [...allOwners].sort((a, b) => {
+          const av = Number(a?._count?.vehicles || 0);
+          const bv = Number(b?._count?.vehicles || 0);
+          if (av !== bv) return order === 'asc' ? av - bv : bv - av;
+          return order === 'asc'
+            ? Number(a.owner_id) - Number(b.owner_id)
+            : Number(b.owner_id) - Number(a.owner_id);
+        });
+        return {
+          owners: sorted.slice(skip, skip + take),
+          total: sorted.length,
+        };
+      }
+      const [owners, total] = await Promise.all([
+        prisma.vehicleOwner.findMany({
+          where,
+          include: {
+            _count: {
+              select: {
+                vehicles: true,
+                bookings: true,
+                drivers: true,
+              },
+            },
+          },
+          orderBy: [{ [field]: order }, { owner_id: order }],
+          skip,
+          take,
+        }),
+        prisma.vehicleOwner.count({ where }),
+      ]);
+      return { owners, total };
+    }, 'findOwnerConsoleRows owners');
+
+    const ownerIds = result.owners.map((o) => o.owner_id);
+    const empty = {
+      owners: result.owners,
+      vehicles: [],
+      ownerDrivers: [],
+      activeTrips: [],
+      mobileMatchedDrivers: [],
+      pagination: {
+        page: parsedPage,
+        limit: take,
+        total: result.total,
+        pages: Math.ceil(result.total / take),
+      },
+    };
+    if (!ownerIds.length) return empty;
+
+    const [vehicles, ownerDrivers, mobileMatchedDrivers] = await Promise.all([
+      prisma.transportVehicle.findMany({
+        where: { owner_id: { in: ownerIds } },
+        include: {
+          driver: {
+            select: {
+              driver_id: true,
+              driver_name: true,
+              driver_code: true,
+              mobile: true,
+              status: true,
+              is_available: true,
+              license_number: true,
+              license_expiry: true,
+              license_class: true,
+              transport_owner_id: true,
+              current_vehicle_id: true,
+            },
+          },
+        },
+        orderBy: [{ created_at: 'desc' }, { vehicle_id: 'desc' }],
+      }),
+      prisma.driver.findMany({
+        where: { transport_owner_id: { in: ownerIds } },
+        include: {
+          user: {
+            select: {
+              first_name: true,
+              last_name: true,
+              phone: true,
+            },
+          },
+          currentVehicle: {
+            select: {
+              vehicle_id: true,
+              vehicle_number: true,
+              vehicle_type: true,
+              vehicle_name: true,
+              current_status: true,
+            },
+          },
+        },
+        orderBy: [{ created_at: 'desc' }, { driver_id: 'desc' }],
+      }),
+      (async () => {
+        const mobiles = Array.from(
+          new Set(
+            result.owners
+              .map((o) => normalizeMobile(o.mobile))
+              .filter((m) => Boolean(m))
+          )
+        );
+        if (!mobiles.length) return [];
+        const select = {
+          driver_id: true,
+          driver_name: true,
+          driver_code: true,
+          mobile: true,
+          license_number: true,
+          license_expiry: true,
+          license_class: true,
+          status: true,
+          is_available: true,
+          current_vehicle_id: true,
+          transport_owner_id: true,
+        };
+        if (typeof prisma.$queryRaw === 'function' && Prisma && typeof Prisma.join === 'function') {
+          return await prisma.$queryRaw`
+            SELECT driver_id, driver_name, driver_code, mobile, license_number,
+                   license_expiry, license_class, status, is_available,
+                   current_vehicle_id, transport_owner_id
+            FROM drivers
+            WHERE (
+              CASE
+                WHEN length(regexp_replace(COALESCE(mobile, ''), '[^0-9]', '', 'g')) = 12
+                 AND left(regexp_replace(COALESCE(mobile, ''), '[^0-9]', '', 'g'), 2) = '91'
+                  THEN substr(regexp_replace(COALESCE(mobile, ''), '[^0-9]', '', 'g'), 3)
+                WHEN length(regexp_replace(COALESCE(mobile, ''), '[^0-9]', '', 'g')) = 11
+                 AND left(regexp_replace(COALESCE(mobile, ''), '[^0-9]', '', 'g'), 1) = '0'
+                  THEN substr(regexp_replace(COALESCE(mobile, ''), '[^0-9]', '', 'g'), 2)
+                ELSE regexp_replace(COALESCE(mobile, ''), '[^0-9]', '', 'g')
+              END
+            ) IN (${Prisma.join(mobiles)})
+            ORDER BY driver_id ASC
+          `;
+        }
+        return await prisma.driver.findMany({
+          where: { mobile: { in: mobiles } },
+          select,
+          orderBy: { driver_id: 'asc' },
+        });
+      })(),
+    ]);
+
+    let activeTrips = [];
+    const vehicleIds = vehicles.map((v) => v.vehicle_id);
+    if (vehicleIds.length && prisma.trip && typeof prisma.trip.findMany === 'function') {
+      activeTrips = await prisma.trip.findMany({
+        where: {
+          AND: [
+            { vehicle_id: { in: vehicleIds } },
+            getOperationalActiveTripWhere(),
+          ],
+        },
+        orderBy: [{ trip_date: 'desc' }, { trip_id: 'desc' }],
+        select: {
+          trip_id: true,
+          trip_number: true,
+          status: true,
+          trip_date: true,
+          vehicle_id: true,
+          driver_id: true,
+          booking_id: true,
+          pickup_city: true,
+          drop_city: true,
+          pickup_location: true,
+          drop_location: true,
+          freight_amount: true,
+          booking: { select: { booking_number: true } },
+          driver: {
+            select: {
+              driver_id: true,
+              driver_name: true,
+              driver_code: true,
+              mobile: true,
+            },
+          },
+        },
+      });
+    }
+
+    return {
+      owners: result.owners,
+      vehicles,
+      ownerDrivers,
+      activeTrips,
+      mobileMatchedDrivers,
+      pagination: empty.pagination,
+    };
+  }
+
+  /**
+   * Complete, non-paginated owner console dataset used to compute the
+   * DB-wide owner KPI / readiness metrics and to apply server-side chip
+   * filters before paginating the visible rows. Everything is fetched in a
+   * fixed number of batched queries (owners, vehicles, drivers, active trips)
+   * with no per-owner N+1.
+   */
+  async getOwnerConsoleDataset() {
+    return await withRetry(async () => {
+      const [owners, ownerlessVehiclesCount, pendingApplicationsCount] = await Promise.all([
+        prisma.vehicleOwner.findMany({
+          where: { deleted_at: null },
+          include: {
+            _count: {
+              select: {
+                vehicles: true,
+                bookings: true,
+                drivers: true,
+              },
+            },
+          },
+          orderBy: [{ created_at: 'desc' }, { owner_id: 'desc' }],
+        }),
+        prisma.transportVehicle.count({ where: { owner_id: null } }),
+        prisma.partnerApplication.count({ where: { status: 'pending' } }),
+      ]);
+
+      if (!owners.length) {
+        return {
+          owners: [],
+          vehicles: [],
+          drivers: [],
+          activeTrips: [],
+          ownerlessVehiclesCount,
+          pendingApplicationsCount,
+        };
+      }
+
+      const [vehicles, drivers] = await Promise.all([
+        prisma.transportVehicle.findMany({
+          where: { owner_id: { not: null } },
+          include: {
+            driver: {
+              select: {
+                driver_id: true,
+                driver_name: true,
+                driver_code: true,
+                mobile: true,
+                status: true,
+                is_available: true,
+                license_number: true,
+                license_expiry: true,
+                license_class: true,
+                transport_owner_id: true,
+                current_vehicle_id: true,
+              },
+            },
+          },
+          orderBy: [{ created_at: 'desc' }, { vehicle_id: 'desc' }],
+        }),
+        prisma.driver.findMany({
+          select: {
+            driver_id: true,
+            driver_name: true,
+            driver_code: true,
+            mobile: true,
+            license_number: true,
+            license_expiry: true,
+            license_class: true,
+            status: true,
+            is_available: true,
+            current_vehicle_id: true,
+            transport_owner_id: true,
+            created_at: true,
+            user: {
+              select: {
+                first_name: true,
+                last_name: true,
+                phone: true,
+              },
+            },
+            currentVehicle: {
+              select: {
+                vehicle_id: true,
+                vehicle_number: true,
+                vehicle_type: true,
+                vehicle_name: true,
+                current_status: true,
+              },
+            },
+          },
+          orderBy: [{ created_at: 'desc' }, { driver_id: 'desc' }],
+        }),
+      ]);
+
+      let activeTrips = [];
+      const vehicleIds = vehicles.map((v) => v.vehicle_id);
+      if (vehicleIds.length && prisma.trip && typeof prisma.trip.findMany === 'function') {
+        activeTrips = await prisma.trip.findMany({
+          where: {
+            AND: [
+              { vehicle_id: { in: vehicleIds } },
+              getOperationalActiveTripWhere(),
+            ],
+          },
+          orderBy: [{ trip_date: 'desc' }, { trip_id: 'desc' }],
+          select: {
+            trip_id: true,
+            trip_number: true,
+            status: true,
+            trip_date: true,
+            vehicle_id: true,
+            driver_id: true,
+            booking_id: true,
+            pickup_city: true,
+            drop_city: true,
+            pickup_location: true,
+            drop_location: true,
+            freight_amount: true,
+            booking: { select: { booking_number: true } },
+            driver: {
+              select: {
+                driver_id: true,
+                driver_name: true,
+                driver_code: true,
+                mobile: true,
+              },
+            },
+          },
+        });
+      }
+
+      return {
+        owners,
+        vehicles,
+        drivers,
+        activeTrips,
+        ownerlessVehiclesCount,
+        pendingApplicationsCount,
+      };
+    }, 'getOwnerConsoleDataset');
+  }
+
+  /**
+   * Owner head-count split used by the Vendor Owners Console KPI strip.
+   */
+  async getOwnerTypeCounts() {
+    return await withRetry(async () => {
+      const base = { deleted_at: null };
+      const [totalOwners, fleetOwners, driverOwners] = await Promise.all([
+        prisma.vehicleOwner.count({ where: base }),
+        prisma.vehicleOwner.count({
+          where: {
+            AND: [
+              base,
+              {
+                OR: [
+                  { owner_type: { in: ['TRANSPORT_COMPANY', 'INDIVIDUAL_OWNER'] } },
+                  { owner_type: null },
+                  { owner_type: '' },
+                ],
+              },
+            ],
+          },
+        }),
+        prisma.vehicleOwner.count({
+          where: { AND: [base, { owner_type: 'DRIVER_OWNER' }] },
+        }),
+      ]);
+      return { totalOwners, fleetOwners, driverOwners };
+    }, 'getOwnerTypeCounts');
+  }
+
+  /**
+   * Canonical owned-vehicle readiness counts (mutually exclusive buckets)
+   * plus ownerless-vehicle count. Uses the same `fleetReadiness` where
+   * builders as `GET /api/admin/vehicles/stats`.
+   */
+  async getVehicleConsoleCounts({ now = new Date(), matchOwnerIds = null } = {}) {
+    return await withRetry(async () => {
+      const owned = { owner_id: { not: null } };
+      const stateWhere = (state) => ({
+        AND: [fleetReadiness.vehicleReadinessWhere(state, { now }), owned],
+      });
+
+      let matchWhere;
+      if (matchOwnerIds instanceof Set) {
+        const ids = Array.from(matchOwnerIds);
+        matchWhere = ids.length
+          ? { AND: [fleetReadiness.vehicleReadinessWhere('NEEDS_DRIVER', { now }), { owner_id: { in: ids } }] }
+          : { AND: [{ owner_id: { in: [] } }] };
+      } else {
+        const resolved = await fleetReadiness.resolveVehicleMatchAvailableWhere(prisma, { now });
+        matchWhere = { AND: [resolved, owned] };
+      }
+
+      const [
+        ownedVehicles,
+        ownerlessVehiclesCount,
+        readyToHire,
+        needsDriver,
+        docAlert,
+        onTrip,
+        inactive,
+        sameOwnerMatches,
+      ] = await Promise.all([
+        prisma.transportVehicle.count({ where: owned }),
+        prisma.transportVehicle.count({ where: { owner_id: null } }),
+        prisma.transportVehicle.count({ where: stateWhere('READY_TO_HIRE') }),
+        prisma.transportVehicle.count({ where: stateWhere('NEEDS_DRIVER') }),
+        prisma.transportVehicle.count({ where: stateWhere('DOC_ALERT') }),
+        prisma.transportVehicle.count({ where: stateWhere('ON_TRIP') }),
+        prisma.transportVehicle.count({ where: stateWhere('INACTIVE') }),
+        prisma.transportVehicle.count({ where: matchWhere }),
+      ]);
+
+      return {
+        ownedVehicles,
+        ownerlessVehiclesCount,
+        readyToHire,
+        needsDriver,
+        docAlert,
+        onTrip,
+        inactive,
+        sameOwnerMatches,
+        actionNeeded: needsDriver + docAlert + inactive,
+      };
+    }, 'getVehicleConsoleCounts');
   }
 
   /**
@@ -953,6 +1489,16 @@ class VehicleOwnerRepository {
         throw err;
       }
 
+      // Canonical readiness gate (fresh rows, same transaction): inactive
+      // resources, expired DL/documents and active-trip conflicts are hard
+      // blockers with structured 409/400 payloads.
+      await canonicalHireGate.assertCanonicalHireGate(prismaTx, {
+        vehicleId: Number(vehicleId),
+        driverId: Number(driverId),
+        vehicle,
+        driver,
+      });
+
       // If vehicle already has a driver, clear that driver's current_vehicle_id
       if (vehicle.driver_id && vehicle.driver_id !== driverId) {
         await prismaTx.driver.update({
@@ -1009,9 +1555,11 @@ class VehicleOwnerRepository {
         },
       });
 
-      // Record assignment history so the audit trail matches the state.
-      await prismaTx.vehicleAssignment.create({
-        data: { vehicle_id: vehicleId, driver_id: driverId, status: 'active' },
+      // Record/reuse the single active assignment link (preserves any
+      // existing owner_override audit columns on the row).
+      await canonicalHireGate.ensureVehicleDriverPair(prismaTx, {
+        vehicleId: Number(vehicleId),
+        driverId: Number(driverId),
       });
 
       return updatedVehicle;
@@ -1042,6 +1590,15 @@ class VehicleOwnerRepository {
         err.code = 'NOT_FOUND';
         throw err;
       }
+
+      // Mid-flight protection: never unassign the driver of a vehicle that is
+      // currently on an active trip. Controlled swaps go through the trip
+      // workflow, which updates the trip and assignment atomically.
+      const protectedError = await canonicalHireGate.assertNotOnActiveTrip(prismaTx, {
+        vehicleId: Number(vehicleId),
+        driverId: vehicle.driver_id != null ? Number(vehicle.driver_id) : null,
+      });
+      if (protectedError) throw protectedError;
 
       if (!vehicle.driver_id) {
         return prismaTx.transportVehicle.findUnique({
@@ -1289,6 +1846,13 @@ class VehicleOwnerRepository {
 
       if (!vehicle) {
         throw new Error('Vehicle not found');
+      }
+
+      if (Number(vehicle.owner_id) !== Number(newOwnerId)) {
+        const protectedError = await canonicalHireGate.assertNotOnActiveTrip(prismaTx, {
+          vehicleId: Number(vehicleId),
+        });
+        if (protectedError) throw protectedError;
       }
 
       // Validate new owner exists and is active

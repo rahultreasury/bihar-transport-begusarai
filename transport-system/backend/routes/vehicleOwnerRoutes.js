@@ -6,12 +6,22 @@
 const express = require('express');
 const router = express.Router();
 const { body, param, validationResult } = require('express-validator');
-const { protect, isDatabaseConnectionError } = require('../middleware/auth');
+const { protect } = require('../middleware/auth');
 const VehicleOwnerService = require('../services/VehicleOwnerService');
 const VendorLedgerService = require('../services/VendorLedgerService');
 const PartnerService = require('../services/PartnerService');
 const ConnectionService = require('../services/ConnectionService');
 const { normalizeMobile, isValidMobile } = require('../utils/resourceValidation');
+const { buildErrorPayload } = require('../utils/httpErrorPayload');
+const { isTransientDbError, sanitizeDbErrorMessage } = require('../utils/dbErrors');
+const {
+  newRequestId,
+  requestPath,
+  safeQueryForLog,
+  buildServerErrorLogPayload,
+  DEFAULT_SAFE_QUERY_KEYS,
+} = require('../utils/requestDiagnostics');
+const { logger } = require('../utils/logger');
 
 const vehicleOwnerService = new VehicleOwnerService();
 const vendorLedgerService = new VendorLedgerService();
@@ -34,14 +44,49 @@ const handleValidation = (req, res, next) => {
   next();
 };
 
+const OWNER_ERROR_QUERY_KEYS = [
+  ...DEFAULT_SAFE_QUERY_KEYS,
+  'owner_group',
+  'owner_type',
+  'owner_id',
+  'driver_id',
+];
+
 const handleError = (res, error, defaultMsg = 'Server error') => {
-  console.error('Vehicle owner route error:', error.code || error.name, error.message);
-  if (isDatabaseConnectionError(error)) {
-    return res.status(503).json({
+  const req = res.req || null;
+  const requestId = (error && error.requestId) || newRequestId();
+  const method = req?.method || 'GET';
+  const path = req ? requestPath(req) : '';
+  const sanitizedQuery = safeQueryForLog(req?.query || {}, OWNER_ERROR_QUERY_KEYS);
+  const logPayload = buildServerErrorLogPayload({
+    requestId,
+    method,
+    path,
+    sanitizedQuery,
+    err: error,
+  });
+  // Keep credentials/connection hosts out of log lines as well.
+  logPayload.errMessage = sanitizeDbErrorMessage(logPayload.errMessage);
+  logger.error(logPayload, 'admin.vehicle-owners.endpoint.error');
+
+  if (res && typeof res.setHeader === 'function' && !res.headersSent) {
+    res.setHeader('X-Request-Id', requestId);
+  }
+  const withRequestId = (payload) => ({ ...payload, requestId });
+
+  if (isTransientDbError(error)) {
+    return res.status(503).json(withRequestId({
       success: false,
       message: 'Database temporarily unavailable. Please try again shortly.',
       errorCode: 'SERVICE_UNAVAILABLE',
-    });
+    }));
+  }
+
+  const explicitStatus = Number(error?.statusCode);
+  if (explicitStatus >= 400 && explicitStatus < 500) {
+    return res.status(explicitStatus).json(withRequestId(
+      buildErrorPayload(error, { fallbackCode: error.code || 'REQUEST_FAILED' })
+    ));
   }
 
   const validationCodes = ['VALIDATION_ERROR', 'NO_RESOURCES'];
@@ -63,26 +108,36 @@ const handleError = (res, error, defaultMsg = 'Server error') => {
     'DRIVER_HAS_ACTIVE_TRIP',
     'VEHICLE_NOT_ASSIGNABLE',
     'VEHICLE_ALREADY_ASSIGNED',
+    'ACTIVE_TRIP_PROTECTED',
+    'DRIVER_ON_TRIP',
+    'DRIVER_DL_EXPIRED',
+    'VEHICLE_ON_TRIP',
+    'VEHICLE_INACTIVE',
   ];
 
   if (validationCodes.includes(error.code)) {
-    return res.status(400).json({
-      success: false,
-      message: error.message || 'Validation failed',
-      errorCode: error.code,
-      ...(error.data ? { data: error.data } : {}),
-    });
+    return res.status(400).json(withRequestId(
+      buildErrorPayload(error, {
+        fallbackCode: error.code || 'VALIDATION_ERROR',
+        fallbackMessage: 'Validation failed',
+      })
+    ));
   }
   if (notFoundCodes.includes(error.code)) {
-    return res.status(404).json({ success: false, message: error.message || 'Not found', errorCode: error.code });
+    return res.status(404).json(withRequestId(
+      buildErrorPayload(error, {
+        fallbackCode: error.code || 'NOT_FOUND',
+        fallbackMessage: 'Not found',
+      })
+    ));
   }
   if (conflictCodes.includes(error.code)) {
-    return res.status(409).json({
-      success: false,
-      message: error.message || 'Conflict',
-      errorCode: error.code,
-      ...(error.data ? { data: error.data } : {}),
-    });
+    return res.status(409).json(withRequestId(
+      buildErrorPayload(error, {
+        fallbackCode: error.code || 'CONFLICT',
+        fallbackMessage: 'Conflict',
+      })
+    ));
   }
   if (error.code === 'P2002') {
     // Prisma P2002 is a unique-constraint violation. The constraint that
@@ -92,25 +147,32 @@ const handleError = (res, error, defaultMsg = 'Server error') => {
     // collision and must NOT be misreported to the user as a duplicate mobile.
     const target = Array.isArray(error.meta?.target) ? error.meta.target : [];
     if (target.includes('mobile')) {
-      return res.status(409).json({
+      return res.status(409).json(withRequestId({
         success: false,
         message: 'A vehicle owner with this mobile already exists',
         errorCode: 'VEHICLE_OWNER_ALREADY_EXISTS',
-      });
+      }));
     }
     if (target.includes('vehicle_number')) {
-      return res.status(409).json({
+      return res.status(409).json(withRequestId({
         success: false,
         message: 'A vehicle with this number already exists',
         errorCode: 'VEHICLE_ALREADY_EXISTS',
-      });
+      }));
     }
-    return res.status(500).json({
+    return res.status(500).json(withRequestId({
       success: false,
       message: 'Could not complete registration due to a conflicting unique value. Please try again.',
-    });
+      errorCode: 'INTERNAL_ERROR',
+    }));
   }
-  res.status(500).json({ success: false, message: error.message || defaultMsg });
+
+  // Safe fallback: never leak raw driver/SQL messages, stacks or PII.
+  return res.status(500).json(withRequestId({
+    success: false,
+    message: defaultMsg || 'Server error',
+    errorCode: 'INTERNAL_ERROR',
+  }));
 };
 
 // ============================
@@ -130,11 +192,18 @@ router.get('/stats', protect, adminCheck, async (req, res) => {
 // VEHICLE OWNER CRUD
 // ============================
 
-// List vehicle owners
+// List vehicle owners (Vendor Owners Console read model)
 router.get('/', protect, adminCheck, async (req, res) => {
   try {
-    const result = await vehicleOwnerService.listOwners(req.query);
-    res.json({ success: true, data: result.owners, pagination: result.pagination });
+    const result = await vehicleOwnerService.getOwnersConsole(req.query);
+    res.json({
+      success: true,
+      data: result.owners,
+      pagination: result.pagination,
+      summary: result.summary,
+      ownerlessVehiclesCount: result.ownerlessVehiclesCount,
+      meta: result.meta,
+    });
   } catch (error) {
     handleError(res, error);
   }
@@ -169,6 +238,8 @@ router.post('/', protect, adminCheck, [
   body('driver_id').optional({ values: 'falsy' }).isInt({ min: 1 }).withMessage('Valid driver ID is required'),
   body('driver_name').optional().trim().notEmpty().withMessage('Driver name is required'),
   body('license_number').optional().trim().notEmpty().withMessage('Driving licence number is required'),
+  body('license_expiry').optional({ values: 'falsy' }).matches(/^\d{4}-\d{2}-\d{2}$/).withMessage('Licence expiry must be a valid date (YYYY-MM-DD)'),
+  body('license_class').optional().trim(),
 ], handleValidation, async (req, res) => {
   try {
     const owner = await vehicleOwnerService.registerOwner(req.body);

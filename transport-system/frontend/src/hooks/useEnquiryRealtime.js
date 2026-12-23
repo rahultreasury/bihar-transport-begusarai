@@ -10,10 +10,11 @@
  *   1. Socket.IO (preferred) — instant push, scoped to `enquiry:<id>` for a
  *      customer and `admin:enquiries` for an admin. The server authorises the
  *      room join; the client only ever *requests* one.
- *   2. Polling (fallback) — a slow interval that is active only while the
- *      socket is DOWN, and a fast interval while the socket is UP but a
- *      customer's page has been backgrounded. This is what makes the feature
- *      survive a proxy that strips WebSocket upgrades.
+ *   2. Polling (fallback) — a recursive timeout (never overlapping) that runs
+ *      at a slower cadence when the socket is DOWN and pauses entirely while
+ *      the tab is hidden. Returning to a visible tab performs one catch-up read.
+ *      This is what makes the feature survive a proxy that strips WebSocket
+ *      upgrades.
  *
  * AUTHENTICATION
  * A customer uses their scoped enquiry token when they are not logged in; a
@@ -58,17 +59,17 @@ const ENQUIRY_EVENTS = [
 ];
 
 /**
- * Poll cadence. 12s is the single number used for every automatic refresh, which
- * puts a vehicle/driver assignment on the customer's screen within ~12s of the
- * admin pressing "Assign Resources" — fast enough to feel live, slow enough not
- * to hammer the API. A page the customer is actively looking at must never lag
- * more than one tick behind the database, so there is deliberately no separate
- * "slow when tab is visible" mode: visibility now only gates whether an ALREADY
- * SCHEDULED tick fires, it does not change the interval.
+ * Poll cadence, used only as a fallback / safety net behind Socket.IO.
+ *
+ * ACTIVE: socket connected and tab visible — 12s keeps a customer screen within
+ * one tick of the database while still being gentle on the API.
+ * DEGRADED: socket unavailable (stripped WebSocket upgrades, proxy, outage) —
+ * fall back to a much slower 60s poll instead of hammering the REST endpoint at
+ * the active cadence. Hidden tabs never poll: visibility pauses the timer
+ * entirely and returning to the tab performs one catch-up read before resuming.
  */
 const POLL_ACTIVE_MS = 12000;
-/** Used only while the socket is unavailable — still better than nothing. */
-const POLL_DEGRADED_MS = 12000;
+const POLL_DEGRADED_MS = 60000;
 
 /**
  * Minimum gap between two SOCKET-DRIVEN re-reads.
@@ -134,13 +135,38 @@ export function useEnquiryRealtime({
   // Timestamp of the last socket-driven re-read, used to coalesce bursts.
   const lastSocketRefetchAt = useRef(0);
 
+  // In-flight AbortController: the single guard against overlapping refetches.
+  // Also aborted on unmount / effect teardown so stale reads cannot land.
+  const refetchAbortControllerRef = useRef(null);
+
   /** Run a re-read, guarded against overlapping in-flight requests. */
   const doRefetch = useCallback(async () => {
+    if (pausedRef.current) return;
+    // A request is already in flight — skip this tick/event instead of stacking
+    // another copy of the same read behind it.
+    if (refetchAbortControllerRef.current) return;
     if (!refetchRef.current) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+
+    const controller = new AbortController();
+    refetchAbortControllerRef.current = controller;
     try {
-      await refetchRef.current();
-    } catch {
+      await refetchRef.current({ signal: controller.signal });
+    } catch (err) {
       // A failed poll is not user-facing; the next tick retries.
+      // Aborted/cancelled requests are expected teardown, never surfaced.
+      const cancelled =
+        controller.signal.aborted ||
+        err?.name === 'AbortError' ||
+        err?.name === 'CanceledError' ||
+        err?.code === 'ERR_CANCELED';
+      if (!cancelled) {
+        // Intentionally swallowed: automatic refresh retries on the next tick.
+      }
+    } finally {
+      if (refetchAbortControllerRef.current === controller) {
+        refetchAbortControllerRef.current = null;
+      }
     }
   }, []);
 
@@ -149,13 +175,13 @@ export function useEnquiryRealtime({
    *
    * Two guards, both about never turning one server-side change into many client
    * requests:
-   *   1. `paused` — the page cannot currently read the enquiry, so a push is
-   *      not a reason to try again.
+   *   1. `paused` / hidden tab — do not fetch in the background.
    *   2. Coalescing — events arriving within SOCKET_REFETCH_COALESCE_MS of the
    *      previous one are folded into that single re-read.
    */
   const doEventRefetch = useCallback(() => {
     if (pausedRef.current) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
     const now = Date.now();
     if (now - lastSocketRefetchAt.current < SOCKET_REFETCH_COALESCE_MS) return;
     lastSocketRefetchAt.current = now;
@@ -170,49 +196,69 @@ export function useEnquiryRealtime({
       ? getStoredEnquiryToken(enquiryIdOrNumber)
       : null;
 
+    // ── Polling fallback / background refresh ──────────────────────────
+    // One recursive timeout (never setInterval) so ticks cannot overlap even
+    // when a read is slow, and hidden tabs are fully suspended.
+    let socket = null;
+    let connectedNow = false;
+    let timer = null;
+    let active = true;
+
+    const isTerminal = () =>
+      Array.isArray(stopWhenRef.current) &&
+      stopWhenRef.current.includes(latestStatusRef.current);
+
+    const clearTimer = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+
+    const scheduleNext = () => {
+      clearTimer();
+      if (!active) return;
+      // A terminal enquiry will not change again, so the safety net retires.
+      // Socket pushes and manual reloads still work after this.
+      if (isTerminal()) return;
+      // Hidden tab: pause polling entirely; visibilitychange resumes it.
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const delay = connectedNow ? POLL_ACTIVE_MS : POLL_DEGRADED_MS;
+      timer = setTimeout(async () => {
+        timer = null;
+        if (!active || isTerminal()) return;
+        // The page's own read is failing — skip this tick without cancelling
+        // the loop, so automatic refresh resumes once a read succeeds again.
+        if (pausedRef.current) {
+          scheduleNext();
+          return;
+        }
+        if (document.visibilityState === 'visible') {
+          await doRefetch();
+        }
+        scheduleNext();
+      }, delay);
+    };
+
     // A socket with no credential is rejected by the server handshake, so do
-    // not open one at all — fall through to polling instead.
+    // not open one at all — polling (degraded cadence) is the fallback.
     if (!userToken && !enquiryToken) {
       setDegraded(true);
-      return undefined;
-    }
-
-    let socket;
-    try {
-      socket = io(resolveSocketOrigin() || window.location.origin, {
-        auth: { token: userToken || enquiryToken },
-        transports: ['websocket', 'polling'],
-        reconnectionDelay: 1000,
-        reconnectionDelayMax: 8000,
-        reconnectionAttempts: 10,
-      });
-      socketRef.current = socket;
-    } catch {
-      setDegraded(true);
-      return undefined;
-    }
-
-    socket.on('connect', () => {
-      setConnected(true);
-      setDegraded(false);
-      // Request the rooms this principal is entitled to. The server decides
-      // what is actually granted; a rejected request simply joins nothing.
-      if (role === 'admin') {
-        socket.emit('enquiry:subscribe', {});
-      } else if (enquiryIdOrNumber) {
-        socket.emit('enquiry:subscribe', { enquiryIds: [enquiryIdOrNumber] });
+    } else {
+      try {
+        socket = io(resolveSocketOrigin() || window.location.origin, {
+          auth: { token: userToken || enquiryToken },
+          transports: ['websocket', 'polling'],
+          reconnectionDelay: 1000,
+          reconnectionDelayMax: 8000,
+          reconnectionAttempts: 10,
+        });
+        socketRef.current = socket;
+      } catch {
+        socket = null;
+        setDegraded(true);
       }
-    });
-
-    socket.on('disconnect', () => {
-      setConnected(false);
-      setDegraded(true);
-    });
-
-    socket.on('connect_error', () => {
-      setConnected(false);
-      setDegraded(true);
-    });
+    }
 
     const handleEvent = (payload) => {
       setLastEventAt(new Date());
@@ -223,55 +269,70 @@ export function useEnquiryRealtime({
       doEventRefetch();
     };
 
-    ENQUIRY_EVENTS.forEach((evt) => socket.on(evt, handleEvent));
+    if (socket) {
+      socket.on('connect', () => {
+        connectedNow = true;
+        setConnected(true);
+        setDegraded(false);
+        // Request the rooms this principal is entitled to. The server decides
+        // what is actually granted; a rejected request simply joins nothing.
+        if (role === 'admin') {
+          socket.emit('enquiry:subscribe', {});
+        } else if (enquiryIdOrNumber) {
+          socket.emit('enquiry:subscribe', { enquiryIds: [enquiryIdOrNumber] });
+        }
+        scheduleNext();
+      });
 
-    // ── Polling fallback / background refresh ──────────────────────────
-    let timer = null;
-    const stopPolling = () => {
-      if (timer) {
-        clearInterval(timer);
-        timer = null;
-      }
-    };
-    const startPolling = (interval) => {
-      stopPolling();
-      timer = setInterval(() => {
-        // The page's own read is failing — do not keep asking. The tick is
-        // SKIPPED, not cancelled, so automatic refresh resumes by itself the
-        // moment a Retry (or any other) read succeeds.
-        if (pausedRef.current) return;
-        // A terminal enquiry will not change again, so the safety net retires.
-        // Socket pushes and manual reloads still work after this.
-        if (Array.isArray(stopWhenRef.current) && stopWhenRef.current.includes(latestStatusRef.current)) {
-          stopPolling();
-          return;
-        }
-        if (document.visibilityState === 'visible' || !connected) {
-          doRefetch();
-        }
-      }, interval);
-    };
+      socket.on('disconnect', () => {
+        connectedNow = false;
+        setConnected(false);
+        setDegraded(true);
+        scheduleNext();
+      });
+
+      socket.on('connect_error', () => {
+        connectedNow = false;
+        setConnected(false);
+        setDegraded(true);
+        scheduleNext();
+      });
+
+      ENQUIRY_EVENTS.forEach((evt) => socket.on(evt, handleEvent));
+    }
 
     const onVisibility = () => {
-      if (document.visibilityState === 'visible' && !pausedRef.current) {
-        // Coming back to the tab: catch up immediately, then settle into the
-        // fast interval.
-        doRefetch();
-        startPolling(POLL_ACTIVE_MS);
+      if (document.visibilityState === 'hidden') {
+        // Background tabs do not poll, even while the socket is down.
+        clearTimer();
+        return;
       }
+      if (!active || isTerminal()) return;
+      if (!pausedRef.current) {
+        // Coming back to the tab: catch up immediately, then resume the timer.
+        doRefetch();
+      }
+      scheduleNext();
     };
 
-    socket.on('connect', () => startPolling(POLL_ACTIVE_MS));
-    socket.on('disconnect', () => startPolling(POLL_DEGRADED_MS));
     document.addEventListener('visibilitychange', onVisibility);
-    // Safety net: always poll, so a silently dead socket cannot freeze the UI.
-    startPolling(POLL_ACTIVE_MS);
+    // Safety net: always poll (active cadence with socket, degraded without) so
+    // a silently dead socket cannot freeze the UI.
+    scheduleNext();
 
     return () => {
+      active = false;
+      clearTimer();
       document.removeEventListener('visibilitychange', onVisibility);
-      stopPolling();
-      ENQUIRY_EVENTS.forEach((evt) => socket.off(evt, handleEvent));
-      socket.disconnect();
+      // Abort any in-flight refetch so stale responses cannot land after teardown.
+      if (refetchAbortControllerRef.current) {
+        refetchAbortControllerRef.current.abort();
+        refetchAbortControllerRef.current = null;
+      }
+      if (socket) {
+        ENQUIRY_EVENTS.forEach((evt) => socket.off(evt, handleEvent));
+        socket.disconnect();
+      }
       socketRef.current = null;
     };
   }, [enabled, enquiryIdOrNumber, role, doRefetch, doEventRefetch]);

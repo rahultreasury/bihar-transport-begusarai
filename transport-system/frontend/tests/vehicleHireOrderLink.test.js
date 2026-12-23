@@ -64,7 +64,7 @@ test('the cell resolves the destination from the row, preferring the order maste
     /else if \(r\.trip_id\)/,
     'an enquiry-reservation trip (no booking) must still resolve a destination',
   );
-  assert.match(list, /\/admin\/trips\/\$\{r\.trip_id\}/, 'the no-booking fallback is the trip workspace');
+  assert.match(list, /return buildTripPath\(r\.trip_id\)/, 'the no-booking fallback is the validated trip workspace');
   assert.ok(!/BTB-2026-01766/.test(list), 'no example booking number may be hardcoded into the page');
   assert.ok(!/BTBT-2026-00030/.test(list), 'no example trip number may be hardcoded into the page');
 });
@@ -94,8 +94,16 @@ test('a row with no destination identifier stays plain text (never an invalid ro
   );
 });
 
-test('the existing Vehicle Hire list behaviour is preserved', () => {
+test('the existing Vehicle Hire list behaviour is preserved through validated path builders', () => {
   assert.match(list, /vehicleHireAPI\.listTrips\(/, 'the list API call is unchanged');
-  assert.match(list, /navigate\(`\/admin\/trips\/\$\{r\.trip_id\}\/vehicle-hire`\)/, 'Hire Vehicle is unchanged');
-  assert.match(list, /navigate\(`\/admin\/trips\/\$\{r\.trip_id\}`, \{ state: \{ from: '\/admin\/vehicle-hire' \} \}\)/, 'View Trip is unchanged');
+  assert.match(list, /const openHire = \(trip\) => \{/, 'Hire Vehicle action is preserved');
+  assert.match(list, /buildVehicleHirePath\(trip\?\.trip_id\)/, 'Hire Vehicle builds a validated path');
+  assert.match(list, /const openTrip = \(trip\) => \{/, 'View Trip action is preserved');
+  assert.match(
+    list,
+    /buildTripPath\(trip\?\.trip_id\)[\s\S]*?state: \{ from: '\/admin\/vehicle-hire' \}/,
+    'View Trip keeps its navigation state and uses a validated path',
+  );
+  assert.match(list, /onClick=\{\(\) => openHire\(r\)\}/, 'row Hire button uses the validated action');
+  assert.match(list, /onClick=\{\(\) => openTrip\(r\)\}/, 'row View Trip button uses the validated action');
 });

@@ -976,8 +976,95 @@ class EnquiryService {
         include: adminRelationSelect,
       });
       if (!enquiry) throw new NotFoundError({ message: 'Enquiry not found' });
-      return enquiry;
+      return this.withTripId(enquiry);
     }
+
+  /**
+   * Add the canonical operational `trip_id` to an enquiry row (or a page of
+   * rows) WITHOUT altering any existing field or identifier.
+   *
+   * A consignment has at most one operational Trip, anchored either on
+   * `trips.enquiry_id` (pre-acceptance reservation) or `trips.booking_id`. The
+   * same lookup order as TripProvisioningService is used: enquiry_id first,
+   * then booking_id, and the earliest trip_id when more than one row exists.
+   * This is a read-only projection; it never provisions or writes.
+   *
+   * Reduced test/read-only Prisma doubles may not model `trip`; in that case
+   * the field is simply null. Real query errors propagate unchanged.
+   *
+   * @param {object} enquiry
+   * @returns {Promise<object>}
+   */
+  async withTripId(enquiry) {
+    const [row] = await this.withTripIds([enquiry]);
+    return row || enquiry;
+  }
+
+  /**
+   * Batched form of `withTripId` for the admin list — one Trip query per page.
+   *
+   * @param {object[]} rows
+   * @returns {Promise<object[]>}
+   */
+  async withTripIds(rows) {
+    const list = Array.isArray(rows) ? rows : [];
+    if (list.length === 0) return [];
+
+    const tripModel = this.prisma && this.prisma.trip;
+    if (!tripModel || typeof tripModel.findMany !== 'function') {
+      return list.map((row) => ({ ...row, trip_id: null }));
+    }
+
+    const positiveInt = (value) => {
+      const n = Number(value);
+      return Number.isSafeInteger(n) && n > 0 ? n : null;
+    };
+
+    const enquiryIds = Array.from(
+      new Set(list.map((row) => positiveInt(row?.enquiry_id)).filter(Boolean))
+    );
+    const bookingIds = Array.from(
+      new Set(
+        list
+          .map((row) => positiveInt(row?.booking_id ?? row?.booking?.booking_id))
+          .filter(Boolean)
+      )
+    );
+    if (enquiryIds.length === 0 && bookingIds.length === 0) {
+      return list.map((row) => ({ ...row, trip_id: null }));
+    }
+
+    const or = [];
+    if (enquiryIds.length > 0) or.push({ enquiry_id: { in: enquiryIds } });
+    if (bookingIds.length > 0) or.push({ booking_id: { in: bookingIds } });
+
+    const trips = await tripModel.findMany({
+      where: { OR: or },
+      orderBy: { trip_id: 'asc' },
+      select: { trip_id: true, enquiry_id: true, booking_id: true },
+    });
+
+    const byEnquiry = new Map();
+    const byBooking = new Map();
+    for (const trip of Array.isArray(trips) ? trips : []) {
+      const tripId = positiveInt(trip?.trip_id);
+      if (!tripId) continue;
+      const enquiryId = positiveInt(trip?.enquiry_id);
+      const bookingId = positiveInt(trip?.booking_id);
+      if (enquiryId && !byEnquiry.has(enquiryId)) byEnquiry.set(enquiryId, tripId);
+      if (bookingId && !byBooking.has(bookingId)) byBooking.set(bookingId, tripId);
+    }
+
+    return list.map((row) => {
+      const enquiryId = positiveInt(row?.enquiry_id);
+      const bookingId = positiveInt(row?.booking_id ?? row?.booking?.booking_id);
+      const tripId =
+        (enquiryId && byEnquiry.get(enquiryId)) ||
+        (bookingId && byBooking.get(bookingId)) ||
+        null;
+      return { ...row, trip_id: tripId };
+    });
+  }
 
   /**
    * Was this enquiry created by an authenticated admin?
@@ -3032,18 +3119,49 @@ class EnquiryService {
       where.OR = searchOr;
     }
 
-    // Drop relation includes the running Prisma Client does not know about
-    // (defence against relation-level PrismaClientValidationError).
-    const safeInclude = onlyKnownRelations('Enquiry', {
-      assignedDriver: { select: { driver_id: true, driver_name: true } },
-      assignedVehicle: { select: { vehicle_id: true, vehicle_number: true } },
-      booking: { select: { booking_id: true, booking_number: true } },
-    });
+    // Admin list rows only render the compact DTO fields, so select exactly
+    // those instead of hydrating every Enquiry column + relation. `include`
+    // pulled the full row (~2x payload) and extra relation queries. Relations
+    // are still filtered against the running client to stay schema-safe.
+    const listSelect = {
+      enquiry_id: true,
+      enquiry_number: true,
+      reference_code: true,
+      customer_name: true,
+      customer_mobile: true,
+      pickup_location: true,
+      drop_location: true,
+      requested_vehicle_name: true,
+      material: true,
+      quantity: true,
+      quantity_unit: true,
+      weight: true,
+      weight_unit: true,
+      distance_km: true,
+      pickup_date: true,
+      pickup_time: true,
+      status: true,
+      price_status: true,
+      estimated_price_min: true,
+      estimated_price_max: true,
+      final_quoted_price: true,
+      assigned_driver_id: true,
+      assigned_driver_name: true,
+      assigned_vehicle_id: true,
+      assigned_vehicle_number: true,
+      booking_id: true,
+      created_at: true,
+      updated_at: true,
+      ...onlyKnownRelations('Enquiry', {
+        assignedDriver: { select: { driver_name: true } },
+        booking: { select: { booking_number: true } },
+      }),
+    };
 
     const [rows, total] = await Promise.all([
       this.prisma.enquiry.findMany({
         where,
-        include: safeInclude,
+        select: listSelect,
         orderBy,
         skip: (page - 1) * pageSize,
         take: pageSize,
@@ -3051,8 +3169,10 @@ class EnquiryService {
       this.prisma.enquiry.count({ where }),
     ]);
 
+    const rowsWithTripId = await this.withTripIds(rows);
+
     return {
-      rows: rows.map((row) => toAdminEnquiryRow(row)),
+      rows: rowsWithTripId.map((row) => toAdminEnquiryRow(row)),
       total,
       page,
       pageSize,

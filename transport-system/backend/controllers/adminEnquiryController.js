@@ -26,8 +26,9 @@ const asyncHandler = require('../middleware/asyncHandler');
 const enquiryService = require('../services/EnquiryService');
 const assignmentService = require('../services/EnquiryAssignmentService');
 const eventService = require('../services/EnquiryEventService');
-const { toAdminEnquiry, toAdminEnquiryRow } = require('../dtos/EnquiryDTO');
+const { toAdminEnquiry, toAdminEnquiryRow, adminRelationSelect } = require('../dtos/EnquiryDTO');
 const { logger } = require('../utils/logger');
+const { normalizeEnquiryIdentifier } = require('../services/EnquiryNumberService');
 const { ValidationError, NotFoundError } = require('../utils/AppError');
 const { isDatabaseConnectionError } = require('../utils/dbErrors');
 const {
@@ -37,6 +38,25 @@ const {
   logEndpointError,
   toJsonSafe,
 } = require('../utils/requestDiagnostics');
+
+const hrNow = () => Number(process.hrtime.bigint()) / 1e6;
+
+/** Dev-only `[PERF]` line: auth ms, DB step ms and total ms (never query strings/tokens). */
+function logRequestPerf(label, req, { dbMs, extra = '', fallbackStart = null }) {
+  if (process.env.NODE_ENV !== 'production') {
+    const perf = req && req._perf;
+    const start = perf?.start ?? fallbackStart;
+    const authMs = perf ? perf.authMs : null;
+    const totalMs = start == null ? null : hrNow() - start;
+    const fmt = (n) => (n == null ? 'n/a' : `${n.toFixed(1)}ms`);
+    console.log(
+      `[PERF] ${label} auth=${fmt(authMs)} db=${fmt(dbMs)} total=${fmt(totalMs)}${extra ? ` ${extra}` : ''}`
+    );
+  }
+}
+
+/** Coalesce concurrent stats reads: three identical poll calls share one groupBy. */
+let statsInFlight = null;
 
 /** Safe positive integer for echoing pagination metadata (never throws). */
 function safePositiveInt(value, fallback, max = 100000) {
@@ -73,45 +93,37 @@ function adminFrom(req) {
 async function resolveEnquiry(idOrNumber) {
   const raw = String(idOrNumber || '').trim();
   if (!raw) throw new ValidationError({ message: 'Enquiry id or number is required' });
-  if (/^\d+$/.test(raw)) return enquiryService.loadForAdmin(Number(raw));
 
-  try {
-    const byNumber = await enquiryService.loadByNumber(raw);
-    return enquiryService.loadForAdmin(byNumber.enquiry_id);
-  } catch (err) {
-    // The single-ID architecture makes reference_code the customer-facing id.
-    // It mirrors enquiry_number for legacy rows but can differ for v1 rows.
-    const byReference = await enquiryService.prisma.enquiry.findUnique({
-      where: { reference_code: raw.toUpperCase() },
-      select: { enquiry_id: true },
-    });
-    if (byReference) return enquiryService.loadForAdmin(byReference.enquiry_id);
+  // ── Fast path: numeric id → direct PK look-up ────────────────────────
+  if (/^\d+$/.test(raw)) {
+    return enquiryService.loadForAdmin(Number(raw));
   }
 
-  // Resolve via Booking (booking_id numeric, booking_number, or booking.reference_code).
-  const bookingIdNum = /^\d+$/.test(raw) ? Number(raw) : null;
-  const byBooking = await enquiryService.prisma.booking.findFirst({
-    where: bookingIdNum
-      ? { booking_id: bookingIdNum }
-      : {
-          OR: [{ booking_number: raw }, { reference_code: raw.toUpperCase() }],
+  // ── Single multi-method Prisma query (uses existing unique indexes) ──
+  // Covers: enquiry_number, reference_code, and — via the booking relation —
+  // booking_number / booking reference_code, all in ONE round-trip. Normalise
+  // the same way loadByNumber did (#BTB-… / lowercase / bare serial).
+  const normalized = normalizeEnquiryIdentifier(raw) || raw.toUpperCase();
+  const codes = Array.from(new Set([normalized, raw.toUpperCase()].filter(Boolean)));
+  const enquiry = await enquiryService.prisma.enquiry.findFirst({
+    where: {
+      OR: [
+        { enquiry_number: { in: codes } },
+        { reference_code: { in: codes } },
+        {
+          booking: {
+            OR: [
+              { booking_number: { in: codes } },
+              { reference_code: { in: codes } },
+            ],
+          },
         },
-    select: { enquiry_id: true },
+      ],
+    },
+    include: adminRelationSelect,
   });
-  if (byBooking?.enquiry_id) return enquiryService.loadForAdmin(byBooking.enquiry_id);
 
-  // Resolve via TransportRequest (referenceCode matches Enquiry reference_code).
-  const byRequest = await enquiryService.prisma.transportRequest.findFirst({
-    where: { referenceCode: raw.toUpperCase() },
-    select: { id: true },
-  });
-  if (byRequest) {
-    const byReqReference = await enquiryService.prisma.enquiry.findUnique({
-      where: { reference_code: raw.toUpperCase() },
-      select: { enquiry_id: true },
-    });
-    if (byReqReference) return enquiryService.loadForAdmin(byReqReference.enquiry_id);
-  }
+  if (enquiry) return enquiryService.withTripId(enquiry);
 
   throw new NotFoundError({ message: 'Enquiry not found' });
 }
@@ -120,7 +132,10 @@ async function resolveEnquiry(idOrNumber) {
  * GET /api/admin/enquiries
  */
 const listEnquiries = asyncHandler(async (req, res, next) => {
+  const controllerStart = hrNow();
+  let dbMs = null;
   try {
+    const dbStart = hrNow();
     const result = await enquiryService.listForAdmin({
       search: req.query.search || req.query.q,
       status: req.query.status,
@@ -132,6 +147,13 @@ const listEnquiries = asyncHandler(async (req, res, next) => {
       sort: req.query.sort,
       page: req.query.page,
       page_size: req.query.page_size || req.query.limit,
+    });
+    dbMs = hrNow() - dbStart;
+
+    logRequestPerf('admin.enquiries.list', req, {
+      dbMs,
+      extra: `rows=${result.rows.length}/${result.total} page=${result.page}`,
+      fallbackStart: controllerStart,
     });
 
     res.json({
@@ -145,6 +167,11 @@ const listEnquiries = asyncHandler(async (req, res, next) => {
       },
     });
   } catch (err) {
+    logRequestPerf('admin.enquiries.list.error', req, {
+      dbMs,
+      extra: `code=${err.code || err.name || 'error'}`,
+      fallbackStart: controllerStart,
+    });
     // Generate a short server-owned request id, log structured diagnostics
     // (sanitized query params only — never raw search terms/PII) and return a
     // generic message with no stack/SQL/credential leakage.
@@ -187,12 +214,23 @@ const listEnquiries = asyncHandler(async (req, res, next) => {
  * Counts per filter chip, so the admin table can show "New (12)" badges.
  */
 const getStats = asyncHandler(async (req, res) => {
+  const controllerStart = hrNow();
   const { prisma } = require('../config/prisma');
 
-  const groupByStatus = await prisma.enquiry.groupBy({
-    by: ['status'],
-    _count: { _all: true },
-  });
+  const dbStart = hrNow();
+  if (!statsInFlight) {
+    statsInFlight = Promise.resolve(
+      prisma.enquiry.groupBy({
+        by: ['status'],
+        _count: { _all: true },
+      })
+    )
+      .then((rows) => ({ rows, dbMs: hrNow() - dbStart }))
+      .finally(() => {
+        statsInFlight = null;
+      });
+  }
+  const { rows: groupByStatus, dbMs } = await statsInFlight;
 
   const counts = groupByStatus.reduce((acc, row) => {
     acc[row.status] = row._count._all;
@@ -212,6 +250,12 @@ const getStats = asyncHandler(async (req, res) => {
     CONFIRMED: (counts.CONFIRMED || 0) + (counts.IN_PROGRESS || 0) + (counts.COMPLETED || 0),
     CANCELLED: (counts.CANCELLED || 0) + (counts.CUSTOMER_REJECTED || 0),
   };
+
+  logRequestPerf('admin.enquiries.stats', req, {
+    dbMs,
+    extra: `total=${chips.ALL}`,
+    fallbackStart: controllerStart,
+  });
 
   res.json({ success: true, data: toJsonSafe(chips) });
 });

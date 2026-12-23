@@ -17,6 +17,10 @@
 
 import { resolveOrder, STAGE_INDEX } from '../../../utils/orderStatus';
 import { formatDate, distance as formatDistance, inr, EM_DASH } from '../../../utils/orderFormat';
+import {
+  buildVehicleHirePath,
+  normalizeTripId,
+} from '../enquiries/hireHandoff';
 
 /* ── Muted semantic palette (exact Total Orders tokens) ───────────────────── */
 const TONES = {
@@ -294,13 +298,13 @@ export function buildOrdersQuery({
 /* ── Contextual trip links (only for existing routes) ─────────────────────── */
 
 export function contextualTripLink(order) {
-  const tripId = order?.tripId;
+  const tripId = normalizeTripId(order?.tripId);
   if (!tripId) return null;
-  const base = `/admin/trips/${encodeURIComponent(tripId)}`;
+  const base = `/admin/trips/${tripId}`;
   switch (order?.stageKey) {
     case 'ORDER_CONFIRMED':
     case 'VEHICLE_HIRED':
-      return { to: `${base}/vehicle-hire`, label: 'Open Vehicle Hire' };
+      return { to: buildVehicleHirePath(tripId), label: 'Open Vehicle Hire' };
     case 'LOADING':
       return { to: `${base}/loading`, label: 'Open Loading' };
     case 'DISPATCH':

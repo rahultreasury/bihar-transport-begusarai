@@ -16,6 +16,7 @@ import ErrorBoundary from './components/ErrorBoundary';
 import { getStoredAuth, setStoredAuth, clearStoredAuth, onAuthChange } from './services/authStorage';
 import { authAPI } from './services/api';
 import ProtectedRoute from './components/ProtectedRoute';
+import { buildVehicleHirePath } from './components/admin-premium/enquiries/hireHandoff';
 
 // Eager pages (critical path — small, always needed)
 import Home from './pages/Home';
@@ -106,6 +107,20 @@ function LegacyEnquiryRedirect() {
 function LegacyEnquiryBookingsRedirect() {
   const { bookingNumber } = useParams();
   return <Navigate to={`/admin/bookings/${bookingNumber}`} replace />;
+}
+
+/**
+ * Legacy trip hire redirect: /admin/trips/:tripId/vehicle →
+ * /admin/trips/<valid tripId>/vehicle-hire.
+ *
+ * The target is built through the validated helper so a literal `:tripId`,
+ * blank or non-numeric segment can never be interpolated into the URL. An
+ * invalid legacy URL falls back to the Vehicle Hire overview instead of a 400.
+ */
+function LegacyVehicleHireRedirect() {
+  const { tripId } = useParams();
+  const target = buildVehicleHirePath(tripId);
+  return <Navigate to={target || '/admin/vehicle-hire'} replace />;
 }
 
 // Auth pages
@@ -576,7 +591,7 @@ function AppContent() {
           path="/admin/trips/:tripId/vehicle"
           element={
             <ProtectedRoute>
-              <Navigate to="/admin/trips/:tripId/vehicle-hire" replace />
+              <LegacyVehicleHireRedirect />
             </ProtectedRoute>
           }
         />
@@ -790,7 +805,7 @@ function AppContent() {
           path="/admin/owners"
           element={
             <ProtectedRoute>
-              <Suspense fallback={<PageLoader label="Loading Transport Owners..." />}><AdminPartners /></Suspense>
+              <Suspense fallback={<PageLoader label="Loading Vendor Owners..." />}><AdminPartners /></Suspense>
             </ProtectedRoute>
           }
         />
@@ -933,59 +948,72 @@ function AppContent() {
 function App() {
   const [user, setUser] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
+  // Dedupe the auth boot request under React StrictMode double-effects and
+  // any overlapping pageshow event. Cleared as soon as the request settles.
+  const bootInFlightRef = useRef(null);
 
   // Single boot routine: read persisted auth, then validate the token.
-  const boot = useCallback(async () => {
-    const stored = getStoredAuth();
-    if (!stored.token || !stored.user) {
-      setUser(null);
-      setAuthLoading(false);
-      return;
-    }
+  const boot = useCallback(() => {
+    if (bootInFlightRef.current) return bootInFlightRef.current;
+    const run = (async () => {
+      const stored = getStoredAuth();
+      if (!stored.token || !stored.user) {
+        setUser(null);
+        setAuthLoading(false);
+        return;
+      }
 
-    // Optimistically hydrate from persisted user so the app shell renders.
-    setUser(stored.user);
+      // Optimistically hydrate from persisted user so the app shell renders.
+      setUser(stored.user);
 
-    // Validate the token server-side. If invalid/expired, clear auth.
-    // Use a bounded timeout so authLoading never stays true forever.
-    const AUTH_TIMEOUT = 12000; // 12 seconds
-    let authError = null;
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), AUTH_TIMEOUT);
+      // Validate the token server-side. If invalid/expired, clear auth.
+      // Use a bounded timeout so authLoading never stays true forever.
+      // Slightly above backend pool wait (10s) but below axios's 25s timeout.
+      const AUTH_TIMEOUT = 20000;
+      let authError = null;
       try {
-        // Use the correct endpoint based on the stored user's role.
-        // Admin/operator/super_admin tokens are validated by /auth/admin/me.
-        // Customer/driver tokens are validated by /auth/me.
-        const adminRoles = ['admin', 'super_admin', 'operator'];
-        const isAdmin = adminRoles.includes(stored.user?.role);
-        const authFn = isAdmin ? authAPI.adminMe : authAPI.getMe;
-        const res = await authFn({ signal: controller.signal });
-        clearTimeout(timeoutId);
-        const me = res?.data?.data?.user || res?.data?.user;
-        if (me) {
-          const freshUser = { ...stored.user, ...me };
-          setUser(freshUser);
-          setStoredAuth(stored.token, freshUser);
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), AUTH_TIMEOUT);
+        try {
+          // Use the correct endpoint based on the stored user's role.
+          // Admin/operator/super_admin tokens are validated by /auth/admin/me.
+          // Customer/driver tokens are validated by /auth/me.
+          const adminRoles = ['admin', 'super_admin', 'operator'];
+          const isAdmin = adminRoles.includes(stored.user?.role);
+          const authFn = isAdmin ? authAPI.adminMe : authAPI.getMe;
+          const res = await authFn({ signal: controller.signal });
+          clearTimeout(timeoutId);
+          const me = res?.data?.data?.user || res?.data?.user;
+          if (me) {
+            const freshUser = { ...stored.user, ...me };
+            setUser(freshUser);
+            setStoredAuth(stored.token, freshUser);
+          }
+        } catch (err) {
+          clearTimeout(timeoutId);
+          throw err;
         }
       } catch (err) {
-        clearTimeout(timeoutId);
-        throw err;
+        authError = err;
+        // Only clear auth for confirmed auth failures (401/403).
+        // Timeouts and network errors are treated as transient — keep the
+        // persisted session so the user is not logged out unnecessarily.
+        const status = err?.response?.status;
+        if (status === 401 || status === 403) {
+          clearStoredAuth();
+          setUser(null);
+        }
+        // For timeout / network / unknown errors: keep stored user, just stop loading.
+      } finally {
+        setAuthLoading(false);
       }
-    } catch (err) {
-      authError = err;
-      // Only clear auth for confirmed auth failures (401/403).
-      // Timeouts and network errors are treated as transient — keep the
-      // persisted session so the user is not logged out unnecessarily.
-      const status = err?.response?.status;
-      if (status === 401 || status === 403) {
-        clearStoredAuth();
-        setUser(null);
-      }
-      // For timeout / network / unknown errors: keep stored user, just stop loading.
-    } finally {
-      setAuthLoading(false);
-    }
+    })();
+    bootInFlightRef.current = run;
+    const clear = () => {
+      if (bootInFlightRef.current === run) bootInFlightRef.current = null;
+    };
+    run.then(clear, clear);
+    return run;
   }, []);
 
   useEffect(() => {

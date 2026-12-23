@@ -138,7 +138,33 @@ class DriverRepository {
             vehicle_number: true,
             vehicle_type: true,
             vehicle_name: true,
+            body_type: true,
+            capacity_kg: true,
+            capacity_volume: true,
+            is_available: true,
             current_status: true,
+          },
+        },
+        trips: {
+          where: require('../utils/operationalTripStatus').getOperationalActiveTripWhere(),
+          take: 5,
+          orderBy: { created_at: 'desc' },
+          select: {
+            trip_id: true,
+            trip_number: true,
+            status: true,
+            trip_date: true,
+            created_at: true,
+            vehicle_id: true,
+            vehicle: {
+              select: {
+                vehicle_id: true,
+                vehicle_number: true,
+                vehicle_type: true,
+              },
+            },
+            vehicleHire: { select: { hire_id: true } },
+            booking: { select: { booking_number: true } },
           },
         },
         bookingAssignments: {
@@ -322,36 +348,49 @@ class DriverRepository {
         { driver_name: { contains: searchTerm, mode: 'insensitive' } },
         { mobile: { contains: searchTerm } },
         { alternate_mobile: { contains: searchTerm } },
+        { license_number: { contains: searchTerm, mode: 'insensitive' } },
         { city: { contains: searchTerm, mode: 'insensitive' } },
         { state: { contains: searchTerm, mode: 'insensitive' } },
+        { transportOwner: { owner_name: { contains: searchTerm, mode: 'insensitive' } } },
+        { transportOwner: { company_name: { contains: searchTerm, mode: 'insensitive' } } },
+        { transportOwner: { mobile: { contains: searchTerm } } },
+        { currentVehicle: { vehicle_number: { contains: searchTerm, mode: 'insensitive' } } },
       ];
     }
 
+    // Canonical readiness filters. Accepts both legacy and canonical aliases so
+    // the KPI cards, chips and URLs all resolve to the exact same predicates.
+    const fleetReadiness = require('../utils/fleetReadiness');
+    const now = new Date();
+    const canonicalDriverStatus = {
+      ready: 'READY_TO_HIRE',
+      ready_to_hire: 'READY_TO_HIRE',
+      available: 'READY_TO_HIRE',
+      no_vehicle: 'NO_VEHICLE',
+      unassigned: 'NO_VEHICLE',
+      doc_alert: 'DOC_ALERT',
+      dl_alert: 'DOC_ALERT',
+      doc_alert_or_inactive: 'DOC_ALERT_OR_INACTIVE',
+      dl_alert_or_inactive: 'DOC_ALERT_OR_INACTIVE',
+      on_trip: 'ON_TRIP',
+      inactive: 'INACTIVE',
+    };
+    const appendAnd = (clause) => {
+      if (!clause) return;
+      if (!where.AND) where.AND = [];
+      if (Array.isArray(where.AND)) where.AND.push(clause);
+      else where.AND = [where.AND, clause];
+    };
+
     // Filter by status
     if (status) {
-      if (status === 'on_trip') {
-        where.trips = operationalActiveTripWhere.trips;
-      } else if (status === 'available') {
-        // Match stats endpoint: not inactive, no active trip, has vehicle on either side
-        where.AND = [
-          {
-            OR: [
-              { status: { not: 'inactive' } },
-              { status: null },
-            ],
-          },
-          {
-            trips: {
-              none: operationalActiveTripWhere.trips.some,
-            },
-          },
-          {
-            OR: [
-              { current_vehicle_id: { not: null } },
-              { currentVehicle: { driver_id: { not: null } } },
-            ],
-          },
-        ];
+      const key = String(status).trim().toLowerCase();
+      if (key === 'match_available') {
+        appendAnd(await fleetReadiness.resolveDriverMatchAvailableWhere(db(), { now }));
+      } else if (['dl_expiring', 'dl_expiring_expired', 'doc_expiring'].includes(key)) {
+        appendAnd(fleetReadiness.driverDlExpiringFilterWhere(now));
+      } else if (canonicalDriverStatus[key]) {
+        appendAnd(fleetReadiness.driverReadinessWhere(canonicalDriverStatus[key], { now }));
       } else {
         where.status = status;
       }
@@ -396,41 +435,25 @@ class DriverRepository {
 
     // Quick filters from the UI
     if (quick_filter) {
-      if (quick_filter === 'available') {
-        // Match stats endpoint: not inactive, no active trip, has vehicle on either side
-        where.AND = [
-          {
-            OR: [
-              { status: { not: 'inactive' } },
-              { status: null },
-            ],
-          },
-          {
-            trips: {
-              none: operationalActiveTripWhere.trips.some,
-            },
-          },
-          {
-            OR: [
-              { current_vehicle_id: { not: null } },
-              { currentVehicle: { driver_id: { not: null } } },
-            ],
-          },
-        ];
+      if (quick_filter === 'available' || quick_filter === 'ready_to_hire') {
+        appendAnd(fleetReadiness.driverReadinessWhere('READY_TO_HIRE', { now }));
       } else if (quick_filter === 'on_trip') {
-        where.trips = operationalActiveTripWhere.trips;
-      } else if (quick_filter === 'inactive') where.status = 'inactive';
-      else if (quick_filter === 'assigned') {
-        where.OR = [
-          { current_vehicle_id: { not: null } },
-          { currentVehicle: { driver_id: { not: null } } },
-        ];
-      }
-      else if (quick_filter === 'unassigned') {
-        where.AND = [
-          { current_vehicle_id: null },
-          { currentVehicle: { driver_id: null } },
-        ];
+        appendAnd(fleetReadiness.driverReadinessWhere('ON_TRIP', { now }));
+      } else if (quick_filter === 'inactive') {
+        appendAnd(fleetReadiness.driverReadinessWhere('INACTIVE', { now }));
+      } else if (quick_filter === 'no_vehicle' || quick_filter === 'unassigned') {
+        appendAnd(fleetReadiness.driverReadinessWhere('NO_VEHICLE', { now }));
+      } else if (quick_filter === 'doc_alert' || quick_filter === 'dl_alert') {
+        appendAnd(fleetReadiness.driverReadinessWhere('DOC_ALERT', { now }));
+      } else if (quick_filter === 'match_available') {
+        appendAnd(await fleetReadiness.resolveDriverMatchAvailableWhere(db(), { now }));
+      } else if (quick_filter === 'assigned') {
+        appendAnd({
+          OR: [
+            { current_vehicle_id: { not: null } },
+            { currentVehicle: { driver_id: { not: null } } },
+          ],
+        });
       }
       else if (quick_filter === 'today_active') {
         const todayStart = new Date();
@@ -464,6 +487,10 @@ db().driver.findMany({
                 owner_id: true,
                 owner_name: true,
                 company_name: true,
+                mobile: true,
+                city: true,
+                state: true,
+                status: true,
                 owner_type: true,
               },
             },
@@ -487,6 +514,12 @@ db().driver.findMany({
                 vehicle_id: true,
                 vehicle_number: true,
                 vehicle_type: true,
+                vehicle_name: true,
+                body_type: true,
+                capacity_kg: true,
+                capacity_volume: true,
+                is_available: true,
+                current_status: true,
               },
             },
             // Include the first operational active trip's vehicle for drivers
@@ -497,12 +530,14 @@ db().driver.findMany({
             // "Unknown argument 'trips'".
             trips: {
               where: operationalActiveTripWhere.trips.some,
-              take: 1,
+              take: 3,
               orderBy: { created_at: 'desc' },
               select: {
                 trip_id: true,
                 trip_number: true,
                 status: true,
+                trip_date: true,
+                created_at: true,
                 vehicle_id: true,
                 vehicle: {
                   select: {
@@ -516,6 +551,7 @@ db().driver.findMany({
                     hire_id: true,
                   },
                 },
+                booking: { select: { booking_number: true } },
               },
             },
           },
@@ -1056,92 +1092,40 @@ const drivers = result.drivers.map((d) => {
    * Priority: INACTIVE > ON_TRIP > AVAILABLE > NO_VEHICLE
    */
   async getDashboardStats() {
-    const { getDriverWithOperationalActiveTripsWhere } = require('../utils/operationalTripStatus');
-    const operationalActiveTripWhere = getDriverWithOperationalActiveTripsWhere();
+    const fleetReadiness = require('../utils/fleetReadiness');
+    const now = new Date();
+    const w = (state) => fleetReadiness.driverReadinessWhere(state, { now });
 
     // Run each count independently so a transient failure on one query
     // does not break the entire dashboard stats endpoint.
     const total = await db().driver.count().catch(() => 0);
+    const readyToHire = await db().driver.count({ where: w('READY_TO_HIRE') }).catch(() => 0);
+    const onTrip = await db().driver.count({ where: w('ON_TRIP') }).catch(() => 0);
+    const noVehicle = await db().driver.count({ where: w('NO_VEHICLE') }).catch(() => 0);
+    const docAlert = await db().driver.count({ where: w('DOC_ALERT') }).catch(() => 0);
+    const inactive = await db().driver.count({ where: w('INACTIVE') }).catch(() => 0);
+    let matchAvailable = 0;
+    try {
+      const matchWhere = await fleetReadiness.resolveDriverMatchAvailableWhere(db(), { now });
+      matchAvailable = await db().driver.count({ where: matchWhere });
+    } catch (err) {
+      matchAvailable = 0;
+    }
 
-    // { status: { not: 'inactive' } } excludes NULL status rows in SQL, so we
-    // explicitly include null status rows to guarantee that every driver
-    // lands in exactly one bucket (mutually exclusive, exhaustive).
-    const nonInactiveStatusWhere = {
-      OR: [
-        { status: { not: 'inactive' } },
-        { status: null },
-      ],
-    };
-
-    // Exclude legacy null-status rows with is_available=false, which belong
-    // to the INACTIVE bucket.
-    const excludeInactivePatterns = {
-      NOT: {
-        OR: [
-          { status: null, is_available: false },
-        ],
-      },
-    };
-
-    // INACTIVE: status='inactive' (highest priority - explicit admin action)
-    // plus legacy rows with null/empty status and is_available=false.
-    const inactive = await db().driver.count({
-      where: {
-        OR: [
-          { status: 'inactive' },
-          { status: null, is_available: false },
-        ],
-      },
-    }).catch(() => 0);
-
-    // ON_TRIP: has operational active trip (and not inactive)
-    const onTrip = await db().driver.count({
-      where: {
-        AND: [nonInactiveStatusWhere, excludeInactivePatterns, operationalActiveTripWhere],
-      },
-    }).catch(() => null);
-
-    // AVAILABLE: not inactive, no active trip, has vehicle assigned
-    // Check BOTH sides of the relation: driver.current_vehicle_id OR vehicle.driver_id
-    const available = await db().driver.count({
-      where: {
-        AND: [
-          nonInactiveStatusWhere,
-          excludeInactivePatterns,
-          { trips: { none: operationalActiveTripWhere.trips.some } },
-          {
-            OR: [
-              { current_vehicle_id: { not: null } },
-              { currentVehicle: { driver_id: { not: null } } },
-            ],
-          },
-        ],
-      },
-    }).catch(() => null);
-
-    // NO_VEHICLE: not inactive, no active trip, no vehicle assigned on either side
-    const noVehicle = await db().driver.count({
-      where: {
-        AND: [
-          nonInactiveStatusWhere,
-          excludeInactivePatterns,
-          { trips: { none: operationalActiveTripWhere.trips.some } },
-          {
-            AND: [
-              { current_vehicle_id: null },
-              { currentVehicle: { driver_id: null } },
-            ],
-          },
-        ],
-      },
-    }).catch(() => null);
-
+    // Canonical, exhaustive:
+    //   total = readyToHire + onTrip + noVehicle + docAlert + inactive
     return {
       total,
-      available,
+      readyToHire,
       onTrip,
       noVehicle,
+      docAlert,
       inactive,
+      docAlertOrInactive: docAlert + inactive,
+      matchAvailable,
+      // Legacy alias kept additive; same predicate as canonical Ready to Hire.
+      available: readyToHire,
+      dlAlert: docAlert,
     };
   }
 

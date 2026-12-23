@@ -62,6 +62,10 @@ import AdminShell, {
   PremiumTable,
 } from '../components/admin-premium/ui';
 import { vehicleHireAPI } from '../services/vehicleHireAPI';
+import {
+  buildTripPath,
+  buildVehicleHirePath,
+} from '../components/admin-premium/enquiries/hireHandoff';
 
 import tataAceImg from '../assets/vehicles/tata-ace.webp';
 import tata407Img from '../assets/vehicles/tata-407-14ft.webp';
@@ -142,7 +146,7 @@ function customerName(row) {
 function tripOrderHref(r) {
   if (r.booking_number) return `/admin/bookings/${r.booking_number}`;
   else if (r.booking_id) return `/admin/bookings/${r.booking_id}`;
-  else if (r.trip_id) return `/admin/trips/${r.trip_id}`;
+  else if (r.trip_id) return buildTripPath(r.trip_id);
   return null;
 }
 
@@ -510,7 +514,8 @@ export default function AdminVehicleHireList() {
       const params = new URLSearchParams(searchParams);
       params.delete('tripId');
       setSearchParams(params, { replace: true });
-      navigate(`/admin/trips/${urlTripId}`);
+      const target = buildTripPath(urlTripId);
+      if (target) navigate(target);
     }
   }, [urlTripId, searchParams, setSearchParams, navigate]);
 
@@ -628,8 +633,14 @@ export default function AdminVehicleHireList() {
   };
 
   /* ── Row actions ──────────────────────────────────────────────────────── */
-  const openHire = (trip) => navigate(`/admin/trips/${trip.trip_id}/vehicle-hire`);
-  const openTrip = (trip) => navigate(`/admin/trips/${trip.trip_id}`, { state: { from: '/admin/vehicle-hire' } });
+  const openHire = (trip) => {
+    const target = buildVehicleHirePath(trip?.trip_id);
+    if (target) navigate(target);
+  };
+  const openTrip = (trip) => {
+    const target = buildTripPath(trip?.trip_id);
+    if (target) navigate(target, { state: { from: '/admin/vehicle-hire' } });
+  };
 
   /* ── Selection ────────────────────────────────────────────────────────── */
   const rowIds = useMemo(() => rows.map((row) => row.trip_id), [rows]);
@@ -838,7 +849,7 @@ export default function AdminVehicleHireList() {
               <div className="mt-1.5 flex items-center gap-2 whitespace-nowrap text-[9.5px] text-[#5B6B82]">
                 <button
                   type="button"
-                  onClick={() => navigate(`/admin/trips/${r.trip_id}/vehicle-hire`)}
+                  onClick={() => openHire(r)}
                   className="inline-flex shrink-0 items-center gap-1 rounded transition-colors hover:text-[#0B2B52] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1764E8]/25"
                   title={hasHire ? 'Edit this hire' : 'Hire a vehicle for this trip'}
                 >
@@ -848,7 +859,7 @@ export default function AdminVehicleHireList() {
                 <span className="h-2.5 w-px shrink-0 bg-[#E2E8F0]" aria-hidden="true" />
                 <button
                   type="button"
-                  onClick={() => navigate(`/admin/trips/${r.trip_id}`, { state: { from: '/admin/vehicle-hire' } })}
+                  onClick={() => openTrip(r)}
                   className="inline-flex shrink-0 items-center gap-1 rounded transition-colors hover:text-[#0B2B52] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1764E8]/25"
                   title="View the trip workspace"
                 >

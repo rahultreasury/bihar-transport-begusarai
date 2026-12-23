@@ -276,6 +276,42 @@ const DOCUMENT_WARNING_DAYS = Number(
  */
 const EXPIRED_DOCUMENT_OVERRIDE_ROLES = Object.freeze(['super_admin']);
 
+/**
+ * STRICT READINESS GATES — central flags, DEFAULT FALSE.
+ *
+ * Missing master data (unrecorded vehicle documents, unrecorded vehicle size /
+ * capacity, missing driver DL number/expiry) is a WARNING while the fleet
+ * master is still being filled. Once the master data is complete, flip these
+ * flags to TRUE (or set the matching env var) so the exact same conditions
+ * become hard blockers in the canonical readiness gate — never a second rule
+ * implemented in a page or a service.
+ *
+ *   STRICT_MISSING_DOCS_GATE  — unrecorded required vehicle documents AND
+ *                               unrecorded driver DL block READY_TO_HIRE.
+ *   STRICT_VEHICLE_SIZE_GATE  — unrecorded vehicle capacity_kg blocks
+ *                               READY_TO_HIRE.
+ *
+ * Expired required vehicle documents and an expired driver DL are ALWAYS hard
+ * blockers and are not controlled by these flags.
+ */
+function parseBooleanFlag(value, fallback = false) {
+  if (value === undefined || value === null || value === '') return fallback;
+  const text = String(value).trim().toLowerCase();
+  if (['1', 'true', 'yes', 'on'].includes(text)) return true;
+  if (['0', 'false', 'no', 'off'].includes(text)) return false;
+  return fallback;
+}
+
+const STRICT_MISSING_DOCS_GATE = parseBooleanFlag(
+  process.env.STRICT_MISSING_DOCS_GATE,
+  false
+);
+
+const STRICT_VEHICLE_SIZE_GATE = parseBooleanFlag(
+  process.env.STRICT_VEHICLE_SIZE_GATE,
+  false
+);
+
 /* ══════════════════════════════════════════════════════════════════════════
    TRIP STATUS TRANSITION
    ══════════════════════════════════════════════════════════════════════════ */
@@ -447,6 +483,8 @@ module.exports = {
   VEHICLE_DOCUMENTS,
   DOCUMENT_WARNING_DAYS,
   EXPIRED_DOCUMENT_OVERRIDE_ROLES,
+  STRICT_MISSING_DOCS_GATE,
+  STRICT_VEHICLE_SIZE_GATE,
   HIRE_READY_TRIP_STATUSES,
   HIRED_TRIP_STATUS,
   NEXT_OPERATIONAL_TRIP_STATUS,

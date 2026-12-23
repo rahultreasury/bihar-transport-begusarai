@@ -336,7 +336,13 @@ router.post('/:id/approve', protect, adminCheck, [
     let vehicle_owner_id = null;
 
     if (application.partnership_type === 'vehicle_owner') {
-      // Create VehicleOwner record
+      // Create VehicleOwner record. VehicleOwner uses `owner_id` as its key
+      // and does not have Partner-only capacity/network fields; keep those
+      // application details in notes so nothing submitted is silently lost.
+      const applicantNotes = [
+        application.available_capacity ? `Available capacity: ${application.available_capacity}` : null,
+        application.network_locations ? `Network locations: ${application.network_locations}` : null,
+      ].filter(Boolean).join('\n');
       const vehicleOwner = await prisma.vehicleOwner.create({
         data: {
           owner_name: `${application.first_name} ${application.last_name}`,
@@ -348,13 +354,14 @@ router.post('/:id/approve', protect, adminCheck, [
           address: application.address,
           gst_number: application.gst_number,
           pan_number: application.pan_number,
-          available_capacity: application.available_capacity,
-          network_locations: application.network_locations,
+          owner_type: 'TRANSPORT_COMPANY',
+          status: 'active',
           is_active: true,
+          notes: applicantNotes || null,
         },
-        select: { vehicle_owner_id: true },
+        select: { owner_id: true },
       });
-      vehicle_owner_id = vehicleOwner.vehicle_owner_id;
+      vehicle_owner_id = vehicleOwner.owner_id;
     } else {
       // Create Partner record (transport_owner or other)
       const partner = await partnerService.registerPartner({

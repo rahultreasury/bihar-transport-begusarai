@@ -71,7 +71,7 @@ export const vehicleHireAPI = {
    *
    * Resolves to `null` when the order has no operational trip yet.
    */
-  getAssignmentByBooking: (params) => api.get(`${BASE}/assignment`, { params }),
+  getAssignmentByBooking: (params, config = {}) => api.get(`${BASE}/assignment`, { ...config, params }),
 
   /**
    * Assign / re-assign the vehicle, driver or vendor on a consignment.

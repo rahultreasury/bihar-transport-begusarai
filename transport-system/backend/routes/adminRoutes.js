@@ -14,7 +14,8 @@ const CanonicalFinancialService = require('../services/CanonicalFinancialService
 const TripVehicleAssignmentService = require('../services/TripVehicleAssignmentService');
 const TripProvisioningService = require('../services/TripProvisioningService');
 const { InTransitMonitorService } = require('../services/InTransitMonitorService');
-const { OPERATIONAL_TRIP_STATUSES } = require('../utils/operationalTripStatus');
+const { getOperationalActiveTripWhere } = require('../utils/operationalTripStatus');
+const fleetReadiness = require('../utils/fleetReadiness');
 
 const bookingService = new BookingService();
 const inTransitMonitorService = new InTransitMonitorService();
@@ -22,9 +23,9 @@ const bookingAssignmentService = new BookingAssignmentService();
 const bookingController = createBookingController();
 const vehicleOwnerService = new VehicleOwnerService();
 
-// Active trip statuses - using OPERATIONAL_TRIP_STATUSES from operationalTripStatus utility
-// Only these statuses represent trips that actually engage vehicle/driver resources
-const ACTIVE_TRIP_STATUSES = OPERATIONAL_TRIP_STATUSES;
+// Active trip statuses and readiness predicates come from
+// utils/operationalTripStatus.js + utils/fleetReadiness.js so every route,
+// KPI and picker agrees on what "active trip" means.
 
 // Helper: vehicles that are NOT inactive (covers null/empty status + legacy is_available:false)
 const nonInactiveVehicleStatusWhere = {
@@ -49,26 +50,14 @@ const VEHICLE_STATUS_FILTERS = {
     AND: [
       nonInactiveVehicleStatusWhere,
       excludeInactiveVehiclePatterns,
-      {
-        trips: {
-          none: {
-            status: { in: ACTIVE_TRIP_STATUSES },
-          },
-        },
-      },
+      { trips: { none: getOperationalActiveTripWhere() } },
     ],
   },
   on_trip: {
     AND: [
       nonInactiveVehicleStatusWhere,
       excludeInactiveVehiclePatterns,
-      {
-        trips: {
-          some: {
-            status: { in: ACTIVE_TRIP_STATUSES },
-          },
-        },
-      },
+      { trips: { some: getOperationalActiveTripWhere() } },
     ],
   },
   assigned: { current_status: 'assigned' },
@@ -87,13 +76,7 @@ const getVehicleStatusWhere = (status) => {
       AND: [
         nonInactiveVehicleStatusWhere,
         excludeInactiveVehiclePatterns,
-        {
-          trips: {
-            some: {
-              status: { in: ACTIVE_TRIP_STATUSES },
-            },
-          },
-        },
+        { trips: { some: getOperationalActiveTripWhere() } },
       ],
     };
   }
@@ -437,81 +420,12 @@ router.get('/dashboard', protect, async (req, res) => {
       });
     }
 
-    // Unified availability logic shared with /vehicles/stats and /drivers/stats.
-    // A vehicle is Available when: not inactive, no active trip, has driver assigned
-    // (on either side of relation), and that driver is not on_trip/inactive.
-    // A driver is Available when: not inactive, no active trip, has vehicle assigned
-    // (on either side of relation).
-    const activeTripWhere = {
-      trips: { some: { status: { in: ACTIVE_TRIP_STATUSES } } },
-    };
-
-    // Non-inactive status includes null/empty status rows so every record
-    // lands in exactly one bucket (mutually exclusive, exhaustive).
-    const nonInactiveVehicleStatusWhere = {
-      OR: [
-        { current_status: { not: 'inactive' } },
-        { current_status: null },
-      ],
-    };
-    const nonInactiveDriverStatusWhere = {
-      OR: [
-        { status: { not: 'inactive' } },
-        { status: null },
-      ],
-    };
-
-    // Exclude legacy null/empty status + is_available:false patterns already
-    // claimed by the INACTIVE bucket, to keep buckets mutually exclusive.
-    const excludeInactiveVehiclePatterns = {
-      NOT: {
-        OR: [
-          { current_status: null, is_available: false },
-          { current_status: '', is_available: false },
-        ],
-      },
-    };
-    const excludeInactiveDriverPatterns = {
-      NOT: {
-        OR: [
-          { status: null, is_available: false },
-        ],
-      },
-    };
-
-    const availableVehicleWhere = {
-      AND: [
-        nonInactiveVehicleStatusWhere,
-        excludeInactiveVehiclePatterns,
-        { trips: { none: { status: { in: ACTIVE_TRIP_STATUSES } } } },
-        // Check BOTH sides of the relation
-        {
-          OR: [
-            { driver_id: { not: null } },
-            { driver: { current_vehicle_id: { not: null } } },
-          ],
-        },
-        { driver: { isNot: null } },
-        { driver: { status: { notIn: ['on_trip', 'inactive'] } } },
-      ],
-    };
-
-    const availableDriverWhere = {
-      AND: [
-        nonInactiveDriverStatusWhere,
-        excludeInactiveDriverPatterns,
-        { trips: { none: { status: { in: ACTIVE_TRIP_STATUSES } } } },
-        // Check BOTH sides of the relation
-        {
-          OR: [
-            { current_vehicle_id: { not: null } },
-            { currentVehicle: { isNot: null } },
-          ],
-        },
-        { currentVehicle: { isNot: null } },
-        { currentVehicle: { current_status: { notIn: ['inactive'] } } },
-      ],
-    };
+    // Unified availability logic shared with /vehicles/stats and /drivers/stats:
+    // the dashboard counts use the SAME canonical READY_TO_HIRE predicates as
+    // the Vehicles/Drivers KPI cards and table filters.
+    const now = new Date();
+    const availableVehicleWhere = fleetReadiness.vehicleReadinessWhere('READY_TO_HIRE', { now });
+    const availableDriverWhere = fleetReadiness.driverReadinessWhere('READY_TO_HIRE', { now });
 
     // Execute all dashboard queries in parallel with fault tolerance.
     // One failing query (e.g. financials) must not crash the entire /admin response.
@@ -543,7 +457,7 @@ router.get('/dashboard', protect, async (req, res) => {
         include: { user: { select: { first_name: true, last_name: true, phone: true } } },
       }),
       prisma.driver.findMany({
-        where: { is_available: true },
+        where: availableDriverWhere,
         take: 10,
         include: { user: { select: { first_name: true, last_name: true, phone: true } } },
       }),
@@ -805,90 +719,39 @@ router.get('/vehicles/stats', protect, async (req, res) => {
       return res.status(403).json({ success: false, message: 'Access denied' });
     }
 
-    // Active trip definition: only trips in OPERATIONAL_TRIP_STATUSES count as blocking availability
-    // COMPLETED, CANCELLED, CLOSED, SETTLED are terminal and do NOT block
-    const activeTripWhere = {
-      trips: { some: { status: { in: ACTIVE_TRIP_STATUSES } } },
-    };
+    const now = new Date();
+    const w = (state) => fleetReadiness.vehicleReadinessWhere(state, { now });
+    const matchAvailableWhere = await fleetReadiness.resolveVehicleMatchAvailableWhere(prisma, { now });
 
-    // Mutually exclusive, exhaustive buckets so that
-    // TOTAL = AVAILABLE + ON_TRIP + NEED_DRIVER + INACTIVE with zero missing.
-    // Priority: INACTIVE > ON_TRIP > AVAILABLE > NEED_DRIVER.
-    //
-    // NOTE: { current_status: { not: 'inactive' } } excludes NULL rows in SQL,
-    // so we use an OR clause to include null current_status rows explicitly.
-    const nonInactiveStatusWhere = {
-      OR: [
-        { current_status: { not: 'inactive' } },
-        { current_status: null },
-      ],
-    };
-
-    // Exclude null/empty status + is_available:false patterns already claimed
-    // by the INACTIVE bucket, to keep buckets mutually exclusive.
-    const excludeInactivePatterns = {
-      NOT: {
-        OR: [
-          { current_status: null, is_available: false },
-          { current_status: '', is_available: false },
-        ],
-      },
-    };
-
-    const inactiveWhere = {
-      OR: [
-        { current_status: 'inactive' },
-        { current_status: null, is_available: false },
-        { current_status: '', is_available: false },
-      ],
-    };
-    const onTripWhere = {
-      AND: [nonInactiveStatusWhere, excludeInactivePatterns, activeTripWhere],
-    };
-    const availableWhere = {
-      AND: [
-        nonInactiveStatusWhere,
-        excludeInactivePatterns,
-        { trips: { none: { status: { in: ACTIVE_TRIP_STATUSES } } } },
-        // Check BOTH sides of the relation: vehicle.driver_id OR driver.current_vehicle_id
-        {
-          OR: [
-            { driver_id: { not: null } },
-            { driver: { current_vehicle_id: { not: null } } },
-          ],
-        },
-        // Driver must exist, not be inactive, and not on active trip
-        { driver: { isNot: null } },
-        { driver: { status: { notIn: ['on_trip', 'inactive'] } } },
-      ],
-    };
-    const needDriverWhere = {
-      AND: [
-        nonInactiveStatusWhere,
-        excludeInactivePatterns,
-        { trips: { none: { status: { in: ACTIVE_TRIP_STATUSES } } } },
-        {
-          OR: [
-            { driver_id: null },
-            { driver: { is: null } },
-            { driver: { current_vehicle_id: null } },
-            { driver: { status: { in: ['on_trip', 'inactive'] } } },
-          ],
-        },
-      ],
-    };
-
-    const [total, available, onTrip, needDriver, inactive] = await Promise.all([
+    // Canonical mutually exclusive, exhaustive buckets:
+    //   total = readyToHire + onTrip + needsDriver + docAlert + inactive
+    // Priority: INACTIVE > ON_TRIP > DOC_ALERT > NEEDS_DRIVER > READY_TO_HIRE
+    const [total, readyToHire, onTrip, needDriver, docAlert, inactive, needDriverMatches] = await Promise.all([
       prisma.transportVehicle.count(),
-      prisma.transportVehicle.count({ where: availableWhere }),
-      prisma.transportVehicle.count({ where: onTripWhere }),
-      prisma.transportVehicle.count({ where: needDriverWhere }),
-      prisma.transportVehicle.count({ where: inactiveWhere }),
+      prisma.transportVehicle.count({ where: w('READY_TO_HIRE') }),
+      prisma.transportVehicle.count({ where: w('ON_TRIP') }),
+      prisma.transportVehicle.count({ where: w('NEEDS_DRIVER') }),
+      prisma.transportVehicle.count({ where: w('DOC_ALERT') }),
+      prisma.transportVehicle.count({ where: w('INACTIVE') }),
+      prisma.transportVehicle.count({ where: matchAvailableWhere }),
     ]);
 
     res.json({
       success: true,
-      data: { total, available, onTrip, needDriver, inactive },
+      data: {
+        // Canonical keys
+        total,
+        readyToHire,
+        onTrip,
+        needsDriver: needDriver,
+        docAlert,
+        inactive,
+        docAlertOrInactive: docAlert + inactive,
+        needDriverMatches,
+        // Legacy keys kept additive for older screens; aliases of canonical
+        available: readyToHire,
+        needDriver,
+      },
     });
   } catch (error) {
     console.error('Get vehicle stats error:', error.code || error.name, error.message);
@@ -934,6 +797,7 @@ router.get('/vehicles/:id', protect, async (req, res) => {
             pan_number: true,
             address: true,
             status: true,
+            owner_type: true,
           },
         },
         driver: {
@@ -995,16 +859,135 @@ router.get('/vehicles/:id', protect, async (req, res) => {
     }
 
     // Flatten the response
+    const now = new Date();
     const documentState = computeDocumentStatus(vehicle);
+
+    let activeTrip = null;
+    let recentTrips = [];
+    let freeDrivers = [];
+    try {
+      if (prisma.trip && typeof prisma.trip.findMany === 'function') {
+        const [active, recent] = await Promise.all([
+          prisma.trip.findFirst({
+            where: {
+              AND: [{ vehicle_id: vehicleId }, getOperationalActiveTripWhere()],
+            },
+            orderBy: { trip_id: 'desc' },
+            select: {
+              trip_id: true,
+              trip_number: true,
+              status: true,
+              trip_date: true,
+              pickup_city: true,
+              drop_city: true,
+              pickup_location: true,
+              drop_location: true,
+              driver_id: true,
+              vehicle_id: true,
+              booking_id: true,
+              booking: { select: { booking_number: true } },
+              driver: { select: { driver_id: true, driver_name: true, driver_code: true, mobile: true } },
+            },
+          }),
+          prisma.trip.findMany({
+            where: { vehicle_id: vehicleId },
+            orderBy: [{ trip_date: 'desc' }, { trip_id: 'desc' }],
+            take: 8,
+            select: {
+              trip_id: true,
+              trip_number: true,
+              status: true,
+              trip_date: true,
+              pickup_city: true,
+              drop_city: true,
+              pickup_location: true,
+              drop_location: true,
+              driver_id: true,
+              vehicle_id: true,
+              booking: { select: { booking_number: true } },
+              driver: { select: { driver_id: true, driver_name: true, driver_code: true, mobile: true } },
+            },
+          }),
+        ]);
+        activeTrip = active || null;
+        recentTrips = recent || [];
+      }
+    } catch (tripErr) {
+      console.warn('Vehicle detail trips enrichment skipped:', tripErr.code || tripErr.message);
+    }
+
+    try {
+      if (prisma.driver && typeof prisma.driver.findMany === 'function') {
+        freeDrivers = await prisma.driver.findMany({
+          where: fleetReadiness.freeDriverWhere(now),
+          orderBy: { driver_name: 'asc' },
+          take: 300,
+          select: {
+            driver_id: true,
+            driver_name: true,
+            driver_code: true,
+            mobile: true,
+            status: true,
+            license_number: true,
+            license_expiry: true,
+            license_class: true,
+            transport_owner_id: true,
+            current_vehicle_id: true,
+            transportOwner: { select: { owner_id: true, owner_name: true, mobile: true } },
+          },
+        });
+      }
+    } catch (driverErr) {
+      console.warn('Vehicle detail driver suggestions skipped:', driverErr.code || driverErr.message);
+    }
+
+    const readiness = fleetReadiness.computeVehicleReadiness(vehicle, { now, active_trip: activeTrip });
+    const suggestedDrivers = fleetReadiness.rankPairCandidates(vehicle, freeDrivers, 'driver', { limit: 10 });
+
+    const reconciledDriver = readiness.reconciled_driver || null;
+    const userDriverName = vehicle.driver
+      ? `${vehicle.driver.user?.first_name || ''} ${vehicle.driver.user?.last_name || ''}`.trim()
+      : '';
     const response = {
       ...vehicle,
       document_status: documentState.status,
       documents: documentState.documents,
+      hire_documents: readiness.documents,
+      document_matrix: readiness.document_matrix,
+      readiness,
+      readiness_state: readiness.state,
+      readiness_label: readiness.state_label,
+      readiness_reasons: readiness.readiness_reasons,
+      canHire: readiness.canHire,
+      hireBlockers: readiness.hireBlockers,
+      hireWarnings: readiness.hireWarnings,
+      warnings: readiness.warnings,
+      driverMissingOnTrip: readiness.driverMissingOnTrip,
+      driver_missing_on_trip: readiness.driverMissingOnTrip,
+      reconciled_driver: reconciledDriver,
+      driver_source: readiness.driver_source,
+      gate: readiness.gate,
+      active_trip: activeTrip,
+      recent_trips: recentTrips,
+      suggested_drivers: suggestedDrivers,
       owner_name: vehicle.owner?.owner_name ?? null,
+      owner_company_name: vehicle.owner?.company_name ?? null,
       owner_phone: vehicle.owner?.mobile ?? null,
-      driver_name: vehicle.driver ? `${vehicle.driver.user.first_name} ${vehicle.driver.user.last_name}` : null,
-      driver_phone: vehicle.driver?.user?.phone ?? null,
-      driver_code: vehicle.driver?.driver_code ?? null,
+      owner_mobile: vehicle.owner?.mobile ?? null,
+      owner_type: vehicle.owner?.owner_type ?? null,
+      owner_city: vehicle.owner?.city ?? null,
+      owner_state: vehicle.owner?.state ?? null,
+      driver_name: vehicle.driver
+        ? (userDriverName || vehicle.driver.driver_name || null)
+        : (reconciledDriver?.driver_name ?? null),
+      driver_phone: vehicle.driver?.user?.phone ?? vehicle.driver?.mobile ?? reconciledDriver?.mobile ?? null,
+      driver_mobile: vehicle.driver?.mobile ?? vehicle.driver?.user?.phone ?? reconciledDriver?.mobile ?? null,
+      driver_code: vehicle.driver?.driver_code ?? reconciledDriver?.driver_code ?? null,
+      driver_status: vehicle.driver?.status ?? null,
+      driver_license_number: vehicle.driver?.license_number ?? null,
+      driver_license_expiry: vehicle.driver?.license_expiry ?? null,
+      driver_license_class: vehicle.driver?.license_class ?? null,
+      driver_owner_id: vehicle.driver?.transport_owner_id ?? null,
       assignment_history: vehicle.vehicleAssignments.map(a => ({
         assignment_id: a.assignment_id,
         driver_id: a.driver_id,
@@ -1058,19 +1041,35 @@ router.get('/vehicles', protect, async (req, res) => {
     const skip = (page - 1) * limit;
     const take = limit;
     const search = String(req.query.search || '').trim();
-    // Normalize aliases so the URL query param accepts need_driver, needs_driver,
-    // or unassigned (case-insensitive) all mapping to the canonical 'need_driver'.
-    let status = String(req.query.status || '').trim().toLowerCase();
-    if (['need_driver', 'needs_driver', 'unassigned'].includes(status)) {
-      status = 'need_driver';
-    }
+    // Normalize aliases so the URL query param accepts both the legacy values
+    // and the canonical readiness states / UI chips.
+    const status = String(req.query.status || '').trim().toLowerCase();
     const type = String(req.query.type || '').trim();
     const ownerId = parsePositiveInt(req.query.owner_id);
     const driverId = parsePositiveInt(req.query.driver_id);
     const documentStatus = String(req.query.document_status || req.query.doc_status || '').trim().toLowerCase();
 
-    const allowedStatuses = ['available', 'on_trip', 'assigned', 'need_driver', 'inactive'];
-    const allowedDocumentStatuses = ['valid', 'expiring', 'expired', 'missing'];
+    const CANONICAL_VEHICLE_STATUS = {
+      ready: 'READY_TO_HIRE',
+      ready_to_hire: 'READY_TO_HIRE',
+      available: 'READY_TO_HIRE',
+      need_driver: 'NEEDS_DRIVER',
+      needs_driver: 'NEEDS_DRIVER',
+      unassigned: 'NEEDS_DRIVER',
+      doc_alert: 'DOC_ALERT',
+      doc_alert_or_inactive: 'DOC_ALERT_OR_INACTIVE',
+      on_trip: 'ON_TRIP',
+      inactive: 'INACTIVE',
+    };
+    const VEHICLE_FILTER_ALIASES = [
+      'match_available',
+      'doc_expiring',
+      'doc_expiring_expired',
+      'missing_capacity',
+      'assigned',
+    ];
+    const allowedStatuses = [...Object.keys(CANONICAL_VEHICLE_STATUS), ...VEHICLE_FILTER_ALIASES];
+    const allowedDocumentStatuses = ['valid', 'expiring', 'expired', 'missing', 'doc_expiring'];
     if (status && !allowedStatuses.includes(status)) {
       return res.status(400).json({ success: false, message: `Invalid vehicle status: ${status}` });
     }
@@ -1084,6 +1083,7 @@ router.get('/vehicles', protect, async (req, res) => {
       return res.status(400).json({ success: false, message: 'Invalid driver id' });
     }
 
+    const now = new Date();
     // Build the Prisma where clause so pagination and totals reflect the
     // exact filters shown in the admin vehicle table.
     const where = {};
@@ -1091,14 +1091,18 @@ router.get('/vehicles', protect, async (req, res) => {
     if (type) {
       whereConditions.push({ vehicle_type: type });
     }
-    const statusWhere = status ? getVehicleStatusWhere(status) : null;
-    // Apply the appropriate composable filter based on the active status.
-    if (status === 'available') {
-      whereConditions.push(availableWithDriverWhere(statusWhere));
-    } else if (status === 'need_driver') {
-      whereConditions.push(needsDriverWhere(getVehicleStatusWhere('available')));
-    } else if (statusWhere) {
-      whereConditions.push(statusWhere);
+    if (status === 'match_available') {
+      whereConditions.push(await fleetReadiness.resolveVehicleMatchAvailableWhere(prisma, { now }));
+    } else if (status === 'doc_expiring' || status === 'doc_expiring_expired') {
+      whereConditions.push(fleetReadiness.vehicleDocumentFilterWhere('doc_expiring', { now }));
+    } else if (status === 'missing_capacity') {
+      whereConditions.push(fleetReadiness.VEHICLE_MISSING_CAPACITY_WHERE);
+    } else if (status === 'assigned') {
+      const assignedWhere = getVehicleStatusWhere('assigned');
+      if (assignedWhere) whereConditions.push(assignedWhere);
+    } else if (status && CANONICAL_VEHICLE_STATUS[status]) {
+      const whereBuilder = fleetReadiness.vehicleReadinessWhere(CANONICAL_VEHICLE_STATUS[status], { now });
+      if (whereBuilder) whereConditions.push(whereBuilder);
     }
     if (ownerId) {
       whereConditions.push({ owner_id: ownerId });
@@ -1113,13 +1117,19 @@ router.get('/vehicles', protect, async (req, res) => {
           { vehicle_code: { contains: search, mode: 'insensitive' } },
           { vehicle_name: { contains: search, mode: 'insensitive' } },
           { vehicle_type: { contains: search, mode: 'insensitive' } },
+          { body_type: { contains: search, mode: 'insensitive' } },
           { base_location: { contains: search, mode: 'insensitive' } },
           { owner: { owner_name: { contains: search, mode: 'insensitive' } } },
+          { owner: { company_name: { contains: search, mode: 'insensitive' } } },
+          { owner: { mobile: { contains: search } } },
           { driver: { driver_name: { contains: search, mode: 'insensitive' } } },
+          { driver: { mobile: { contains: search } } },
         ],
       });
     }
-    const documentWhere = documentStatus ? getDocumentStatusWhere(documentStatus) : null;
+    const documentWhere = documentStatus
+      ? fleetReadiness.vehicleDocumentFilterWhere(documentStatus, { now })
+      : null;
     if (documentWhere) {
       whereConditions.push(documentWhere);
     }
@@ -1137,6 +1147,9 @@ router.get('/vehicles', protect, async (req, res) => {
               owner_name: true,
               company_name: true,
               mobile: true,
+              owner_type: true,
+              city: true,
+              state: true,
             },
           },
           driver: {
@@ -1165,18 +1178,93 @@ router.get('/vehicles', protect, async (req, res) => {
       prisma.transportVehicle.count({ where }),
     ]);
 
+    // Enrich the page with active-trip links and owner-aware pairing
+    // suggestions in bounded follow-up queries.
+    const vehicleIds = vehicles.map((v) => v.vehicle_id);
+    const activeTripByVehicle = new Map();
+    if (vehicleIds.length > 0 && prisma.trip && typeof prisma.trip.findMany === 'function') {
+      try {
+        const activeTrips = await prisma.trip.findMany({
+          where: {
+            AND: [
+              { vehicle_id: { in: vehicleIds } },
+              getOperationalActiveTripWhere(),
+            ],
+          },
+          orderBy: [{ trip_date: 'desc' }, { trip_id: 'desc' }],
+          select: {
+            trip_id: true,
+            trip_number: true,
+            status: true,
+            trip_date: true,
+            vehicle_id: true,
+            driver_id: true,
+            pickup_city: true,
+            drop_city: true,
+            pickup_location: true,
+            drop_location: true,
+            driver: { select: { driver_id: true, driver_name: true, driver_code: true, mobile: true } },
+          },
+        });
+        for (const trip of activeTrips || []) {
+          if (trip?.vehicle_id != null && !activeTripByVehicle.has(trip.vehicle_id)) {
+            activeTripByVehicle.set(trip.vehicle_id, trip);
+          }
+        }
+      } catch (tripErr) {
+        console.warn('Vehicle list trips enrichment skipped:', tripErr.code || tripErr.message);
+      }
+    }
+
+    let freeDrivers = [];
+    if (prisma.driver && typeof prisma.driver.findMany === 'function') {
+      try {
+        freeDrivers = await prisma.driver.findMany({
+          where: fleetReadiness.freeDriverWhere(now),
+          orderBy: { driver_name: 'asc' },
+          take: 500,
+          select: {
+            driver_id: true,
+            driver_name: true,
+            driver_code: true,
+            mobile: true,
+            status: true,
+            license_number: true,
+            license_expiry: true,
+            license_class: true,
+            transport_owner_id: true,
+            current_vehicle_id: true,
+            transportOwner: { select: { owner_id: true, owner_name: true, mobile: true } },
+          },
+        });
+      } catch (driverErr) {
+        console.warn('Vehicle list driver suggestions skipped:', driverErr.code || driverErr.message);
+      }
+    }
+
     // Flatten Prisma result to match the existing admin API response.
     const flattened = vehicles.map((v) => {
       const driver = v.driver;
       const documentState = computeDocumentStatus(v);
+      const activeTrip = activeTripByVehicle.get(v.vehicle_id) || null;
+      const readiness = fleetReadiness.computeVehicleReadiness(v, { now, active_trip: activeTrip });
+      const reconciledDriver = readiness.reconciled_driver || null;
+      const suggestedDriver = readiness.state === fleetReadiness.VEHICLE_READINESS.NEEDS_DRIVER
+        ? fleetReadiness.suggestDriverForVehicle(v, freeDrivers)
+        : null;
+      const driverName = driver
+        ? (`${driver.user?.first_name || ''} ${driver.user?.last_name || ''}`.trim() || driver.driver_name || null)
+        : (reconciledDriver?.driver_name ?? null);
       return {
         vehicle_id: v.vehicle_id,
         driver_id: v.driver_id,
         owner_id: v.owner_id,
         partner_id: v.partner_id,
         vehicle_number: v.vehicle_number,
+        vehicle_code: v.vehicle_code,
         vehicle_type: v.vehicle_type,
         vehicle_name: v.vehicle_name,
+        body_type: v.body_type,
         capacity_kg: v.capacity_kg,
         capacity_volume: v.capacity_volume,
         vehicle_make: v.vehicle_make,
@@ -1197,6 +1285,24 @@ router.get('/vehicles', protect, async (req, res) => {
         national_permit_expiry: v.national_permit_expiry,
         document_status: documentState.status,
         documents: documentState.documents,
+        fleet_documents_status: readiness.documents_status,
+        document_matrix: readiness.document_matrix,
+        readiness,
+        readiness_state: readiness.state,
+        readiness_label: readiness.state_label,
+        readiness_reasons: readiness.readiness_reasons,
+        canHire: readiness.canHire,
+        hireBlockers: readiness.hireBlockers,
+        hireWarnings: readiness.hireWarnings,
+        warnings: readiness.warnings,
+        driverMissingOnTrip: readiness.driverMissingOnTrip,
+        driver_missing_on_trip: readiness.driverMissingOnTrip,
+        reconciled_driver: reconciledDriver,
+        driver_source: readiness.driver_source,
+        gate: readiness.gate,
+        active_trip: activeTrip,
+        active_trip_id: activeTrip?.trip_id ?? null,
+        suggested_driver: suggestedDriver,
         is_available: v.is_available,
         is_verified: v.is_verified,
         current_status: v.current_status,
@@ -1207,10 +1313,19 @@ router.get('/vehicles', protect, async (req, res) => {
         updated_at: v.updated_at,
         owner_name: v.owner?.owner_name ?? null,
         owner_phone: v.owner?.mobile ?? null,
+        owner_mobile: v.owner?.mobile ?? null,
+        owner_type: v.owner?.owner_type ?? null,
         partner_name: v.sourcePartner?.partner_name ?? null,
         partner_code: v.sourcePartner?.partner_code ?? null,
-        driver_name: driver ? `${driver.user?.first_name || ''} ${driver.user?.last_name || ''}`.trim() : null,
-        driver_phone: driver?.user?.phone ?? null,
+        driver_name: driverName,
+        driver_phone: driver?.user?.phone ?? driver?.mobile ?? reconciledDriver?.mobile ?? null,
+        driver_mobile: driver?.mobile ?? driver?.user?.phone ?? reconciledDriver?.mobile ?? null,
+        driver_code: driver?.driver_code ?? reconciledDriver?.driver_code ?? null,
+        driver_status: driver?.status ?? null,
+        driver_license_number: driver?.license_number ?? null,
+        driver_license_expiry: driver?.license_expiry ?? null,
+        driver_license_class: driver?.license_class ?? null,
+        driver_owner_id: driver?.transport_owner_id ?? null,
       };
     });
 

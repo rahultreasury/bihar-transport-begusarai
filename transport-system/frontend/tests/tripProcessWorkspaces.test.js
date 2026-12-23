@@ -152,7 +152,12 @@ describe('22. the stepper no longer points everything at one page', () => {
   });
 
   test('the vehicle stage opens the VEHICLE workspace, not the hire form', () => {
-    assert.match(order, /case 'vehicle_hire':[\s\S]{0,400}?\/admin\/trips\/\$\{tripId\}\/vehicle/);
+    assert.match(
+      order,
+      /case 'vehicle_hire':[\s\S]{0,400}?buildVehicleHirePath\(/,
+      'the vehicle stage must build its route through the validated helper',
+    );
+    assert.match(order, /navigate\(hirePath\)/);
   });
 
   test('the old stepper really did read nothing — that was the defect', () => {

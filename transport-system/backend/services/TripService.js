@@ -20,6 +20,7 @@ const tripStateMachine = require('../utils/TripStateMachine');
 // every customer-receipt path must move the Invoice's own status with the cash.
 const TripInvoiceService = require('./TripInvoiceService');
 const ResourceAvailabilityService = require('./ResourceAvailabilityService');
+const canonicalHireGate = require('../utils/canonicalHireGate');
 
 /**
  * Advisory lock namespaces for driver and vehicle resources.
@@ -772,6 +773,30 @@ class TripService {
     }
 
     const trip = await prisma.$transaction(async (tx) => {
+      // Canonical readiness gate for every move into operational service
+      // (loading / dispatched / in-transit / on-trip). Re-verified inside the
+      // transaction so the status can never be advanced for a vehicle whose
+      // driver is missing, inactive, expired or busy on another active trip.
+      if (canonicalHireGate.isGatedTripTargetStatus(target)) {
+        const gateCtx = await canonicalHireGate.loadCanonicalHireGate(tx, {
+          vehicleId: existingTrip.vehicle_id,
+          driverId: existingTrip.driver_id,
+          vehicle: existingTrip.vehicle || undefined,
+          driver: existingTrip.driver || undefined,
+          excludeTripId: existingTrip.trip_id,
+        });
+        if (!gateCtx.gate.canHire) {
+          throw canonicalHireGate.buildGateError(gateCtx.gate);
+        }
+        if (existingTrip.vehicle_id != null && existingTrip.driver_id != null) {
+          await canonicalHireGate.ensureVehicleDriverPair(tx, {
+            vehicleId: existingTrip.vehicle_id,
+            driverId: existingTrip.driver_id,
+            assignedBy: user?.user_id ?? user?.userId ?? null,
+          });
+        }
+      }
+
       const updated = await tx.trip.update({
         where: { trip_id: id },
         data: updateData,

@@ -7,6 +7,8 @@
 
 const DriverRepository = require('../repositories/DriverRepository');
 const prismaModule = require('../config/prisma');
+const fleetReadiness = require('../utils/fleetReadiness');
+const canonicalHireGate = require('../utils/canonicalHireGate');
 const driverOwnerGuard = require('./driverOwnerGuard');
 const selfOwner = require('./selfOwner');
 const {
@@ -26,6 +28,35 @@ const {
 function db() { return prismaModule.prisma; }
 
 const DRIVER_STATUSES = ['available', 'on_trip', 'inactive'];
+
+/**
+ * Top-level canonical hire fields exposed on every driver row/profile.
+ * `readiness` remains the rich object; these mirror the vehicle API shape so
+ * pages and pickers gate actions identically on both resources.
+ */
+function canonicalDriverHireFields(readiness) {
+  const gate = readiness?.gate || {};
+  const blockers = Array.isArray(readiness?.hireBlockers)
+    ? readiness.hireBlockers
+    : Array.isArray(gate.blockers) ? gate.blockers : [];
+  const warnings = Array.isArray(readiness?.hireWarnings)
+    ? readiness.hireWarnings
+    : Array.isArray(gate.warnings) ? gate.warnings : [];
+  return {
+    canHire: Boolean(readiness?.canHire ?? gate.canHire),
+    hireBlockers: blockers,
+    hireWarnings: warnings,
+    warnings: Array.isArray(readiness?.warnings) ? readiness.warnings : [],
+    driverMissingOnTrip: false,
+    gate: {
+      canHire: Boolean(readiness?.canHire ?? gate.canHire),
+      blockers,
+      warnings,
+      code: gate.code ?? blockers[0]?.code ?? null,
+      message: gate.message ?? blockers.map((b) => b.message).filter(Boolean).join(' '),
+    },
+  };
+}
 
 class DriverManagementService {
   constructor() {
@@ -312,14 +343,175 @@ async registerDriver(data) {
   async getDriverProfile(driverId) {
     const driver = await this.repo.findById(driverId);
     if (!driver) return null;
-    return driver;
+
+    const now = new Date();
+    const activeTrip = Array.isArray(driver.trips) && driver.trips.length > 0
+      ? driver.trips.find((t) => fleetReadiness.isOperationallyActiveTrip(t)) || null
+      : null;
+    const readiness = fleetReadiness.computeDriverReadiness(driver, {
+      now,
+      active_trip: activeTrip,
+      assigned_vehicle: driver.currentVehicle || null,
+    });
+
+    let todayTripsCount = 0;
+    try {
+      if (typeof db().trip?.count === 'function') {
+        const start = new Date();
+        start.setHours(0, 0, 0, 0);
+        const end = new Date(start);
+        end.setDate(end.getDate() + 1);
+        todayTripsCount = await db().trip.count({
+          where: {
+            driver_id: Number(driverId),
+            trip_date: { gte: start, lt: end },
+          },
+        });
+      }
+    } catch (err) {
+      todayTripsCount = 0;
+    }
+
+    let suggestedVehicles = [];
+    try {
+      if (typeof db().transportVehicle?.findMany === 'function') {
+        const freeVehicles = await db().transportVehicle.findMany({
+          where: fleetReadiness.freeVehicleWhere(),
+          orderBy: { vehicle_number: 'asc' },
+          take: 300,
+          select: {
+            vehicle_id: true,
+            vehicle_number: true,
+            vehicle_type: true,
+            vehicle_name: true,
+            body_type: true,
+            capacity_kg: true,
+            capacity_volume: true,
+            current_status: true,
+            is_available: true,
+            owner_id: true,
+            owner: { select: { owner_id: true, owner_name: true, mobile: true } },
+          },
+        });
+        suggestedVehicles = fleetReadiness.rankPairCandidates(driver, freeVehicles, 'vehicle', { limit: 10 });
+      }
+    } catch (err) {
+      suggestedVehicles = [];
+    }
+
+    return {
+      ...driver,
+      active_trip: activeTrip,
+      today_trips_count: todayTripsCount,
+      readiness,
+      readiness_state: readiness.state,
+      readiness_label: readiness.state_label,
+      readiness_reasons: readiness.readiness_reasons,
+      dl: readiness.dl,
+      suggested_vehicles: suggestedVehicles,
+      ...canonicalDriverHireFields(readiness),
+    };
+  }
+
+/**
+   * Attach canonical readiness, active-trip link and today's trip count to a
+   * page of driver rows.
+   */
+  async _enrichDriverRows(rows, now = new Date()) {
+    const drivers = Array.isArray(rows) ? rows : [];
+    const ids = drivers.map((d) => d?.driver_id).filter((id) => id != null);
+    const todayCounts = new Map();
+
+    if (ids.length > 0) {
+      try {
+        const client = db();
+        if (client?.trip && typeof client.trip.groupBy === 'function') {
+          const start = new Date();
+          start.setHours(0, 0, 0, 0);
+          const end = new Date(start);
+          end.setDate(end.getDate() + 1);
+          const groups = await client.trip.groupBy({
+            by: ['driver_id'],
+            where: {
+              driver_id: { in: ids },
+              trip_date: { gte: start, lt: end },
+            },
+            _count: { _all: true },
+          });
+          for (const group of groups || []) {
+            todayCounts.set(group.driver_id, group._count?._all ?? group._count ?? 0);
+          }
+        }
+      } catch (err) {
+        // Non-fatal: today's trip count falls back to 0.
+      }
+    }
+
+    let freeVehicles = [];
+    try {
+      const client = db();
+      if (drivers.length > 0 && client?.transportVehicle && typeof client.transportVehicle.findMany === 'function') {
+        freeVehicles = await client.transportVehicle.findMany({
+          where: fleetReadiness.freeVehicleWhere(),
+          orderBy: { vehicle_number: 'asc' },
+          take: 500,
+          select: {
+            vehicle_id: true,
+            vehicle_number: true,
+            vehicle_type: true,
+            vehicle_name: true,
+            body_type: true,
+            capacity_kg: true,
+            capacity_volume: true,
+            current_status: true,
+            is_available: true,
+            owner_id: true,
+            owner: { select: { owner_id: true, owner_name: true, mobile: true } },
+          },
+        });
+      }
+    } catch (err) {
+      freeVehicles = [];
+    }
+
+    return drivers.map((driver) => {
+      const activeTrip = Array.isArray(driver.trips) && driver.trips.length > 0
+        ? driver.trips.find((t) => fleetReadiness.isOperationallyActiveTrip(t)) || null
+        : null;
+      const readiness = fleetReadiness.computeDriverReadiness(driver, {
+        now,
+        active_trip: activeTrip,
+        assigned_vehicle: driver.currentVehicle || null,
+      });
+      const suggestedVehicle = readiness.state === fleetReadiness.DRIVER_READINESS.NO_VEHICLE
+        ? fleetReadiness.suggestVehicleForDriver(driver, freeVehicles)
+        : null;
+      return {
+        ...driver,
+        active_trip: activeTrip,
+        today_trips_count: todayCounts.get(driver.driver_id) || 0,
+        readiness,
+        readiness_state: readiness.state,
+        readiness_label: readiness.state_label,
+        readiness_reasons: readiness.readiness_reasons,
+        dl: readiness.dl,
+        suggested_vehicle: suggestedVehicle,
+        recommended_vehicle: suggestedVehicle,
+        ...canonicalDriverHireFields(readiness),
+      };
+    });
   }
 
 /**
    * List drivers with filters.
    */
   async listDrivers(filters = {}) {
-    return await this.repo.findAll(filters);
+    const result = await this.repo.findAll(filters);
+    const enrichedDrivers = await this._enrichDriverRows(result.drivers, new Date());
+    return {
+      ...result,
+      drivers: enrichedDrivers,
+    };
   }
 
 /**
@@ -456,6 +648,16 @@ async registerDriver(data) {
           driver_code: existing.driver_code,
         });
       }
+    }
+
+    // Mid-flight protection: a driver on an active trip can never be
+    // deactivated through the generic update path. The structured 409 names
+    // the exact trip so the UI can point at it.
+    if (updateData.status === 'inactive') {
+      const protectedError = await canonicalHireGate.assertNotOnActiveTrip(db(), {
+        driverId: numericDriverId,
+      });
+      if (protectedError) throw protectedError;
     }
 
     // A driver with an operational active trip cannot be manually marked
@@ -640,6 +842,11 @@ async registerDriver(data) {
     if (!driver) {
       throw conflictError('DRIVER_NOT_FOUND', 'Driver not found');
     }
+
+    const protectedError = await canonicalHireGate.assertNotOnActiveTrip(db(), {
+      driverId: numericDriverId,
+    });
+    if (protectedError) throw protectedError;
 
     if (driver.status === 'on_trip') {
       throw conflictError(
@@ -858,6 +1065,16 @@ async registerDriver(data) {
           );
         }
       }
+
+      // Canonical readiness gate re-evaluates fresh rows inside the
+      // transaction: inactive vehicle/driver, expired DL/documents and active
+      // trip conflicts are all hard blockers with structured details.
+      await canonicalHireGate.assertCanonicalHireGate(tx, {
+        vehicleId: numericVehicleId,
+        driverId: numericDriverId,
+        vehicle,
+        driver,
+      });
 
       // A vehicle flagged unavailable/on-trip/maintenance must not be
       // assigned through the direct API. Legacy rows with a null status are

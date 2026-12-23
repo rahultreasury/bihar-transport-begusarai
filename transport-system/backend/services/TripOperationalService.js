@@ -46,6 +46,7 @@ const TripTimelineRepository = require('../repositories/TripTimelineRepository')
 const AuditLogRepository = require('../repositories/AuditLogRepository');
 const TripDocumentService = require('./TripDocumentService');
 const ResourceAvailabilityService = require('./ResourceAvailabilityService');
+const canonicalHireGate = require('../utils/canonicalHireGate');
 const tripStateMachine = require('../utils/TripStateMachine');
 const documentPolicy = require('../config/tripDocumentPolicy');
 const stagePolicy = require('../config/tripStagePolicy');
@@ -836,6 +837,42 @@ class TripOperationalService {
     }
 
     const result = await this.prisma.$transaction(async (tx) => {
+      // ── CANONICAL HIRE GATE (re-verified inside the transaction) ─────────
+      // Every operational step from loading through transit moves a real
+      // vehicle + driver into service. The shared gate re-reads both rows
+      // under the transaction so a stale UI cannot dispatch an inactive
+      // vehicle, an unpaired/expired driver, or a resource already committed
+      // to another active trip. Missing master data stays a warning by default.
+      if (canonicalHireGate.isGatedTripTargetStatus(target)) {
+        // Loading-stage transitions may still carry a one-sided legacy
+        // assignment (dispatch readiness enforces the complete pair before a
+        // vehicle leaves the loading point), so only validate resources that
+        // are actually attached there. Dispatch / transit / on-trip require
+        // BOTH a valid vehicle and a valid driver.
+        const requiresPair = ['DISPATCHED', 'IN_TRANSIT', 'ON_TRIP'].includes(String(target).toUpperCase());
+        const hasVehicle = trip.vehicle_id != null;
+        const hasDriver = trip.driver_id != null;
+        const gateCtx = await canonicalHireGate.loadCanonicalHireGate(tx, {
+          vehicleId: hasVehicle ? trip.vehicle_id : null,
+          driverId: hasDriver ? trip.driver_id : null,
+          vehicle: hasVehicle ? (trip.vehicle || undefined) : undefined,
+          driver: hasDriver ? (trip.driver || undefined) : undefined,
+          excludeTripId: trip.trip_id,
+          requireVehicle: requiresPair || hasVehicle,
+          requireDriver: requiresPair || hasDriver,
+        });
+        if (!gateCtx.gate.canHire) {
+          throw canonicalHireGate.buildGateError(gateCtx.gate);
+        }
+        if (hasVehicle && hasDriver) {
+          await canonicalHireGate.ensureVehicleDriverPair(tx, {
+            vehicleId: trip.vehicle_id,
+            driverId: trip.driver_id,
+            assignedBy: user?.user_id ?? user?.userId ?? null,
+          });
+        }
+      }
+
       const updated = await tx.trip.update({
         where: { trip_id: trip.trip_id },
         data: patch,

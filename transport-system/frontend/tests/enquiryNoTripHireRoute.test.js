@@ -24,14 +24,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import {
   HIRE_STATE,
   HANDOFF_STAGE,
+  buildTripPath,
+  buildVehicleHirePath,
   canFinalizeQuote,
   describeHireAssignment,
   handoffStage,
   hireRouteFor,
+  normalizeTripId,
 } from '../src/components/admin-premium/enquiries/hireHandoff.js';
+
+const SRC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src');
+const read = (rel) => readFileSync(path.join(SRC, rel), 'utf8');
 
 test('hireRouteFor returns null when there is no trip id', () => {
   assert.equal(hireRouteFor(null), null);
@@ -50,6 +60,72 @@ test('hireRouteFor still builds the Trip workspace for a real trip', () => {
   assert.equal(hireRouteFor(1638), '/admin/trips/1638/vehicle-hire');
   assert.equal(hireRouteFor('1638'), '/admin/trips/1638/vehicle-hire');
   assert.equal(hireRouteFor(1638, { edit: true }), '/admin/trips/1638/vehicle-hire?edit=1');
+});
+
+test('buildVehicleHirePath is strict about real positive-integer trip ids', () => {
+  for (const [valid, expected] of [
+    [1, '1'],
+    [1638, '1638'],
+    ['1638', '1638'],
+    [' 1638 ', '1638'],
+  ]) {
+    assert.equal(normalizeTripId(valid), expected);
+    assert.equal(buildVehicleHirePath(valid), `/admin/trips/${expected}/vehicle-hire`);
+  }
+  assert.equal(buildVehicleHirePath(1638, { edit: true }), '/admin/trips/1638/vehicle-hire?edit=1');
+  for (const bad of [
+    null,
+    undefined,
+    '',
+    '   ',
+    0,
+    '0',
+    -4,
+    '-4',
+    1.5,
+    '1.5',
+    ':tripId',
+    '/admin/trips/:tripId/vehicle-hire',
+    'undefined',
+    'null',
+    '1638abc',
+    '1638/vehicle',
+    ['1638'],
+    { trip_id: 1638 },
+    Number.MAX_SAFE_INTEGER + 1,
+  ]) {
+    assert.equal(normalizeTripId(bad), null, `normalizeTripId(${String(bad)})`);
+    assert.equal(buildVehicleHirePath(bad), null, `buildVehicleHirePath(${String(bad)})`);
+  }
+  assert.equal(buildTripPath(':tripId'), null);
+  assert.equal(buildTripPath(0), null);
+  assert.equal(buildTripPath(42), '/admin/trips/42');
+});
+
+test('the legacy /vehicle redirect no longer interpolates a literal :tripId', () => {
+  const app = read('App.jsx');
+  assert.doesNotMatch(app, /<Navigate to="\/admin\/trips\/:tripId\/vehicle-hire"/);
+  assert.match(app, /function LegacyVehicleHireRedirect\(\)/);
+  assert.match(app, /buildVehicleHirePath\(tripId\)/);
+  assert.match(app, /LegacyVehicleHireRedirect/);
+});
+
+test('the enquiry drawer opens a validated real trip, never bookingId on the overview', () => {
+  const page = read('pages/AdminEnquiries.jsx');
+  assert.doesNotMatch(page, /\/admin\/vehicle-hire\?bookingId=/);
+  assert.match(page, /buildVehicleHirePath\(row\.trip_id\)/);
+  assert.match(page, /vehicleHireAPI\.getAssignmentByBooking/);
+  assert.match(page, /vehicleHireAPI\.provision/);
+});
+
+test('the hire page validates tripId before the workspace can call getContext', () => {
+  const page = read('pages/AdminVehicleHire.jsx');
+  const workspace = read('components/admin-premium/trips/process/VehicleHireWorkspace.jsx');
+  assert.match(page, /normalizeTripId\(tripId\)/);
+  assert.match(workspace, /normalizeTripId\(tripId\)/);
+  assert.match(workspace, /buildVehicleHirePath\(canonicalTripId/);
+  assert.match(workspace, /Back to Vehicle Hire/);
+  assert.match(workspace, /navigate\('\/admin\/vehicle-hire'\)/);
 });
 
 test('describeHireAssignment yields NO route when the assignment has no trip', () => {

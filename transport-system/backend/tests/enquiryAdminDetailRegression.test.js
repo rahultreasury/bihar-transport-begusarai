@@ -189,6 +189,29 @@ test('an enquiry with a booking reports has_order and the booking', () => {
   assert.equal(dto.booking.booking_number, 'BTB-2026-00055');
 });
 
+test('an admin enquiry exposes trip_id additively and keeps unified IDs unchanged', () => {
+  const withoutTrip = toAdminEnquiry(enquiryWithEveryOptionalRelationNull(), []);
+  assert.equal(withoutTrip.trip_id, null);
+  assert.equal(
+    withoutTrip.reference_code,
+    'BTB-20261004-004470',
+    'reference_code must stay the enquiry identifier'
+  );
+
+  const withTrip = toAdminEnquiry(
+    {
+      ...enquiryWithEveryOptionalRelationNull(),
+      reference_code: 'BTB-20261004-004470',
+      trip_id: 912,
+    },
+    []
+  );
+  assert.equal(withTrip.trip_id, 912);
+  assert.equal(withTrip.enquiry_number, 'BTB-20261004-004470');
+  assert.equal(withTrip.reference_code, 'BTB-20261004-004470');
+  assert.equal(withTrip.enquiry_id, 4470);
+});
+
 test('the CUSTOMER relation loads the booking, so Request ID and Booking ID stay unified', () => {
   // The confirmation page renders `enquiry.booking.reference_code`. If the
   // relation is not selected, Prisma never returns it and the page has to fall
